@@ -20,6 +20,14 @@
           <strong>Metadata Knowledge System</strong>
           <span id="runtime-label">Starting application</span>
         </div>
+        <div class="navigation-controls" aria-label="Navigation history">
+          <button class="icon-button" id="navigate-back" type="button" aria-label="Go back" title="Go back">
+            <span class="icon" data-icon="arrowLeft"></span>
+          </button>
+          <button class="icon-button" id="navigate-forward" type="button" aria-label="Go forward" title="Go forward">
+            <span class="icon" data-icon="arrowRight"></span>
+          </button>
+        </div>
         <button class="global-search" id="global-search" type="button">
           <span class="icon" data-icon="search"></span>
           <span>Search records, Templates, and Fields</span>
@@ -53,7 +61,7 @@
             <p class="nav-label">Prime types</p>
             <button class="tiny-button" type="button" aria-label="Collapse Prime types">−</button>
           </div>
-          <button class="prime-item active" type="button"><span class="prime-dot document"></span><span>Document</span><span>1</span></button>
+          <a class="prime-item active" href="#/base/base-document" data-object-kind="base" data-object-id="base-document"><span class="prime-dot document"></span><span>Document</span><span>1</span></a>
           <button class="prime-item muted" type="button"><span class="icon" data-icon="more"></span><span>Importer follows in Alpha 2</span></button>
         </div>
 

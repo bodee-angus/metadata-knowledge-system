@@ -33,6 +33,14 @@ Instances store values against stable Field identifiers. The Instance interface 
 
 Links are foreign-key relationships between Instance identifiers. Renaming an Instance changes its display identity without breaking relationships.
 
+### Navigation
+
+Every displayed domain reference is typed before it is rendered. Templates, Fields, Instances, Bases, source Files, Field Types, and Field Roles each receive a stable route of the form `#/<kind>/<identifier>`. Ordinary Links resolve to Instances; Template System Fields resolve to Templates; Element and Subtype Generating Fields resolve to Bases. The renderer does not infer a target from presentation styling.
+
+Field pages are Registry views. They expose the canonical definition, Type, Role, introducing Template, ordered Template usage, and Instance usage. The same route contract drives tables, breadcrumbs, badges, relationship panels, global search, and browser-style back and forward history.
+
+An unresolved or partially imported target retains its stable route and is shown as an explicit summary. The interface does not invent metadata to make an incomplete target appear complete.
+
 ### Sources and Notes
 
 Source Files remain ordinary Files. The database records their identity, checksum, media type, original name, storage location, and owning or evidencing records. Notes hold explanation and commentary outside reusable structured Fields.

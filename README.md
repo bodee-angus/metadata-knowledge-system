@@ -17,6 +17,10 @@ Alpha 1 implements a narrow but genuine governed workflow:
 - Every accepted write produces an audit entry through the Rust command boundary.
 - Editing a completed Instance automatically reopens it for review.
 - Sources, relationships, and integrity information remain visible beside the record being edited.
+- Every displayed Field, Template, Base, Instance, source, Field Type, and Field Role has a typed internal route.
+- Field pages show the canonical definition, Registry properties, introducing Template, loaded Template usage, and loaded Instance usage.
+- Ordinary Link values navigate to Instances, while System and subtype classification Links navigate to their proper Template or Base targets.
+- Back, forward, global search, tables, breadcrumbs, badges, and relationship panels all use the same stable navigation contract.
 
 ## Install the Windows alpha
 
@@ -44,7 +48,7 @@ Then open `http://127.0.0.1:4173`.
 npm test
 ```
 
-The tests verify that Instance values can change while Field identity, ordering, and System Fields remain governed.
+The tests verify that Instance values can change while Field identity, ordering, and System Fields remain governed. They also audit every catalogued domain object and populated Link for a stable, round-trippable route.
 
 ## Desktop development
 

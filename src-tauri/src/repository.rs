@@ -29,6 +29,7 @@ pub struct FieldDefinition {
     pub read_only: bool,
     pub required: bool,
     pub group: String,
+    pub definition: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -151,7 +152,8 @@ impl Repository {
                origin TEXT NOT NULL,
                read_only INTEGER NOT NULL CHECK (read_only IN (0, 1)),
                required INTEGER NOT NULL CHECK (required IN (0, 1)),
-               field_group TEXT NOT NULL
+               field_group TEXT NOT NULL,
+               definition TEXT NOT NULL DEFAULT ''
              );
              CREATE TABLE IF NOT EXISTS template_fields (
                template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
@@ -186,10 +188,13 @@ impl Repository {
              );",
         )?;
 
+        ensure_field_definition_column(&connection)?;
+
         let template_count: i64 = connection.query_row("SELECT COUNT(*) FROM templates", [], |row| row.get(0))?;
         if template_count == 0 {
             seed_demo_workspace(&mut connection)?;
         }
+        synchronise_alpha_field_registry(&connection)?;
 
         Ok(Self {
             connection,
@@ -367,6 +372,12 @@ impl Repository {
             [DEMO_INSTANCE_ID],
             |row| row.get(0),
         )?;
+        let incomplete_field_metadata: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM fields
+             WHERE name = '' OR field_type = '' OR role = '' OR origin = '' OR definition = ''",
+            [],
+            |row| row.get(0),
+        )?;
         let contract_valid = ordered_fields == value_count && ordered_fields == bootstrap.template.fields.len() as i64;
         let checks = vec![
             AuditCheck {
@@ -388,6 +399,11 @@ impl Repository {
                 name: "Completion validation".to_string(),
                 valid: true,
                 detail: format!("{} unresolved required Fields reported", bootstrap.validation.missing.len()),
+            },
+            AuditCheck {
+                name: "Navigable Field metadata".to_string(),
+                valid: incomplete_field_metadata == 0,
+                detail: format!("{incomplete_field_metadata} Fields lack a Type, Role, introducer, or definition"),
             },
         ];
         Ok(AuditReport {
@@ -413,7 +429,7 @@ impl Repository {
             },
         )?;
         let mut statement = self.connection.prepare(
-            "SELECT f.field_key, f.name, f.field_type, f.role, f.origin, f.read_only, f.required, f.field_group
+            "SELECT f.field_key, f.name, f.field_type, f.role, f.origin, f.read_only, f.required, f.field_group, f.definition
              FROM template_fields tf
              JOIN fields f ON f.id = tf.field_id
              WHERE tf.template_id = ?1
@@ -430,6 +446,7 @@ impl Repository {
                     read_only: row.get(5)?,
                     required: row.get(6)?,
                     group: row.get(7)?,
+                    definition: row.get(8)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -498,12 +515,12 @@ fn seed_fields() -> Vec<SeedField> {
         SeedField { key: "documentIssuer", name: "Document Issuer", field_type: "link", role: "Ordinary Field", origin: "Document Template", read_only: false, required: true, group: "Provenance" },
         SeedField { key: "acquisitionMethod", name: "Acquisition Method", field_type: "link", role: "Ordinary Field", origin: "Document Template", read_only: false, required: false, group: "Provenance" },
         SeedField { key: "documentType", name: "Document Type", field_type: "link", role: "Subtype Generating Field", origin: "Document Template", read_only: true, required: false, group: "Classification" },
-        SeedField { key: "project", name: "Project", field_type: "link", role: "Ordinary Field", origin: "Freight Document Template", read_only: false, required: true, group: "Relationships" },
+        SeedField { key: "project", name: "Project", field_type: "link", role: "Ordinary Field", origin: "Hypothetical Load Template", read_only: false, required: true, group: "Relationships" },
         SeedField { key: "freightDocumentType", name: "Freight Document Type", field_type: "link", role: "Subtype Generating Field", origin: "Freight Document Template", read_only: true, required: false, group: "Classification" },
         SeedField { key: "permitNumber", name: "Permit Number", field_type: "text", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Permit" },
         SeedField { key: "effectiveDate", name: "Effective Date", field_type: "link", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Permit" },
         SeedField { key: "expirationDate", name: "Expiration Date", field_type: "link", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Permit" },
-        SeedField { key: "carrier", name: "Carrier", field_type: "link", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Permit" },
+        SeedField { key: "carrier", name: "Carrier", field_type: "link", role: "Ordinary Field", origin: "Carrier Confirmation Template", read_only: false, required: true, group: "Permit" },
         SeedField { key: "permittedEquipment", name: "Permitted Equipment", field_type: "link", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Permit" },
         SeedField { key: "permittedRoute", name: "Permitted Route", field_type: "linkList", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Permit" },
         SeedField { key: "declaredWeightPounds", name: "Declared Weight Pounds", field_type: "number", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Permit" },
@@ -511,6 +528,80 @@ fn seed_fields() -> Vec<SeedField> {
         SeedField { key: "transactions", name: "Transactions", field_type: "linkList", role: "Ordinary Field", origin: "Temporary Trip Permit Template", read_only: false, required: true, group: "Relationships" },
         SeedField { key: "temporaryTripPermitType", name: "Temporary Trip Permit Type", field_type: "link", role: "Subtype Generating Field", origin: "Temporary Trip Permit Template", read_only: true, required: false, group: "Classification" },
     ]
+}
+
+fn ensure_field_definition_column(connection: &Connection) -> Result<(), RepositoryError> {
+    let has_definition = {
+        let mut statement = connection.prepare("PRAGMA table_info(fields)")?;
+        let mut rows = statement.query([])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == "definition" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_definition {
+        connection.execute(
+            "ALTER TABLE fields ADD COLUMN definition TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn synchronise_alpha_field_registry(connection: &Connection) -> Result<(), RepositoryError> {
+    for field in seed_fields() {
+        connection.execute(
+            "UPDATE fields
+             SET name = ?2, field_type = ?3, role = ?4, origin = ?5, read_only = ?6,
+                 required = ?7, field_group = ?8, definition = ?9
+             WHERE field_key = ?1",
+            params![
+                field.key,
+                field.name,
+                field.field_type,
+                field.role,
+                field.origin,
+                field.read_only,
+                field.required,
+                field.group,
+                alpha_field_definition(field.key)
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn alpha_field_definition(field_key: &str) -> &'static str {
+    match field_key {
+        "template" => "Records the exact Template associated with the Note. In a Template, this identifies the Template itself. In an Instance, this identifies the Template from which the Instance was created.",
+        "templateVersion" => "Records the version number of the Template structure associated with the Note. This is used to track structural changes over time.",
+        "parentTemplate" => "Records the direct parent Template from which a Template inherits.",
+        "element" => "Records the Prime Type of the Note. This Field determines the top-level classification branch of the Note.",
+        "createdBy" => "Records who created the Note.",
+        "completedNote" => "Indicates whether the Note has been completed according to its intended structure.",
+        "documentDate" => "Links the Date associated with a Document.",
+        "documentIssuer" => "Identifies the Entity that formally produced or released a Document as an authoritative record, communication, or instruction.",
+        "acquisitionMethod" => "Explicitly connects a Document to the Acquisition Channel Instance through which it entered the system.",
+        "documentType" => "Defines the type of Document and determines the applicable Document subtype.",
+        "project" => "Identifies the Project to which a record pertains.",
+        "freightDocumentType" => "Classifies a Freight Document according to the operational or commercial function it performs in the transportation of freight.",
+        "permitNumber" => "Records the identifier assigned by an issuing authority to a permit.",
+        "effectiveDate" => "Links the Date on which a time-bounded status, credential, agreement, or other matter becomes effective.",
+        "expirationDate" => "Links the Date after which a time-bounded status, credential, agreement, or other matter ceases to be valid.",
+        "carrier" => "Identifies the Entity acting as the carrier in relation to a record.",
+        "permittedEquipment" => "Identifies the Equipment to which a permit applies.",
+        "permittedRoute" => "Links the ordered Locations defining the route or jurisdictional segment covered by a permit.",
+        "declaredWeightPounds" => "Records the declared operating weight, measured in pounds, for the Equipment or configuration to which a record pertains.",
+        "taxableMiles" => "Records the mileage on which a tax, fee, or jurisdictional charge is calculated.",
+        "transactions" => "Links the Transactions evidenced, authorised, requested, or otherwise documented by a record.",
+        "temporaryTripPermitType" => "Classifies a Temporary Trip Permit according to a more specific credentialing function or operating condition.",
+        _ => "",
+    }
 }
 
 fn seed_demo_workspace(connection: &mut Connection) -> Result<(), RepositoryError> {
@@ -529,9 +620,9 @@ fn seed_demo_workspace(connection: &mut Connection) -> Result<(), RepositoryErro
     for (position, field) in fields.iter().enumerate() {
         let field_id = format!("field-{}", field.key);
         transaction.execute(
-            "INSERT INTO fields (id, field_key, name, field_type, role, origin, read_only, required, field_group)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![field_id, field.key, field.name, field.field_type, field.role, field.origin, field.read_only, field.required, field.group],
+            "INSERT INTO fields (id, field_key, name, field_type, role, origin, read_only, required, field_group, definition)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![field_id, field.key, field.name, field.field_type, field.role, field.origin, field.read_only, field.required, field.group, alpha_field_definition(field.key)],
         )?;
         transaction.execute(
             "INSERT INTO template_fields (template_id, field_id, position) VALUES (?1, ?2, ?3)",
@@ -734,5 +825,55 @@ mod tests {
         assert_eq!(fields.first().unwrap().name, "Template");
         assert_eq!(fields.last().unwrap().name, "Temporary Trip Permit Type");
         assert_eq!(fields.len(), 22);
+    }
+
+    #[test]
+    fn field_registry_supplies_navigation_metadata() {
+        let repository = Repository::open_in_memory().unwrap();
+        let fields = repository.bootstrap().unwrap().template.fields;
+        assert!(fields.iter().all(|field| !field.definition.is_empty()));
+        assert_eq!(
+            fields.iter().find(|field| field.key == "project").unwrap().origin,
+            "Hypothetical Load Template"
+        );
+        assert_eq!(
+            fields.iter().find(|field| field.key == "carrier").unwrap().origin,
+            "Carrier Confirmation Template"
+        );
+        let audit = repository.integrity_audit().unwrap();
+        assert!(audit
+            .checks
+            .iter()
+            .find(|check| check.name == "Navigable Field metadata")
+            .unwrap()
+            .valid);
+    }
+
+    #[test]
+    fn legacy_field_registry_gains_definition_column() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE fields (
+                   id TEXT PRIMARY KEY,
+                   field_key TEXT NOT NULL UNIQUE,
+                   name TEXT NOT NULL UNIQUE,
+                   field_type TEXT NOT NULL,
+                   role TEXT NOT NULL,
+                   origin TEXT NOT NULL,
+                   read_only INTEGER NOT NULL,
+                   required INTEGER NOT NULL,
+                   field_group TEXT NOT NULL
+                 );",
+            )
+            .unwrap();
+        ensure_field_definition_column(&connection).unwrap();
+        let has_definition: bool = connection
+            .prepare("PRAGMA table_info(fields)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .any(|name| name.unwrap() == "definition");
+        assert!(has_definition);
     }
 }

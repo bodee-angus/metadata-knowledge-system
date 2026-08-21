@@ -1,6 +1,6 @@
 {
   "name": "metadata-knowledge-system",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Purpose-built desktop application for the Metadata Knowledge System.",
