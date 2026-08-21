@@ -32,10 +32,10 @@ jobs:
         run: rustup default stable
 
       - name: Run governed repository tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build the Windows installer
-        run: npm run tauri:build -- --bundles nsis
+        run: npm run tauri:build -- --bundles nsis -- --locked
 
       - name: Verify an installer was produced
         shell: pwsh
@@ -60,10 +60,15 @@ jobs:
           }
           $hash = (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($installers[0].Name)" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+          $sourceCommit = "${{ github.event.pull_request.head.sha }}"
+          if ([string]::IsNullOrWhiteSpace($sourceCommit)) {
+            $sourceCommit = $env:GITHUB_SHA
+          }
           @(
             "Product: Metadata Knowledge System"
             "Version: $version"
-            "Commit: $env:GITHUB_SHA"
+            "Source commit: $sourceCommit"
+            "Build ref commit: $env:GITHUB_SHA"
             "Repository: https://github.com/$env:GITHUB_REPOSITORY"
             "Workflow run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
             "Run attempt: $env:GITHUB_RUN_ATTEMPT"

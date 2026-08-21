@@ -27,4 +27,7 @@ test("the Windows artifact includes test guidance, checksum, and provenance", as
   assert.match(workflow, /PRODUCT-TEST\.md/);
   assert.match(workflow, /SHA256SUMS\.txt/);
   assert.match(workflow, /BUILD-PROVENANCE\.txt/);
+  assert.match(workflow, /cargo test --locked/);
+  assert.match(workflow, /--bundles nsis -- --locked/);
+  assert.match(workflow, /Source commit:/);
 });
