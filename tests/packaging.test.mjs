@@ -19,7 +19,7 @@ test("all package surfaces publish the same application version", async () => {
   assert.equal(packageLock.version, packageJson.version);
   assert.equal(packageLock.packages[""].version, packageJson.version);
   assert.match(cargoManifest, new RegExp(`^version = "${packageJson.version.replaceAll(".", "\\.")}"$`, "m"));
-  assert.match(cargoLock, new RegExp(`name = "metadata-knowledge-system"\\nversion = "${packageJson.version.replaceAll(".", "\\.")}"`));
+  assert.match(cargoLock, new RegExp(`name = "metadata-knowledge-system"\\r?\\nversion = "${packageJson.version.replaceAll(".", "\\.")}"`));
   assert.equal(tauriConfig.version, packageJson.version);
 });
 
