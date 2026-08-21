@@ -223,7 +223,7 @@ impl WorkspaceManager {
 
         let path = database_path_for(&self.workspaces_directory, workspace_id)?;
         ensure_contained_database_file(&self.workspaces_directory, &path)?;
-        let repository = Repository::open(path.clone())?;
+        let repository = Repository::open(path)?;
         let state = repository.get_workspace_state()?;
         if state.workspace.id != workspace_id {
             return Err(WorkspaceManagerError::Governance(format!(
@@ -708,7 +708,7 @@ fn recover_workspace_ids(
             continue;
         }
         ensure_contained_database_file(workspaces_directory, &path)?;
-        let repository = Repository::open(path)?;
+        let repository = Repository::open(path.clone())?;
         if repository.get_workspace_state()?.workspace.id == workspace_id {
             recovered.push(workspace_id.to_string());
         }
