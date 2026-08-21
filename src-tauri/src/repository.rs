@@ -489,21 +489,25 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
             "SELECT id,name,field_type,role,definition,required,created_at,updated_at
              FROM fields ORDER BY name COLLATE NOCASE,id"
         )?;
-        statement.query_map([], |row| Ok(FieldRecord {
+        let rows=statement.query_map([], |row| Ok(FieldRecord {
             id: row.get(0)?, name: row.get(1)?, field_type: row.get(2)?, role: row.get(3)?,
             definition: row.get(4)?, required: row.get(5)?, created_at: row.get(6)?, updated_at: row.get(7)?,
-        }))?.collect::<Result<Vec<_>,_>>()?
+        }))?;
+        let collected=rows.collect::<Result<Vec<_>,_>>()?;
+        collected
     };
     let template_rows = {
         let mut statement = connection.prepare(
             "SELECT id,name,definition,parent_template_id,version,created_at,updated_at
              FROM templates ORDER BY name COLLATE NOCASE,id"
         )?;
-        statement.query_map([], |row| Ok((
+        let rows=statement.query_map([], |row| Ok((
             row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?,
             row.get::<_,Option<String>>(3)?, row.get::<_,i64>(4)?,
             row.get::<_,String>(5)?, row.get::<_,String>(6)?,
-        )))?.collect::<Result<Vec<_>,_>>()?
+        )))?;
+        let collected=rows.collect::<Result<Vec<_>,_>>()?;
+        collected
     };
     let mut templates = Vec::with_capacity(template_rows.len());
     for (id,name,definition,parent_template_id,version,created_at,updated_at) in template_rows {
@@ -519,10 +523,12 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
             "SELECT id,name,template_id,notes,completed,created_at,updated_at
              FROM instances ORDER BY name COLLATE NOCASE,id"
         )?;
-        statement.query_map([], |row| Ok((
+        let rows=statement.query_map([], |row| Ok((
             row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?,
             row.get::<_,String>(3)?, row.get::<_,bool>(4)?, row.get::<_,String>(5)?, row.get::<_,String>(6)?,
-        )))?.collect::<Result<Vec<_>,_>>()?
+        )))?;
+        let collected=rows.collect::<Result<Vec<_>,_>>()?;
+        collected
     };
     let mut instances = Vec::with_capacity(instance_rows.len());
     for (id,name,template_id,notes,completed,created_at,updated_at) in instance_rows {
@@ -549,9 +555,13 @@ fn load_audit_entries(connection:&Connection,limit:Option<i64>)->Result<Vec<Audi
         row.get::<_,Option<String>>(4)?,row.get::<_,String>(5)?,row.get::<_,String>(6)?,row.get::<_,String>(7)?,
     ));
     let rows=if let Some(limit)=limit{
-        statement.query_map([limit],collect_rows)?.collect::<Result<Vec<_>,_>>()?
+        let mapped=statement.query_map([limit],collect_rows)?;
+        let collected=mapped.collect::<Result<Vec<_>,_>>()?;
+        collected
     }else{
-        statement.query_map([],collect_rows)?.collect::<Result<Vec<_>,_>>()?
+        let mapped=statement.query_map([],collect_rows)?;
+        let collected=mapped.collect::<Result<Vec<_>,_>>()?;
+        collected
     };
     rows.into_iter().map(|(id,revision,operation,object_kind,object_id,summary,payload,created_at)|Ok(AuditEntry{
         id,revision,operation,object_kind,object_id,summary,payload:serde_json::from_str(&payload)?,created_at,
@@ -590,7 +600,9 @@ fn load_instance_values(connection:&Connection, instance_id:&str) -> Result<Vec<
 
 fn direct_field_ids(connection:&Connection, template_id:&str)->Result<Vec<String>,RepositoryError>{
     let mut statement=connection.prepare("SELECT field_id FROM template_fields WHERE template_id=?1 ORDER BY position,field_id")?;
-    Ok(statement.query_map([template_id],|row|row.get(0))?.collect::<Result<Vec<_>,_>>()?)
+    let rows=statement.query_map([template_id],|row|row.get(0))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
 }
 
 fn effective_field_ids(connection:&Connection,template_id:&str)->Result<Vec<String>,RepositoryError>{
@@ -639,7 +651,9 @@ fn descendant_template_ids(connection:&Connection,template_id:&str,include_self:
            SELECT t.id,d.depth+1 FROM templates t JOIN d ON t.parent_template_id=d.id
          ) SELECT id FROM d WHERE depth>=?2 ORDER BY depth,id"
     )?;
-    Ok(statement.query_map(params![template_id,if include_self{0}else{1}],|row|row.get(0))?.collect::<Result<Vec<_>,_>>()?)
+    let rows=statement.query_map(params![template_id,if include_self{0}else{1}],|row|row.get(0))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
 }
 
 fn entity_reference(connection:&Connection,kind:&str,id:&str)->Result<EntityReference,RepositoryError>{
@@ -1236,7 +1250,9 @@ fn prune_field_if_unused(transaction:&Transaction<'_>,field_id:&str)->Result<boo
 
 fn all_templates_effectively_using_field(connection:&Connection,field_id:&str)->Result<Vec<String>,RepositoryError>{
     let ids={let mut statement=connection.prepare("SELECT id FROM templates ORDER BY id")?;
-        statement.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?};
+        let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
+        let collected=rows.collect::<Result<Vec<_>,_>>()?;
+        collected};
     let mut result=Vec::new();
     for id in ids{if effective_field_ids(connection,&id)?.iter().any(|candidate|candidate==field_id){result.push(id);}}
     Ok(result)
@@ -1280,7 +1296,9 @@ fn clear_lost_values(transaction:&Transaction<'_>,losses:&[(String,Vec<String>)]
 
 fn instance_ids_for_template(connection:&Connection,template_id:&str)->Result<Vec<String>,RepositoryError>{
     let mut statement=connection.prepare("SELECT id FROM instances WHERE template_id=?1 ORDER BY id")?;
-    Ok(statement.query_map([template_id],|row|row.get(0))?.collect::<Result<Vec<_>,_>>()?)
+    let rows=statement.query_map([template_id],|row|row.get(0))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
 }
 
 fn count_instance_values_for_fields(connection:&Connection,instance_id:&str,field_ids:&[String])->Result<i64,RepositoryError>{
@@ -1304,7 +1322,9 @@ fn clear_instance_fields(transaction:&Transaction<'_>,instance_id:&str,field_ids
 fn clear_field_values(transaction:&Transaction<'_>,field_id:&str)->Result<(),RepositoryError>{
     let ids={let mut statement=transaction.prepare(
         "SELECT instance_id FROM instance_values WHERE field_id=?1 UNION SELECT instance_id FROM instance_links WHERE field_id=?1")?;
-        statement.query_map([field_id],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?};
+        let rows=statement.query_map([field_id],|row|row.get::<_,String>(0))?;
+        let collected=rows.collect::<Result<Vec<_>,_>>()?;
+        collected};
     transaction.execute("DELETE FROM instance_values WHERE field_id=?1",[field_id])?;
     transaction.execute("DELETE FROM instance_links WHERE field_id=?1",[field_id])?;
     for id in ids{transaction.execute("UPDATE instances SET completed=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[id])?;}
@@ -1409,7 +1429,8 @@ fn load_value(connection:&Connection,instance_id:&str,field_id:&str)->Result<Opt
     ).optional()?{return Ok(Some(serde_json::from_str(&value_json)?));}
     let field_type=connection.query_row("SELECT field_type FROM fields WHERE id=?1",[field_id],|row|row.get::<_,String>(0)).optional()?;
     let mut statement=connection.prepare("SELECT target_instance_id FROM instance_links WHERE instance_id=?1 AND field_id=?2 ORDER BY ordinal")?;
-    let ids=statement.query_map(params![instance_id,field_id],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+    let rows=statement.query_map(params![instance_id,field_id],|row|row.get::<_,String>(0))?;
+    let ids=rows.collect::<Result<Vec<_>,_>>()?;
     if ids.is_empty(){return Ok(None);}
     Ok(Some(if field_type.as_deref()==Some("link"){Value::String(ids[0].clone())}
         else{Value::Array(ids.into_iter().map(Value::String).collect())}))
@@ -1477,7 +1498,9 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
            FROM template_fields GROUP BY template_id HAVING max_position<>count-1 OR distinct_positions<>count
          )",[],|row|row.get(0))?;
     let template_ids={let mut statement=connection.prepare("SELECT id FROM templates ORDER BY id")?;
-        statement.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?};
+        let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
+        let collected=rows.collect::<Result<Vec<_>,_>>()?;
+        collected};
     let mut hierarchy_cycles=0;let mut duplicate_effective=0;let mut naming_errors=0;
     for template in &template_ids{
         match effective_field_ids(connection,template){
@@ -1486,14 +1509,18 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
         if effective_naming_convention(connection,template).is_err(){naming_errors+=1;}
     }
     let instance_ids={let mut statement=connection.prepare("SELECT id FROM instances ORDER BY id")?;
-        statement.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?};
+        let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
+        let collected=rows.collect::<Result<Vec<_>,_>>()?;
+        collected};
     let mut contract_errors=0;let mut type_errors=0;let mut completion_errors=0;
     for instance in &instance_ids{
         let template:String=connection.query_row("SELECT template_id FROM instances WHERE id=?1",[instance],|row|row.get(0))?;
         let effective:HashSet<_>=effective_field_ids(connection,&template)?.into_iter().collect();
         let stored={let mut statement=connection.prepare(
             "SELECT field_id FROM instance_values WHERE instance_id=?1 UNION SELECT field_id FROM instance_links WHERE instance_id=?1")?;
-            statement.query_map([instance],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?};
+            let rows=statement.query_map([instance],|row|row.get::<_,String>(0))?;
+            let collected=rows.collect::<Result<Vec<_>,_>>()?;
+            collected};
         for field in stored{
             if !effective.contains(&field){contract_errors+=1;continue;}
             let field_type:String=connection.query_row("SELECT field_type FROM fields WHERE id=?1",[&field],|row|row.get(0))?;
