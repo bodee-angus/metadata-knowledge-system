@@ -29,23 +29,19 @@ async function distributionSource() {
 
 test("the installable application contains no former fixture or Snapshot domain records", async () => {
   const forbidden = [
-    "Northland Temporary Trip Permit",
-    "Temporary Trip Permit Template",
-    "Tractor 12 4581",
-    "Aster Freight Demonstration",
-    "Northland Transport Authority",
-    "TP 10482",
     "permitTemplate",
     "recentRecords",
     "seed_demo_workspace",
     "seed_fields",
     "DEMO_TEMPLATE_ID",
     "DEMO_INSTANCE_ID",
-    "Snapshot(20260820-215245).md",
     "Import Snapshot",
     "Import a Snapshot",
     "import_snapshot",
     "snapshotPath",
+    "fixtureTemplates",
+    "fixtureFields",
+    "fixtureInstances",
   ];
   const sources = await distributionSource();
   for (const { file, text } of sources) {

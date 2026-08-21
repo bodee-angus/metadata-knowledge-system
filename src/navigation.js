@@ -7,7 +7,7 @@ export const OBJECT_KINDS = Object.freeze({
   CONCEPT: "concept",
 });
 
-const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "history"]);
+const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "archive", "history"]);
 
 export function routeHash(kind, id = "") {
   if (kind === OBJECT_KINDS.WORKSPACE) return `#/${workspaceViews.has(id) ? id : "home"}`;
@@ -38,6 +38,7 @@ export function titleForRoute(state, route) {
     bases: "Bases",
     fields: "Field Registry",
     instances: "Instances",
+    archive: "Archive",
     history: "History",
   }[route.id] ?? state.workspace.name;
   if (route.kind === OBJECT_KINDS.BASE) return `${state.templates.find((entry) => entry.id === route.id)?.name ?? "Template"} Base`;

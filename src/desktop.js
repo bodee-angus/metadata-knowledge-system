@@ -58,3 +58,41 @@ export function commitWorkspaceOperation(operation, expectedRevision) {
 export function requestIntegrityAudit() {
   return invoke("run_integrity_audit");
 }
+
+/** Opens the native Windows multi-file picker and imports the entire batch atomically. */
+export function importAttachments(instanceId, expectedRevision) {
+  return invoke("import_attachments", { instanceId, expectedRevision });
+}
+
+/** Reorders the complete active or archived attachment list for one Instance. */
+export function reorderAttachments(instanceId, attachmentIds, status, expectedRevision) {
+  return invoke("reorder_attachments", { instanceId, attachmentIds, status, expectedRevision });
+}
+
+export function archiveAttachment(attachmentId, expectedRevision) {
+  return invoke("archive_attachment", { attachmentId, expectedRevision });
+}
+
+export function restoreAttachment(attachmentId, expectedRevision) {
+  return invoke("restore_attachment", { attachmentId, expectedRevision });
+}
+
+export function permanentlyDeleteAttachment(attachmentId, expectedRevision) {
+  return invoke("permanently_delete_attachment", { attachmentId, expectedRevision });
+}
+
+export function openAttachment(attachmentId) {
+  return invoke("open_attachment", { attachmentId });
+}
+
+export function revealAttachment(attachmentId) {
+  return invoke("reveal_attachment", { attachmentId });
+}
+
+/** Returns a scoped asset URL suitable for image, audio, video, and PDF rendering. */
+export async function attachmentFileUrl(attachmentId) {
+  const path = await invoke("attachment_file_path", { attachmentId });
+  const convert = window.__TAURI__?.core?.convertFileSrc;
+  if (typeof convert !== "function") throw new Error("The managed attachment renderer is unavailable.");
+  return convert(path);
+}

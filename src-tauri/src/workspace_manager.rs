@@ -1,12 +1,16 @@
+use crate::attachment_storage::{
+    attachment_deletion_staging_path, attachment_directory_for, AttachmentStorage,
+};
 use crate::repository::{
-    AuditReport, ImpactPreview, Operation, OperationResult, Repository, RepositoryError,
-    WorkspaceState, WorkspaceSummary,
+    AttachmentInsert, AuditCheck, AuditReport, ImpactPreview, Operation,
+    OperationResult, Repository, RepositoryError, WorkspaceState, WorkspaceSummary,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -61,6 +65,8 @@ pub struct WorkspaceDeleteCounts {
     pub fields: i64,
     pub instances: i64,
     pub audit_entries: i64,
+    pub attachments: i64,
+    pub attachment_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +93,7 @@ pub struct WorkspaceManager {
     catalog_path: PathBuf,
     catalog: StoredCatalog,
     repository: Repository,
+    attachment_storage: AttachmentStorage,
     #[cfg(test)]
     fail_next_delete_cleanup: bool,
 }
@@ -164,11 +171,19 @@ impl WorkspaceManager {
         validate_catalog_databases(&workspaces_directory, &catalog)?;
         let active_path = database_path_for(&workspaces_directory, &catalog.active_workspace_id)?;
         let repository = Repository::open(active_path)?;
+        let attachment_storage = AttachmentStorage::new(workspaces_directory.clone());
+        for workspace_id in &catalog.workspace_ids {
+            attachment_storage.ensure_workspace(workspace_id).map_err(WorkspaceManagerError::Governance)?;
+        }
+        attachment_storage
+            .reconcile(&catalog.active_workspace_id, &repository.list_attachments()?)
+            .map_err(WorkspaceManagerError::Governance)?;
         Ok(Self {
             workspaces_directory,
             catalog_path,
             catalog,
             repository,
+            attachment_storage,
             #[cfg(test)]
             fail_next_delete_cleanup: false,
         })
@@ -196,6 +211,12 @@ impl WorkspaceManager {
         let name = validate_workspace_name(name)?;
         self.ensure_unique_name(&name, None)?;
         let (repository, workspace_id) = create_blank_database(&self.workspaces_directory, &name)?;
+        if let Err(error) = self.attachment_storage.ensure_workspace(&workspace_id) {
+            drop(repository);
+            let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
+            let _ = remove_database_family(&database_path);
+            return Err(WorkspaceManagerError::Governance(error));
+        }
 
         let mut next_catalog = self.catalog.clone();
         next_catalog.workspace_ids.push(workspace_id.clone());
@@ -204,6 +225,9 @@ impl WorkspaceManager {
             drop(repository);
             let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
             let _ = remove_database_family(&database_path);
+            if let Ok(directory) = attachment_directory_for(&self.workspaces_directory, &workspace_id) {
+                let _ = remove_directory_if_present(&directory);
+            }
             return Err(error);
         }
 
@@ -230,6 +254,9 @@ impl WorkspaceManager {
                 "Workspace file identity mismatch for {workspace_id}. No switch was performed."
             )));
         }
+        self.attachment_storage
+            .reconcile(workspace_id, &repository.list_attachments()?)
+            .map_err(WorkspaceManagerError::Governance)?;
 
         let mut next_catalog = self.catalog.clone();
         next_catalog.active_workspace_id = workspace_id.to_string();
@@ -280,6 +307,7 @@ impl WorkspaceManager {
         ensure_contained_database_file(&self.workspaces_directory, &path)?;
         let repository = Repository::open(path)?;
         let audit_entries = repository.audit_entry_count()?;
+        let (attachments, attachment_bytes) = repository.attachment_totals()?;
         let mut blockers = Vec::new();
         if workspace_id == self.catalog.active_workspace_id {
             blockers.push(
@@ -295,8 +323,8 @@ impl WorkspaceManager {
         }
         let warnings = if blockers.is_empty() {
             vec![format!(
-                "Deleting “{}” permanently removes its separate database and audit history.",
-                workspace.name
+                "Deleting “{}” permanently removes its separate database, audit history, and {} managed attachment(s).",
+                workspace.name, attachments
             )]
         } else {
             Vec::new()
@@ -309,6 +337,8 @@ impl WorkspaceManager {
                 fields: workspace.summary.fields,
                 instances: workspace.summary.instances,
                 audit_entries,
+                attachments,
+                attachment_bytes,
             },
             workspace,
             blockers,
@@ -344,11 +374,30 @@ impl WorkspaceManager {
         let database_path = database_path_for(&self.workspaces_directory, workspace_id)?;
         ensure_contained_database_file(&self.workspaces_directory, &database_path)?;
         let staged_path = deletion_staging_path(&database_path)?;
+        let attachment_path = self
+            .attachment_storage
+            .ensure_workspace(workspace_id)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let staged_attachment_path = attachment_deletion_staging_path(&attachment_path)
+            .map_err(WorkspaceManagerError::Governance)?;
         move_database_family(&database_path, &staged_path)?;
+        if let Err(error) = move_managed_directory(
+            &self.workspaces_directory,
+            &attachment_path,
+            &staged_attachment_path,
+        ) {
+            let _ = move_database_family(&staged_path, &database_path);
+            return Err(error);
+        }
 
         let mut next_catalog = self.catalog.clone();
         next_catalog.workspace_ids.retain(|id| id != workspace_id);
         if let Err(error) = persist_catalog(&self.catalog_path, &next_catalog) {
+            let _ = move_managed_directory(
+                &self.workspaces_directory,
+                &staged_attachment_path,
+                &attachment_path,
+            );
             let _ = move_database_family(&staged_path, &database_path);
             return Err(error);
         }
@@ -360,10 +409,14 @@ impl WorkspaceManager {
                 "Injected post-commit cleanup failure.".to_string(),
             ))
         } else {
-            remove_database_family(&staged_path)
+            remove_database_family(&staged_path).and_then(|_| {
+                remove_managed_directory(&self.workspaces_directory, &staged_attachment_path)
+            })
         };
         #[cfg(not(test))]
-        let cleanup_result = remove_database_family(&staged_path);
+        let cleanup_result = remove_database_family(&staged_path).and_then(|_| {
+            remove_managed_directory(&self.workspaces_directory, &staged_attachment_path)
+        });
         let warnings = cleanup_result
             .err()
             .map(|error| {
@@ -406,8 +459,192 @@ impl WorkspaceManager {
             .commit_operation(operation, expected_revision)?)
     }
 
+    pub fn import_attachments_from_paths(
+        &mut self,
+        instance_id: &str,
+        source_paths: Vec<PathBuf>,
+        expected_revision: i64,
+    ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        let workspace_id = self.catalog.active_workspace_id.clone();
+        // Validate ownership and revision before copying potentially large
+        // files, then validate them again inside the metadata transaction.
+        self.repository
+            .validate_attachment_import(instance_id, expected_revision)?;
+        let prepared = self
+            .attachment_storage
+            .prepare_import(&workspace_id, &source_paths)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let inserts = prepared
+            .records
+            .iter()
+            .map(|record| AttachmentInsert {
+                id: record.id.clone(),
+                original_name: record.original_name.clone(),
+                stored_name: record.stored_name.clone(),
+                mime_type: record.mime_type.clone(),
+                size_bytes: record.size_bytes,
+                checksum_sha256: record.checksum_sha256.clone(),
+            })
+            .collect::<Vec<_>>();
+        if let Err(error) = self.attachment_storage.publish_import(&prepared) {
+            self.attachment_storage.rollback_import(&prepared);
+            return Err(WorkspaceManagerError::Governance(error));
+        }
+        match self
+            .repository
+            .insert_attachments(instance_id, &inserts, expected_revision)
+        {
+            Ok(state) => {
+                // An empty staging directory is harmless and startup removes it
+                // if cleanup is interrupted after the committed metadata write.
+                let _ = self.attachment_storage.finish_import(&prepared);
+                Ok(state)
+            }
+            Err(error) => {
+                self.attachment_storage.rollback_import(&prepared);
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn reorder_attachments(
+        &mut self,
+        instance_id: &str,
+        attachment_ids: Vec<String>,
+        status: &str,
+        expected_revision: i64,
+    ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        Ok(self.repository.reorder_attachments(
+            instance_id,
+            &attachment_ids,
+            status,
+            expected_revision,
+        )?)
+    }
+
+    pub fn archive_attachment(
+        &mut self,
+        attachment_id: &str,
+        expected_revision: i64,
+    ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        self.change_attachment_status(attachment_id, "active", "archived", expected_revision)
+    }
+
+    pub fn restore_attachment(
+        &mut self,
+        attachment_id: &str,
+        expected_revision: i64,
+    ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        self.change_attachment_status(attachment_id, "archived", "active", expected_revision)
+    }
+
+    pub fn permanently_delete_attachment(
+        &mut self,
+        attachment_id: &str,
+        expected_revision: i64,
+    ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        let workspace_id = self.catalog.active_workspace_id.clone();
+        let record = self.repository.get_attachment(attachment_id)?;
+        let staged = self
+            .attachment_storage
+            .stage_permanent_delete(&workspace_id, &record)
+            .map_err(WorkspaceManagerError::Governance)?;
+        match self
+            .repository
+            .delete_archived_attachment(attachment_id, expected_revision)
+        {
+            Ok(state) => {
+                // The database is authoritative after commit. A failed physical
+                // cleanup leaves the file in .deleting for startup reconciliation.
+                let _ = self.attachment_storage.finish_permanent_delete(&staged);
+                Ok(state)
+            }
+            Err(error) => {
+                self.attachment_storage.rollback_permanent_delete(
+                    &workspace_id,
+                    &record,
+                    &staged,
+                );
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn attachment_file_path(
+        &self,
+        attachment_id: &str,
+    ) -> Result<PathBuf, WorkspaceManagerError> {
+        let record = self.repository.get_attachment(attachment_id)?;
+        self.attachment_storage
+            .file_path(&self.catalog.active_workspace_id, &record)
+            .map_err(WorkspaceManagerError::Governance)
+    }
+
+    pub fn open_attachment(&self, attachment_id: &str) -> Result<(), WorkspaceManagerError> {
+        let path = self.attachment_file_path(attachment_id)?;
+        open_managed_file(&path).map_err(WorkspaceManagerError::Governance)
+    }
+
+    pub fn reveal_attachment(&self, attachment_id: &str) -> Result<(), WorkspaceManagerError> {
+        let path = self.attachment_file_path(attachment_id)?;
+        reveal_managed_file(&path).map_err(WorkspaceManagerError::Governance)
+    }
+
+    fn change_attachment_status(
+        &mut self,
+        attachment_id: &str,
+        expected_status: &str,
+        next_status: &str,
+        expected_revision: i64,
+    ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        let workspace_id = self.catalog.active_workspace_id.clone();
+        let record = self.repository.get_attachment(attachment_id)?;
+        if record.status != expected_status {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Attachment must be {expected_status} before this operation."
+            )));
+        }
+        if next_status == "archived" {
+            self.attachment_storage
+                .move_to_archive(&workspace_id, &record)
+                .map_err(WorkspaceManagerError::Governance)?;
+        } else {
+            self.attachment_storage
+                .restore_from_archive(&workspace_id, &record)
+                .map_err(WorkspaceManagerError::Governance)?;
+        }
+        match self.repository.set_attachment_status(
+            attachment_id,
+            next_status,
+            expected_revision,
+        ) {
+            Ok(state) => Ok(state),
+            Err(error) => {
+                self.attachment_storage
+                    .rollback_state_move(&workspace_id, &record, next_status);
+                Err(error.into())
+            }
+        }
+    }
+
     pub fn integrity_audit(&self) -> Result<AuditReport, WorkspaceManagerError> {
-        Ok(self.repository.integrity_audit()?)
+        let mut report = self.repository.integrity_audit()?;
+        let attachments = self.repository.list_attachments()?;
+        let failures = self
+            .attachment_storage
+            .deep_audit(&self.catalog.active_workspace_id, &attachments)
+            .map_err(WorkspaceManagerError::Governance)?;
+        report.checks.push(AuditCheck {
+            name: "Attachment files and checksums".to_string(),
+            valid: failures.is_empty(),
+            detail: if failures.is_empty() {
+                format!("{} managed attachment(s) verified", attachments.len())
+            } else {
+                failures.join("; ")
+            },
+        });
+        report.valid = report.checks.iter().all(|check| check.valid);
+        Ok(report)
     }
 
     pub fn export_workspace_json(&self) -> Result<String, WorkspaceManagerError> {
@@ -776,12 +1013,12 @@ fn staged_workspace_ids(
         let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
-        let Some((workspace_id, remainder)) = file_name.split_once(".sqlite3.deleting") else {
-            continue;
-        };
-        if !matches!(remainder, "" | "-wal" | "-shm") {
-            continue;
-        }
+        let parsed = file_name
+            .split_once(".sqlite3.deleting")
+            .filter(|(_, remainder)| matches!(*remainder, "" | "-wal" | "-shm"))
+            .map(|(workspace_id, _)| workspace_id)
+            .or_else(|| file_name.strip_suffix(".attachments.deleting"));
+        let Some(workspace_id) = parsed else { continue };
         if validate_workspace_id(workspace_id).is_ok() {
             workspace_ids.insert(workspace_id.to_string());
         }
@@ -797,17 +1034,26 @@ fn restore_unindexed_staging(
     for workspace_id in staged_workspace_ids(workspaces_directory)? {
         let database_path = database_path_for(workspaces_directory, &workspace_id)?;
         let staged_path = deletion_staging_path(&database_path)?;
-        if database_path.exists() {
-            return Err(WorkspaceManagerError::Governance(format!(
-                "Both live and staged database files exist for {workspace_id}; neither was changed."
-            )));
+        let attachment_path = attachment_directory_for(workspaces_directory, &workspace_id)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let staged_attachments = attachment_deletion_staging_path(&attachment_path)
+            .map_err(WorkspaceManagerError::Governance)?;
+        if staged_path.exists() {
+            if database_path.exists() {
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "Both live and staged database files exist for {workspace_id}; neither was changed."
+                )));
+            }
+            move_database_family(&staged_path, &database_path)?;
         }
-        if !staged_path.exists() {
-            return Err(WorkspaceManagerError::Governance(format!(
-                "The staged database for {workspace_id} is incomplete; no recovery was attempted."
-            )));
+        if staged_attachments.exists() {
+            if attachment_path.exists() {
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "Both live and staged attachment directories exist for {workspace_id}; neither was changed."
+                )));
+            }
+            move_managed_directory(workspaces_directory, &staged_attachments, &attachment_path)?;
         }
-        move_database_family(&staged_path, &database_path)?;
     }
     Ok(())
 }
@@ -819,24 +1065,34 @@ fn reconcile_deletion_staging(
     for workspace_id in staged_workspace_ids(workspaces_directory)? {
         let database_path = database_path_for(workspaces_directory, &workspace_id)?;
         let staged_path = deletion_staging_path(&database_path)?;
+        let attachment_path = attachment_directory_for(workspaces_directory, &workspace_id)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let staged_attachments = attachment_deletion_staging_path(&attachment_path)
+            .map_err(WorkspaceManagerError::Governance)?;
         if catalog.workspace_ids.iter().any(|id| id == &workspace_id) {
             // The catalog still references this ID, so deletion was never
             // committed. Restore the complete staged family; never discard it.
-            if database_path.exists() {
-                return Err(WorkspaceManagerError::Governance(format!(
-                    "Both live and staged database files exist for {workspace_id}; neither was changed."
-                )));
+            if staged_path.exists() {
+                if database_path.exists() {
+                    return Err(WorkspaceManagerError::Governance(format!(
+                        "Both live and staged database files exist for {workspace_id}; neither was changed."
+                    )));
+                }
+                move_database_family(&staged_path, &database_path)?;
             }
-            if !staged_path.exists() {
-                return Err(WorkspaceManagerError::Governance(format!(
-                    "The staged database for {workspace_id} is incomplete; no recovery was attempted."
-                )));
+            if staged_attachments.exists() {
+                if attachment_path.exists() {
+                    return Err(WorkspaceManagerError::Governance(format!(
+                        "Both live and staged attachment directories exist for {workspace_id}; neither was changed."
+                    )));
+                }
+                move_managed_directory(workspaces_directory, &staged_attachments, &attachment_path)?;
             }
-            move_database_family(&staged_path, &database_path)?;
         } else {
             // The catalog no longer references the ID, proving the confirmed
             // deletion committed before a crash interrupted file cleanup.
             remove_database_family(&staged_path)?;
+            remove_managed_directory(workspaces_directory, &staged_attachments)?;
         }
     }
     Ok(())
@@ -1144,6 +1400,149 @@ fn deletion_staging_path(database_path: &Path) -> Result<PathBuf, WorkspaceManag
     Ok(database_path.with_file_name(staged_name))
 }
 
+pub fn choose_attachment_files() -> Result<Vec<PathBuf>, WorkspaceManagerError> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.OpenFileDialog
+$dialog.Multiselect = $true
+$dialog.CheckFileExists = $true
+$dialog.CheckPathExists = $true
+$dialog.Title = 'Attach files to this Instance'
+if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write('[]')
+  exit 0
+}
+[Console]::Out.Write((ConvertTo-Json -InputObject @($dialog.FileNames) -Compress))
+"#;
+        let output = Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-STA", "-NonInteractive", "-Command", script])
+            .output()?;
+        if !output.status.success() {
+            return Err(WorkspaceManagerError::Governance(
+                "The Windows file picker could not be opened.".to_string(),
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let paths = match value {
+            serde_json::Value::Array(values) => values
+                .into_iter()
+                .filter_map(|value| value.as_str().map(PathBuf::from))
+                .collect(),
+            serde_json::Value::String(path) => vec![PathBuf::from(path)],
+            _ => Vec::new(),
+        };
+        return Ok(paths);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(WorkspaceManagerError::Governance(
+            "The native attachment picker is available in the Windows application.".to_string(),
+        ))
+    }
+}
+
+fn move_managed_directory(
+    workspaces_directory: &Path,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), WorkspaceManagerError> {
+    reject_symlink_if_present(source, "Workspace attachment directory")?;
+    reject_symlink_if_present(destination, "Workspace attachment staging directory")?;
+    if !source.is_dir() {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace attachment directory is missing.".to_string(),
+        ));
+    }
+    if destination.exists() {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace attachment destination is already occupied.".to_string(),
+        ));
+    }
+    let canonical_root = fs::canonicalize(workspaces_directory)?;
+    let canonical_source = fs::canonicalize(source)?;
+    if !canonical_source.starts_with(&canonical_root) || destination.parent() != Some(workspaces_directory) {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace attachment path resolves outside managed storage.".to_string(),
+        ));
+    }
+    fs::rename(source, destination)?;
+    Ok(())
+}
+
+fn remove_managed_directory(
+    workspaces_directory: &Path,
+    path: &Path,
+) -> Result<(), WorkspaceManagerError> {
+    if !path.exists() { return Ok(()); }
+    reject_symlink_if_present(path, "Workspace attachment directory")?;
+    let canonical_root = fs::canonicalize(workspaces_directory)?;
+    let canonical_path = fs::canonicalize(path)?;
+    if !canonical_path.starts_with(&canonical_root) || path.parent() != Some(workspaces_directory) {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace attachment path resolves outside managed storage.".to_string(),
+        ));
+    }
+    fs::remove_dir_all(path)?;
+    Ok(())
+}
+
+fn remove_directory_if_present(path: &Path) -> Result<(), WorkspaceManagerError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(WorkspaceManagerError::Governance(
+            "Managed directory cannot be a symbolic link.".to_string(),
+        )),
+        Ok(metadata) if metadata.is_dir() => {
+            fs::remove_dir_all(path)?;
+            Ok(())
+        }
+        Ok(_) => Err(WorkspaceManagerError::Governance(
+            "Managed directory path is not a directory.".to_string(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn open_managed_file(path: &Path) -> Result<(), String> {
+    Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the attachment: {error}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_managed_file(path: &Path) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the attachment: {error}"))
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_managed_file(path: &Path) -> Result<(), String> {
+    Command::new("explorer.exe")
+        .arg(format!("/select,{}", path.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not reveal the attachment: {error}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn reveal_managed_file(path: &Path) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| "Attachment has no containing directory.".to_string())?;
+    Command::new("xdg-open")
+        .arg(parent)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not reveal the attachment: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,6 +1770,7 @@ mod tests {
                 Operation::CreateField {
                     name: "First Workspace Link".to_string(),
                     field_type: "link".to_string(),
+                    allowed_target_template_id: Some(first_template.clone()),
                     role: "ordinary".to_string(),
                     definition: String::new(),
                     required: false,
@@ -1708,5 +2108,68 @@ mod tests {
             "Renamed Inline"
         );
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn attachment_bytes_follow_metadata_lifecycle_and_workspace_isolation() {
+        let directory = temporary_app_data("attachments");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let owner_workspace = manager.get_workspace_state().unwrap().workspace.id;
+        let template_id = create_template(&mut manager, "Attachment Owner");
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let result = manager.commit_operation(
+            Operation::CreateInstance {
+                template_id,
+                name: "Wrapped Evidence".to_string(),
+                notes: String::new(),
+            },
+            revision,
+        ).unwrap();
+        let instance_id = result.state.instances[0].id.clone();
+        let first = directory.join("source-one.pdf");
+        let second = directory.join("source-two.mp3");
+        fs::write(&first,b"first bytes").unwrap();
+        fs::write(&second,b"second bytes").unwrap();
+        let state = manager.import_attachments_from_paths(
+            &instance_id,
+            vec![first.clone(),second.clone()],
+            result.state.workspace.revision,
+        ).unwrap();
+        assert_eq!(state.attachments.len(),2);
+        assert_eq!(state.summary.attachments,2);
+        assert_eq!(fs::read(&first).unwrap(),b"first bytes");
+        assert_eq!(fs::read(&second).unwrap(),b"second bytes");
+        let first_id=state.attachments[0].id.clone();
+        let second_id=state.attachments[1].id.clone();
+        let first_live=manager.attachment_file_path(&first_id).unwrap();
+        assert!(first_live.is_file());
+        assert_eq!(fs::read(&first_live).unwrap(),b"first bytes");
+
+        let state=manager.reorder_attachments(
+            &instance_id,vec![second_id.clone(),first_id.clone()],"active",state.workspace.revision
+        ).unwrap();
+        assert_eq!(state.attachments[0].id,second_id);
+        let state=manager.archive_attachment(&first_id,state.workspace.revision).unwrap();
+        let archived_path=manager.attachment_file_path(&first_id).unwrap();
+        assert!(archived_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("archive")));
+        let state=manager.restore_attachment(&first_id,state.workspace.revision).unwrap();
+        let restored_path=manager.attachment_file_path(&first_id).unwrap();
+        assert!(restored_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("active")));
+        let state=manager.archive_attachment(&second_id,state.workspace.revision).unwrap();
+        let staged_for_delete=manager.attachment_file_path(&second_id).unwrap();
+        let state=manager.permanently_delete_attachment(&second_id,state.workspace.revision).unwrap();
+        assert!(!staged_for_delete.exists());
+        assert_eq!(state.attachments.len(),1);
+
+        let attachment_directory=attachment_directory_for(&manager.workspaces_directory,&owner_workspace).unwrap();
+        manager.create_workspace("Attachment-Free Workspace").unwrap();
+        let preview=manager.preview_delete_workspace(&owner_workspace).unwrap();
+        assert_eq!(preview.counts.attachments,1);
+        assert_eq!(preview.counts.attachment_bytes,b"first bytes".len() as i64);
+        manager.delete_workspace(
+            &owner_workspace,preview.workspace.revision,&owner_workspace
+        ).unwrap();
+        assert!(!attachment_directory.exists());
+        let _=fs::remove_dir_all(directory);
     }
 }

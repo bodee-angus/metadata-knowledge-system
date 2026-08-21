@@ -1825,14 +1825,16 @@ dependencies = [
 
 [[package]]
 name = "metadata-knowledge-system"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "thiserror 2.0.20",
+ "uuid",
 ]
 
 [[package]]

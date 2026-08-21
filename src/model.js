@@ -57,6 +57,22 @@ const text = (value, fallback = "") => typeof value === "string" ? value : fallb
 const bool = (value, fallback = false) => typeof value === "boolean" ? value : fallback;
 const byPosition = (left, right) => (left.position ?? 0) - (right.position ?? 0);
 
+function creationTimestamp(value) {
+  const timestamp = Date.parse(String(value ?? ""));
+  return Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY;
+}
+
+export function compareInstancesByCreation(left, right) {
+  return creationTimestamp(right?.createdAt) - creationTimestamp(left?.createdAt)
+    || String(left?.id ?? "").localeCompare(String(right?.id ?? ""));
+}
+
+/** Keep the canonical Field Registry deterministic while presenting the newest definitions first. */
+export function compareFieldsByCreation(left, right) {
+  return creationTimestamp(right?.createdAt) - creationTimestamp(left?.createdAt)
+    || String(left?.id ?? "").localeCompare(String(right?.id ?? ""));
+}
+
 export function emptyWorkspaceState(overrides = {}) {
   const { workspace: workspaceOverrides = {}, ...collectionOverrides } = overrides ?? {};
   return {
@@ -65,6 +81,7 @@ export function emptyWorkspaceState(overrides = {}) {
     templateFields: [],
     instances: [],
     values: [],
+    attachments: [],
     sources: [],
     history: [],
     ...collectionOverrides,
@@ -132,6 +149,12 @@ export function normalizeWorkspaceState(input) {
     type: normaliseFieldType(field.fieldType ?? field.type ?? field.field_type),
     role: normaliseRole(field.role),
     required: bool(field.required),
+    allowedTargetTemplateId: text(
+      field.allowedTargetTemplateId
+      ?? field.allowed_target_template_id
+      ?? field.targetTemplateId
+      ?? field.target_template_id,
+    ),
     introducerTemplateId: text(field.introducerTemplateId ?? field.introducer_template_id ?? field.originTemplateId),
     createdAt: text(field.createdAt ?? field.created_at),
     updatedAt: text(field.updatedAt ?? field.updated_at),
@@ -190,6 +213,19 @@ export function normalizeWorkspaceState(input) {
     size: Number(source.size ?? 0),
   })).filter((entry) => entry.id && entry.name);
 
+  const attachments = array(root.attachments).map((attachment) => ({
+    id: text(attachment.id),
+    instanceId: text(attachment.instanceId ?? attachment.instance_id ?? attachment.ownerInstanceId),
+    originalName: text(attachment.originalName ?? attachment.original_name ?? attachment.name),
+    mimeType: text(attachment.mimeType ?? attachment.mime_type ?? attachment.mime),
+    sizeBytes: Number(attachment.sizeBytes ?? attachment.size_bytes ?? attachment.size ?? 0),
+    checksumSha256: text(attachment.checksumSha256 ?? attachment.checksum_sha256 ?? attachment.checksum),
+    ordinal: Number(attachment.ordinal ?? attachment.position ?? 0),
+    status: text(attachment.status, "active").toLowerCase(),
+    createdAt: text(attachment.createdAt ?? attachment.created_at),
+    updatedAt: text(attachment.updatedAt ?? attachment.updated_at),
+  })).filter((entry) => entry.id && entry.originalName && ["active", "archived"].includes(entry.status));
+
   const history = array(root.auditEntries ?? root.history ?? root.auditLog ?? root.audit_log).map((entry, index) => ({
     id: String(entry.id ?? `history-${index}`),
     action: text(entry.action ?? entry.operation, "Change"),
@@ -214,6 +250,7 @@ export function normalizeWorkspaceState(input) {
     templateFields,
     instances,
     values,
+    attachments,
     sources,
     history,
   });
@@ -227,6 +264,7 @@ export const indexWorkspace = (state) => ({
   templates: new Map(state.templates.map((entry) => [entry.id, entry])),
   fields: new Map(state.fields.map((entry) => [entry.id, entry])),
   instances: new Map(state.instances.map((entry) => [entry.id, entry])),
+  attachments: new Map(state.attachments.map((entry) => [entry.id, entry])),
   sources: new Map(state.sources.map((entry) => [entry.id, entry])),
 });
 
@@ -284,6 +322,19 @@ export function directTemplateFields(state, templateId) {
     .filter((entry) => entry.id);
 }
 
+/** Templates that can become the direct introduction point for one assignment. */
+export function fieldIntroductionDestinations(state, fieldId, fromTemplateId) {
+  const hasSource = state.templateFields.some((entry) => entry.templateId === fromTemplateId && entry.fieldId === fieldId);
+  if (!hasSource) return [];
+  const remainingIntroductions = new Set(state.templateFields
+    .filter((entry) => entry.fieldId === fieldId && entry.templateId !== fromTemplateId)
+    .map((entry) => entry.templateId));
+  return state.templates.filter((template) => {
+    if (template.id === fromTemplateId) return false;
+    return !templateLineage(state, template.id).some((ancestor) => remainingIntroductions.has(ancestor.id));
+  }).sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+}
+
 export function fieldUsage(state, fieldId) {
   const directIds = new Set(state.templateFields.filter((entry) => entry.fieldId === fieldId).map((entry) => entry.templateId));
   const inheritedIds = new Set();
@@ -301,13 +352,159 @@ export function instanceValue(state, instanceId, fieldId) {
   return state.values.find((entry) => entry.instanceId === instanceId && entry.fieldId === fieldId)?.value ?? null;
 }
 
+export function isBlankFieldValue(value) {
+  return value === null
+    || value === undefined
+    || (typeof value === "string" && value.trim() === "")
+    || (Array.isArray(value) && value.length === 0);
+}
+
+/** Completion is a live consequence of the entire effective Field contract. */
+export function instanceContractComplete(state, instanceOrId) {
+  const instance = typeof instanceOrId === "string"
+    ? state.instances.find((entry) => entry.id === instanceOrId)
+    : instanceOrId;
+  if (!instance) return false;
+  const fields = effectiveTemplateFields(state, instance.templateId);
+  return fields.length > 0 && fields.every((field) => !isBlankFieldValue(instanceValue(state, instance.id, field.id)));
+}
+
 export function baseScope(state, templateId) {
   const templateIds = templateDescendantIds(state, templateId);
   return {
     templates: state.templates.filter((entry) => templateIds.has(entry.id)),
     fields: effectiveTemplateFields(state, templateId),
-    instances: state.instances.filter((entry) => templateIds.has(entry.templateId)),
+    instances: state.instances.filter((entry) => templateIds.has(entry.templateId)).sort(compareInstancesByCreation),
   };
+}
+
+/**
+ * Build the recursive row groups for a Base. A node contains only Instances whose
+ * exact Template is that node; descendants are represented only by child nodes.
+ */
+export function groupedBaseScope(state, templateId, matchingInstanceIds = null) {
+  const scope = baseScope(state, templateId);
+  const allowed = matchingInstanceIds instanceof Set
+    ? matchingInstanceIds
+    : matchingInstanceIds
+      ? new Set(matchingInstanceIds)
+      : null;
+  const scopedInstances = allowed
+    ? scope.instances.filter((instance) => allowed.has(instance.id))
+    : scope.instances;
+  const byTemplate = new Map();
+  for (const instance of scopedInstances) {
+    const exact = byTemplate.get(instance.templateId) ?? [];
+    exact.push(instance);
+    byTemplate.set(instance.templateId, exact);
+  }
+
+  const buildNode = (template, keepRoot = false) => {
+    const children = childrenOf(state, template.id)
+      .map((child) => buildNode(child))
+      .filter(Boolean);
+    const instances = [...(byTemplate.get(template.id) ?? [])].sort(compareInstancesByCreation);
+    if (!keepRoot && !instances.length && !children.length) return null;
+    return {
+      template,
+      instances,
+      children,
+      totalInstances: instances.length + children.reduce((total, child) => total + child.totalInstances, 0),
+    };
+  };
+
+  const rootTemplate = state.templates.find((template) => template.id === templateId);
+  return {
+    ...scope,
+    instances: scopedInstances,
+    root: rootTemplate ? buildNode(rootTemplate, true) : null,
+  };
+}
+
+/**
+ * Build the workspace-wide Instance index as one pruned group for each populated
+ * root Template branch. Each node keeps only its exact-Template Instances; the
+ * shared Base grouping rules retain populated ancestors and sort rows newest
+ * first with a stable ID tie-breaker.
+ */
+export function groupedWorkspaceInstances(state) {
+  return hierarchyRoots(state)
+    .map((template) => groupedBaseScope(state, template.id).root)
+    .filter((node) => node && node.totalInstances > 0);
+}
+
+export function fieldAllowsInstance(state, fieldOrId, instanceOrId) {
+  const field = typeof fieldOrId === "string"
+    ? state.fields.find((entry) => entry.id === fieldOrId)
+    : fieldOrId;
+  const instance = typeof instanceOrId === "string"
+    ? state.instances.find((entry) => entry.id === instanceOrId)
+    : instanceOrId;
+  if (!field || !instance || !["link", "linkList"].includes(field.type)) return false;
+  if (!field.allowedTargetTemplateId) return false;
+  return templateDescendantIds(state, field.allowedTargetTemplateId).has(instance.templateId);
+}
+
+export function eligibleLinkTargets(state, fieldOrId) {
+  const field = typeof fieldOrId === "string"
+    ? state.fields.find((entry) => entry.id === fieldOrId)
+    : fieldOrId;
+  if (!field?.allowedTargetTemplateId || !["link", "linkList"].includes(field.type)) return [];
+  const templateIds = templateDescendantIds(state, field.allowedTargetTemplateId);
+  return state.instances
+    .filter((instance) => templateIds.has(instance.templateId))
+    .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+}
+
+/**
+ * Derive non-empty contextual Bases from actual incoming Link values. The
+ * authoritative relationship remains the source Instance's Field value.
+ */
+export function embeddedBaseScopes(state, targetInstanceId) {
+  const target = state.instances.find((instance) => instance.id === targetInstanceId);
+  if (!target) return [];
+  const fields = new Map(state.fields.map((field) => [field.id, field]));
+  const instances = new Map(state.instances.map((instance) => [instance.id, instance]));
+  const groups = new Map();
+
+  for (const valueRecord of state.values) {
+    const field = fields.get(valueRecord.fieldId);
+    const source = instances.get(valueRecord.instanceId);
+    if (!field || !source || !["link", "linkList"].includes(field.type)) continue;
+    const targets = Array.isArray(valueRecord.value) ? valueRecord.value : [valueRecord.value];
+    if (!targets.map(String).includes(String(targetInstanceId))) continue;
+    const effectiveField = effectiveTemplateFields(state, source.templateId)
+      .find((candidate) => candidate.id === field.id);
+    const anchorTemplateId = effectiveField?.originTemplateId
+      || effectiveField?.contractTemplateId
+      || field.introducerTemplateId;
+    if (!anchorTemplateId || !state.templates.some((template) => template.id === anchorTemplateId)) continue;
+    const group = groups.get(anchorTemplateId) ?? {
+      templateId: anchorTemplateId,
+      instanceIds: new Set(),
+      fieldIds: new Set(),
+      relationshipFieldIdsByInstance: new Map(),
+    };
+    group.instanceIds.add(source.id);
+    group.fieldIds.add(field.id);
+    const relationshipFields = group.relationshipFieldIdsByInstance.get(source.id) ?? new Set();
+    relationshipFields.add(field.id);
+    group.relationshipFieldIdsByInstance.set(source.id, relationshipFields);
+    groups.set(anchorTemplateId, group);
+  }
+
+  return [...groups.values()].map((group) => {
+    const scope = groupedBaseScope(state, group.templateId, group.instanceIds);
+    return {
+      ...scope,
+      targetInstance: target,
+      fieldIds: [...group.fieldIds],
+      relationshipFieldIdsByInstance: new Map(
+        [...group.relationshipFieldIdsByInstance].map(([instanceId, fieldIds]) => [instanceId, [...fieldIds]]),
+      ),
+    };
+  }).filter((group) => group.instances.length)
+    .sort((left, right) => left.root.template.name.localeCompare(right.root.template.name));
 }
 
 export function hierarchyRoots(state) {
@@ -342,7 +539,7 @@ export function searchWorkspace(state, query) {
 }
 
 export function objectByKind(state, kind, id) {
-  const collection = { template: state.templates, field: state.fields, instance: state.instances, source: state.sources }[kind];
+  const collection = { template: state.templates, field: state.fields, instance: state.instances, attachment: state.attachments, source: state.sources }[kind];
   return collection?.find((entry) => entry.id === id) ?? null;
 }
 
@@ -404,7 +601,14 @@ export function applyLocalOperation(inputState, operation) {
     case "createField": {
       const value = name(); unique(next.fields, value); objectKind = "field"; objectId = op.id || newId("field");
       if (op.templateId && !next.templates.some((entry) => entry.id === op.templateId)) throw new WorkspaceError("Template not found.");
-      next.fields.push({ id: objectId, name: value, definition: text(op.definition), type: normaliseFieldType(op.fieldType ?? op.type), role: normaliseRole(op.role), required: Boolean(op.required), createdAt: now, updatedAt: now });
+      const type = normaliseFieldType(op.fieldType ?? op.type);
+      const allowedTargetTemplateId = ["link", "linkList"].includes(type)
+        ? text(op.allowedTargetTemplateId ?? op.allowed_target_template_id)
+        : "";
+      if (["link", "linkList"].includes(type) && !next.templates.some((entry) => entry.id === allowedTargetTemplateId)) {
+        throw new WorkspaceError("Link Fields require an allowed target Template.");
+      }
+      next.fields.push({ id: objectId, name: value, definition: text(op.definition), type, role: normaliseRole(op.role), required: Boolean(op.required), allowedTargetTemplateId, createdAt: now, updatedAt: now });
       if (op.templateId) next.templateFields.push({ templateId: op.templateId, fieldId: objectId, position: Number(op.position ?? next.templateFields.filter((entry) => entry.templateId === op.templateId).length), required: Boolean(op.required), originTemplateId: op.templateId });
       summary = `Created Field “${value}”.`; break;
     }
@@ -415,6 +619,22 @@ export function applyLocalOperation(inputState, operation) {
       if (op.fieldType !== undefined || op.type !== undefined) entry.type = normaliseFieldType(op.fieldType ?? op.type);
       if (op.role !== undefined) entry.role = normaliseRole(op.role);
       if (op.required !== undefined) entry.required = Boolean(op.required);
+      if (["link", "linkList"].includes(entry.type)) {
+        if (op.allowedTargetTemplateId !== undefined || op.allowed_target_template_id !== undefined) {
+          entry.allowedTargetTemplateId = text(op.allowedTargetTemplateId ?? op.allowed_target_template_id);
+        }
+        if (!next.templates.some((template) => template.id === entry.allowedTargetTemplateId)) {
+          throw new WorkspaceError("Link Fields require an allowed target Template.");
+        }
+        for (const record of next.values.filter((candidate) => candidate.fieldId === entry.id)) {
+          const ids = Array.isArray(record.value) ? record.value : [record.value];
+          if (ids.some((id) => !fieldAllowsInstance(next, entry, String(id)))) {
+            throw new WorkspaceError("The new target Template would invalidate an existing linked value.");
+          }
+        }
+      } else {
+        entry.allowedTargetTemplateId = "";
+      }
       entry.updatedAt = now; objectKind = "field"; objectId = entry.id; summary = `Updated Field “${entry.name}” everywhere.`; break;
     }
     case "addTemplateField": {
@@ -434,6 +654,40 @@ export function applyLocalOperation(inputState, operation) {
       const index = direct.findIndex((entry) => entry.fieldId === op.fieldId); const target = Math.max(0, Math.min(direct.length - 1, Number(op.position)));
       if (index >= 0) { const [moved] = direct.splice(index, 1); direct.splice(target, 0, moved); direct.forEach((entry, position) => { entry.position = position; }); }
       objectKind = "template"; objectId = op.templateId; summary = "Reordered the Template Field contract."; break;
+    }
+    case "moveFieldIntroduction": {
+      const field = next.fields.find((entry) => entry.id === op.fieldId);
+      const fromTemplate = next.templates.find((entry) => entry.id === op.fromTemplateId);
+      const toTemplate = next.templates.find((entry) => entry.id === op.toTemplateId);
+      if (!field || !fromTemplate || !toTemplate) throw new WorkspaceError("Field or Template not found.");
+      if (fromTemplate.id === toTemplate.id) throw new WorkspaceError("Choose a different destination Template.");
+      const assignmentIndex = next.templateFields.findIndex((entry) => entry.templateId === fromTemplate.id && entry.fieldId === field.id);
+      if (assignmentIndex < 0) throw new WorkspaceError("The selected Template does not directly introduce this Field.");
+      if (next.templateFields.some((entry) => entry.templateId === toTemplate.id && entry.fieldId === field.id)) {
+        throw new WorkspaceError("The destination Template already directly introduces this Field.");
+      }
+      const [assignment] = next.templateFields.splice(assignmentIndex, 1);
+      if (effectiveTemplateFields(next, toTemplate.id).some((entry) => entry.id === field.id)) {
+        throw new WorkspaceError("The destination Template already inherits this Field through another introduction.");
+      }
+      const destinationAssignments = next.templateFields.filter((entry) => entry.templateId === toTemplate.id).sort(byPosition);
+      const position = Number.isFinite(Number(op.position))
+        ? Math.max(0, Math.min(destinationAssignments.length, Number(op.position)))
+        : destinationAssignments.length;
+      for (const entry of destinationAssignments) if (entry.position >= position) entry.position += 1;
+      next.templateFields.push({ ...assignment, templateId: toTemplate.id, originTemplateId: toTemplate.id, position });
+      const orphaned = next.values.filter((record) => record.fieldId === field.id).filter((record) => {
+        const instance = next.instances.find((entry) => entry.id === record.instanceId);
+        return instance && !effectiveTemplateFields(next, instance.templateId).some((entry) => entry.id === field.id);
+      });
+      if (orphaned.length) {
+        throw new WorkspaceError(`This move would strand ${orphaned.length} populated Field ${orphaned.length === 1 ? "value" : "values"}.`);
+      }
+      fromTemplate.version += 1;
+      fromTemplate.updatedAt = now;
+      toTemplate.version += 1;
+      toTemplate.updatedAt = now;
+      objectKind = "field"; objectId = field.id; summary = `Moved “${field.name}” from “${fromTemplate.name}” to “${toTemplate.name}”.`; break;
     }
     case "deleteField": {
       const entry = next.fields.find((item) => item.id === op.fieldId); if (!entry) throw new WorkspaceError("Field not found.");
@@ -461,6 +715,18 @@ export function applyLocalOperation(inputState, operation) {
       entry.updatedAt = now; objectKind = "instance"; objectId = entry.id; summary = `Updated Instance “${entry.name}”.`; break;
     }
     case "setInstanceValue": {
+      const source = next.instances.find((entry) => entry.id === op.instanceId);
+      const field = next.fields.find((entry) => entry.id === op.fieldId);
+      if (!source || !field) throw new WorkspaceError("Instance or Field not found.");
+      if (!effectiveTemplateFields(next, source.templateId).some((entry) => entry.id === field.id)) {
+        throw new WorkspaceError("This Field is not part of the Instance's effective Template contract.");
+      }
+      if (["link", "linkList"].includes(field.type)) {
+        const ids = field.type === "linkList" ? array(op.value).map(String) : [String(op.value ?? "")];
+        if (!ids.length || ids.some((id) => !fieldAllowsInstance(next, field, id))) {
+          throw new WorkspaceError(`Every linked value must be an Instance of the allowed target Template or one of its descendants.`);
+        }
+      }
       const existing = next.values.find((entry) => entry.instanceId === op.instanceId && entry.fieldId === op.fieldId);
       if (existing) existing.value = clone(op.value); else next.values.push({ instanceId: op.instanceId, fieldId: op.fieldId, value: clone(op.value) });
       objectKind = "instance"; objectId = op.instanceId; summary = "Updated an Instance value."; break;
@@ -474,6 +740,13 @@ export function applyLocalOperation(inputState, operation) {
       objectKind = "instance"; objectId = entry.id; summary = `Deleted Instance “${entry.name}”.`; break;
     }
     default: throw new WorkspaceError(`Unsupported operation: ${op.kind || "unknown"}.`);
+  }
+  for (const instance of next.instances) {
+    const completed = instanceContractComplete(next, instance);
+    if (instance.completed !== completed) {
+      instance.completed = completed;
+      instance.updatedAt = now;
+    }
   }
   next.workspace.revision += 1;
   next.history.unshift({ id: newId("history"), action: op.kind, summary, objectKind, objectId, createdAt: now });
@@ -491,6 +764,7 @@ export function previewLocalOperation(state, operation) {
       createTemplate: "Create Template", updateTemplate: "Edit Template", deleteTemplate: "Delete Template",
       createField: "Create Field", updateField: "Edit Field everywhere", deleteField: "Delete Field",
       addTemplateField: "Add Field to Template", removeTemplateField: "Remove Field from Template",
+      moveFieldIntroduction: "Move Field introduction",
       createInstance: "Create Instance", updateInstance: "Edit Instance", deleteInstance: "Delete Instance",
       reclassifyInstance: "Reclassify Instance", setInstanceValue: "Update value", clearInstanceValue: "Clear value",
     }[operation.kind] ?? "Apply change",

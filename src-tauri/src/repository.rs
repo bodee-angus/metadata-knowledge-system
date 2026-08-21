@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use thiserror::Error;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Error)]
 pub enum RepositoryError {
@@ -35,6 +35,8 @@ pub struct WorkspaceSummary {
     pub templates: i64,
     pub fields: i64,
     pub instances: i64,
+    pub attachments: i64,
+    pub attachment_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +61,7 @@ pub struct FieldRecord {
     pub id: String,
     pub name: String,
     pub field_type: String,
+    pub allowed_target_template_id: Option<String>,
     pub role: String,
     pub definition: String,
     pub required: bool,
@@ -88,6 +91,35 @@ pub struct InstanceRecord {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AttachmentRecord {
+    pub id: String,
+    pub instance_id: String,
+    pub original_name: String,
+    /// The renderer never receives internal managed filenames. Native storage
+    /// resolves bytes exclusively through the stable attachment ID.
+    #[serde(skip_serializing)]
+    pub(crate) stored_name: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub checksum_sha256: String,
+    pub ordinal: i64,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AttachmentInsert {
+    pub id: String,
+    pub original_name: String,
+    pub stored_name: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub checksum_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuditEntry {
     pub id: i64,
     pub revision: i64,
@@ -107,6 +139,7 @@ pub struct WorkspaceState {
     pub templates: Vec<TemplateRecord>,
     pub fields: Vec<FieldRecord>,
     pub instances: Vec<InstanceRecord>,
+    pub attachments: Vec<AttachmentRecord>,
     pub audit_entries: Vec<AuditEntry>,
 }
 
@@ -126,6 +159,8 @@ pub struct ImpactCounts {
     pub instances: i64,
     pub values: i64,
     pub incoming_links: i64,
+    pub attachments: i64,
+    pub attachment_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -191,6 +226,7 @@ pub enum Operation {
     CreateField {
         name: String,
         field_type: String,
+        #[serde(default)] allowed_target_template_id: Option<String>,
         #[serde(default = "default_field_role")] role: String,
         #[serde(default)] definition: String,
         #[serde(default)] required: bool,
@@ -201,6 +237,10 @@ pub enum Operation {
         field_id: String,
         #[serde(default)] name: Option<String>,
         #[serde(default)] field_type: Option<String>,
+        /// Missing means "do not change"; JSON null or an empty string clears
+        /// the target contract. A Link Field may not remain cleared after an
+        /// edit, but the explicit clear state lets type changes be expressed.
+        #[serde(default)] allowed_target_template_id: AllowedTargetTemplatePatch,
         #[serde(default)] role: Option<String>,
         #[serde(default)] definition: Option<String>,
         #[serde(default)] required: Option<bool>,
@@ -213,6 +253,12 @@ pub enum Operation {
     },
     RemoveTemplateField { template_id: String, field_id: String },
     ReorderTemplateField { template_id: String, field_id: String, position: i64 },
+    MoveFieldIntroduction {
+        field_id: String,
+        from_template_id: String,
+        to_template_id: String,
+        #[serde(default)] position: Option<i64>,
+    },
     CreateInstance {
         template_id: String,
         #[serde(default)] name: String,
@@ -239,7 +285,29 @@ pub enum ParentPatch {
     Set(String),
 }
 
+#[derive(Debug, Clone, Default)]
+pub enum AllowedTargetTemplatePatch {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(String),
+}
+
 impl<'de> Deserialize<'de> for ParentPatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Option::<String>::deserialize(deserializer)?;
+        Ok(match value {
+            None => Self::Clear,
+            Some(value) if value.trim().is_empty() => Self::Clear,
+            Some(value) => Self::Set(value),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for AllowedTargetTemplatePatch {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -267,6 +335,7 @@ impl Operation {
             Self::AddTemplateField { .. } => "addTemplateField",
             Self::RemoveTemplateField { .. } => "removeTemplateField",
             Self::ReorderTemplateField { .. } => "reorderTemplateField",
+            Self::MoveFieldIntroduction { .. } => "moveFieldIntroduction",
             Self::CreateInstance { .. } => "createInstance",
             Self::UpdateInstance { .. } => "updateInstance",
             Self::ReclassifyInstance { .. } => "reclassifyInstance",
@@ -322,6 +391,11 @@ impl Repository {
              PRAGMA busy_timeout = 5000;",
         )?;
         apply_migrations(&mut connection)?;
+        {
+            let transaction=connection.transaction()?;
+            recompute_all_instance_completion(&transaction)?;
+            transaction.commit()?;
+        }
         Ok(Self { connection, database_path })
     }
 
@@ -369,6 +443,175 @@ impl Repository {
         Ok(self
             .connection
             .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))?)
+    }
+
+    pub(crate) fn list_attachments(&self)->Result<Vec<AttachmentRecord>,RepositoryError>{
+        load_attachments(&self.connection)
+    }
+
+    pub(crate) fn get_attachment(&self,attachment_id:&str)->Result<AttachmentRecord,RepositoryError>{
+        validate_attachment_identity(attachment_id)?;
+        self.connection.query_row(
+            "SELECT id,instance_id,original_name,stored_name,mime_type,size_bytes,
+                    checksum_sha256,ordinal,status,created_at,updated_at
+             FROM attachments WHERE id=?1",
+            [attachment_id],
+            |row|Ok(AttachmentRecord{
+                id:row.get(0)?,instance_id:row.get(1)?,original_name:row.get(2)?,stored_name:row.get(3)?,
+                mime_type:row.get(4)?,size_bytes:row.get(5)?,checksum_sha256:row.get(6)?,ordinal:row.get(7)?,
+                status:row.get(8)?,created_at:row.get(9)?,updated_at:row.get(10)?,
+            }),
+        ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Attachment ID: {attachment_id}")))
+    }
+
+    pub(crate) fn attachment_totals(&self)->Result<(i64,i64),RepositoryError>{
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*),COALESCE(SUM(size_bytes),0) FROM attachments",
+            [],
+            |row|Ok((row.get(0)?,row.get(1)?)),
+        )?)
+    }
+
+    pub(crate) fn validate_attachment_import(
+        &self,instance_id:&str,expected_revision:i64
+    )->Result<(),RepositoryError>{
+        ensure_expected_revision(&self.connection,expected_revision)?;
+        entity_reference(&self.connection,"instance",instance_id)?;
+        Ok(())
+    }
+
+    pub(crate) fn insert_attachments(
+        &mut self,
+        instance_id:&str,
+        inserts:&[AttachmentInsert],
+        expected_revision:i64,
+    )->Result<WorkspaceState,RepositoryError>{
+        if inserts.is_empty(){
+            return Err(RepositoryError::Governance("Choose at least one file to attach.".to_string()));
+        }
+        ensure_expected_revision(&self.connection,expected_revision)?;
+        entity_reference(&self.connection,"instance",instance_id)?;
+        let mut ids=HashSet::new();
+        let mut stored_names=HashSet::new();
+        for insert in inserts{
+            validate_attachment_insert(insert)?;
+            if !ids.insert(insert.id.as_str())||!stored_names.insert(insert.stored_name.as_str()){
+                return Err(RepositoryError::Governance("An attachment import batch contains a duplicate stable identity.".to_string()));
+            }
+        }
+        let transaction=self.connection.transaction()?;
+        ensure_expected_revision(&transaction,expected_revision)?;
+        entity_reference(&transaction,"instance",instance_id)?;
+        let start:i64=transaction.query_row(
+            "SELECT COUNT(*) FROM attachments WHERE instance_id=?1 AND status='active'",
+            [instance_id],|row|row.get(0)
+        )?;
+        for (index,insert) in inserts.iter().enumerate(){
+            transaction.execute(
+                "INSERT INTO attachments(
+                   id,instance_id,original_name,stored_name,mime_type,size_bytes,
+                   checksum_sha256,ordinal,status
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'active')",
+                params![
+                    insert.id,instance_id,insert.original_name,insert.stored_name,
+                    insert.mime_type,insert.size_bytes,insert.checksum_sha256,start+index as i64
+                ],
+            )?;
+        }
+        transaction.execute("UPDATE instances SET updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
+        let ids=inserts.iter().map(|insert|insert.id.clone()).collect::<Vec<_>>();
+        audit(&transaction,expected_revision+1,"importAttachments","instance",Some(instance_id),
+            &format!("Imported {} managed attachment(s)",inserts.len()),
+            json!({"attachmentIds":ids,"count":inserts.len()}))?;
+        finish_attachment_transaction(transaction)?;
+        self.get_workspace_state()
+    }
+
+    pub(crate) fn reorder_attachments(
+        &mut self,
+        instance_id:&str,
+        attachment_ids:&[String],
+        status:&str,
+        expected_revision:i64,
+    )->Result<WorkspaceState,RepositoryError>{
+        validate_attachment_status(status)?;
+        ensure_expected_revision(&self.connection,expected_revision)?;
+        entity_reference(&self.connection,"instance",instance_id)?;
+        let current=attachment_ids_for(&self.connection,instance_id,status)?;
+        validate_exact_attachment_order(&current,attachment_ids)?;
+        let transaction=self.connection.transaction()?;
+        ensure_expected_revision(&transaction,expected_revision)?;
+        write_attachment_order(&transaction,instance_id,status,attachment_ids)?;
+        transaction.execute("UPDATE instances SET updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
+        audit(&transaction,expected_revision+1,"reorderAttachments","instance",Some(instance_id),
+            "Reordered managed attachments",json!({"status":status,"attachmentIds":attachment_ids}))?;
+        finish_attachment_transaction(transaction)?;
+        self.get_workspace_state()
+    }
+
+    pub(crate) fn set_attachment_status(
+        &mut self,
+        attachment_id:&str,
+        next_status:&str,
+        expected_revision:i64,
+    )->Result<WorkspaceState,RepositoryError>{
+        validate_attachment_status(next_status)?;
+        ensure_expected_revision(&self.connection,expected_revision)?;
+        let record=self.get_attachment(attachment_id)?;
+        let valid=matches!((record.status.as_str(),next_status),("active","archived")|("archived","active"));
+        if !valid{
+            return Err(RepositoryError::Governance(format!(
+                "Attachment cannot move from {} to {next_status}.",record.status
+            )));
+        }
+        let transaction=self.connection.transaction()?;
+        ensure_expected_revision(&transaction,expected_revision)?;
+        let destination_ordinal:i64=transaction.query_row(
+            "SELECT COUNT(*) FROM attachments WHERE instance_id=?1 AND status=?2",
+            params![record.instance_id,next_status],|row|row.get(0)
+        )?;
+        let staging_ordinal:i64=transaction.query_row(
+            "SELECT COALESCE(MAX(ordinal),-1)+1000001 FROM attachments WHERE instance_id=?1",
+            [&record.instance_id],|row|row.get(0)
+        )?;
+        transaction.execute(
+            "UPDATE attachments SET ordinal=?1 WHERE id=?2",
+            params![staging_ordinal,attachment_id],
+        )?;
+        transaction.execute(
+            "UPDATE attachments SET status=?1,ordinal=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?3",
+            params![next_status,destination_ordinal,attachment_id],
+        )?;
+        let source_order=attachment_ids_for(&transaction,&record.instance_id,&record.status)?;
+        write_attachment_order(&transaction,&record.instance_id,&record.status,&source_order)?;
+        transaction.execute("UPDATE instances SET updated_at=CURRENT_TIMESTAMP WHERE id=?1",[&record.instance_id])?;
+        let operation=if next_status=="archived"{"archiveAttachment"}else{"restoreAttachment"};
+        audit(&transaction,expected_revision+1,operation,"attachment",Some(attachment_id),
+            if next_status=="archived"{"Archived managed attachment"}else{"Restored managed attachment"},
+            json!({"instanceId":record.instance_id,"originalName":record.original_name,"status":next_status}))?;
+        finish_attachment_transaction(transaction)?;
+        self.get_workspace_state()
+    }
+
+    pub(crate) fn delete_archived_attachment(
+        &mut self,attachment_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,RepositoryError>{
+        ensure_expected_revision(&self.connection,expected_revision)?;
+        let record=self.get_attachment(attachment_id)?;
+        if record.status!="archived"{
+            return Err(RepositoryError::Governance("Only an archived attachment can be permanently deleted.".to_string()));
+        }
+        let transaction=self.connection.transaction()?;
+        ensure_expected_revision(&transaction,expected_revision)?;
+        transaction.execute("DELETE FROM attachments WHERE id=?1",[attachment_id])?;
+        let remaining=attachment_ids_for(&transaction,&record.instance_id,"archived")?;
+        write_attachment_order(&transaction,&record.instance_id,"archived",&remaining)?;
+        transaction.execute("UPDATE instances SET updated_at=CURRENT_TIMESTAMP WHERE id=?1",[&record.instance_id])?;
+        audit(&transaction,expected_revision+1,"permanentlyDeleteAttachment","attachment",Some(attachment_id),
+            "Permanently deleted an archived managed attachment",
+            json!({"instanceId":record.instance_id,"originalName":record.original_name,"sizeBytes":record.size_bytes,"checksumSha256":record.checksum_sha256}))?;
+        finish_attachment_transaction(transaction)?;
+        self.get_workspace_state()
     }
 
     /// Folds committed WAL pages into the main database of a managed staging
@@ -491,6 +734,41 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), RepositoryError> 
         transaction.commit()?;
         applied = 2;
     }
+    if applied < 3 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE fields ADD COLUMN allowed_target_template_id TEXT
+               REFERENCES templates(id) ON DELETE RESTRICT;
+             CREATE INDEX idx_fields_allowed_target_template
+               ON fields(allowed_target_template_id);
+             CREATE TABLE attachments (
+               id TEXT PRIMARY KEY,
+               instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE RESTRICT,
+               original_name TEXT NOT NULL,
+               stored_name TEXT NOT NULL UNIQUE,
+               mime_type TEXT NOT NULL,
+               size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+               checksum_sha256 TEXT NOT NULL CHECK (
+                 length(checksum_sha256) = 64 AND
+                 checksum_sha256 NOT GLOB '*[^0-9a-f]*'
+               ),
+               ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+               status TEXT NOT NULL DEFAULT 'active'
+                 CHECK (status IN ('active','archived')),
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               UNIQUE (instance_id, status, ordinal)
+             );
+             CREATE INDEX idx_attachments_instance_status_order
+               ON attachments(instance_id,status,ordinal,id);",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version,name) VALUES (3,'relational-contracts-and-attachments')",
+            [],
+        )?;
+        transaction.commit()?;
+        applied = 3;
+    }
     if applied != CURRENT_SCHEMA_VERSION {
         return Err(RepositoryError::Governance(format!(
             "Unsupported workspace schema version {applied}. Expected {CURRENT_SCHEMA_VERSION}."
@@ -508,6 +786,121 @@ fn workspace_revision(connection: &Connection) -> Result<i64, RepositoryError> {
     Ok(connection.query_row("SELECT revision FROM workspace_meta WHERE singleton=1", [], |row| row.get(0))?)
 }
 
+fn ensure_expected_revision(connection:&Connection,expected_revision:i64)->Result<(),RepositoryError>{
+    let current_revision=workspace_revision(connection)?;
+    if current_revision!=expected_revision{
+        return Err(RepositoryError::Governance(format!(
+            "The workspace changed from revision {expected_revision} to {current_revision}. Refresh before committing this operation."
+        )));
+    }
+    Ok(())
+}
+
+fn validate_attachment_identity(id:&str)->Result<(),RepositoryError>{
+    let Some(token)=id.strip_prefix("attachment_") else{
+        return Err(RepositoryError::Governance("Attachment identity is malformed.".to_string()));
+    };
+    if token.len()!=32||!token.bytes().all(|byte|byte.is_ascii_hexdigit()){
+        return Err(RepositoryError::Governance("Attachment identity is malformed.".to_string()));
+    }
+    Ok(())
+}
+
+fn validate_attachment_insert(insert:&AttachmentInsert)->Result<(),RepositoryError>{
+    validate_attachment_identity(&insert.id)?;
+    let original_name=insert.original_name.trim();
+    if original_name.is_empty()||original_name.chars().count()>1024||original_name.chars().any(char::is_control){
+        return Err(RepositoryError::Governance("Attachment filename is blank, too long, or contains control characters.".to_string()));
+    }
+    if !insert.stored_name.starts_with(&insert.id)||insert.stored_name.len()>insert.id.len()+17{
+        return Err(RepositoryError::Governance("Attachment storage name does not match its stable identity.".to_string()));
+    }
+    let suffix=&insert.stored_name[insert.id.len()..];
+    if !suffix.is_empty()&&!(suffix.starts_with('.')&&suffix.len()>1&&suffix[1..].bytes().all(|byte|byte.is_ascii_alphanumeric())){
+        return Err(RepositoryError::Governance("Attachment storage name contains an unsafe extension.".to_string()));
+    }
+    if insert.mime_type.trim().is_empty()||insert.mime_type.len()>255||insert.mime_type.chars().any(char::is_control){
+        return Err(RepositoryError::Governance("Attachment MIME type is invalid.".to_string()));
+    }
+    if insert.size_bytes<0{
+        return Err(RepositoryError::Governance("Attachment size cannot be negative.".to_string()));
+    }
+    if insert.checksum_sha256.len()!=64||!insert.checksum_sha256.bytes().all(|byte|byte.is_ascii_hexdigit()&&!byte.is_ascii_uppercase()){
+        return Err(RepositoryError::Governance("Attachment checksum must be a lowercase SHA-256 digest.".to_string()));
+    }
+    Ok(())
+}
+
+fn validate_attachment_status(status:&str)->Result<(),RepositoryError>{
+    if matches!(status,"active"|"archived"){Ok(())}else{
+        Err(RepositoryError::Governance("Attachment status must be active or archived.".to_string()))
+    }
+}
+
+fn attachment_ids_for(
+    connection:&Connection,instance_id:&str,status:&str
+)->Result<Vec<String>,RepositoryError>{
+    validate_attachment_status(status)?;
+    let mut statement=connection.prepare(
+        "SELECT id FROM attachments WHERE instance_id=?1 AND status=?2 ORDER BY ordinal,id"
+    )?;
+    let rows=statement.query_map(params![instance_id,status],|row|row.get(0))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
+}
+
+fn validate_exact_attachment_order(current:&[String],requested:&[String])->Result<(),RepositoryError>{
+    if current.len()!=requested.len(){
+        return Err(RepositoryError::Governance(
+            "Attachment reordering must include the complete list for this Instance and archive state.".to_string()
+        ));
+    }
+    let current_set=current.iter().collect::<HashSet<_>>();
+    let requested_set=requested.iter().collect::<HashSet<_>>();
+    if requested_set.len()!=requested.len()||current_set!=requested_set{
+        return Err(RepositoryError::Governance(
+            "Attachment reordering contains a duplicate, missing, foreign, or differently archived attachment.".to_string()
+        ));
+    }
+    Ok(())
+}
+
+fn write_attachment_order(
+    transaction:&Transaction<'_>,instance_id:&str,status:&str,attachment_ids:&[String]
+)->Result<(),RepositoryError>{
+    let current=attachment_ids_for(transaction,instance_id,status)?;
+    validate_exact_attachment_order(&current,attachment_ids)?;
+    if attachment_ids.is_empty(){return Ok(());}
+    let maximum:i64=transaction.query_row(
+        "SELECT COALESCE(MAX(ordinal),-1) FROM attachments WHERE instance_id=?1 AND status=?2",
+        params![instance_id,status],|row|row.get(0)
+    )?;
+    let offset=maximum.checked_add(attachment_ids.len() as i64+1)
+        .ok_or_else(||RepositoryError::Governance("Attachment order is too large to rewrite safely.".to_string()))?;
+    transaction.execute(
+        "UPDATE attachments SET ordinal=ordinal+?1 WHERE instance_id=?2 AND status=?3",
+        params![offset,instance_id,status],
+    )?;
+    for (ordinal,attachment_id) in attachment_ids.iter().enumerate(){
+        transaction.execute(
+            "UPDATE attachments SET ordinal=?1,updated_at=CURRENT_TIMESTAMP
+             WHERE id=?2 AND instance_id=?3 AND status=?4",
+            params![ordinal as i64,attachment_id,instance_id,status],
+        )?;
+    }
+    Ok(())
+}
+
+fn finish_attachment_transaction(transaction:Transaction<'_>)->Result<(),RepositoryError>{
+    validate_storage_integrity(&transaction)?;
+    transaction.execute(
+        "UPDATE workspace_meta SET revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE singleton=1",
+        [],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
 fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<WorkspaceState, RepositoryError> {
     let workspace = connection.query_row(
         "SELECT id,name,revision,created_at,updated_at FROM workspace_meta WHERE singleton=1", [],
@@ -518,12 +911,12 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
     )?;
     let fields = {
         let mut statement = connection.prepare(
-            "SELECT id,name,field_type,role,definition,required,created_at,updated_at
+            "SELECT id,name,field_type,allowed_target_template_id,role,definition,required,created_at,updated_at
              FROM fields ORDER BY name COLLATE NOCASE,id"
         )?;
         let rows=statement.query_map([], |row| Ok(FieldRecord {
-            id: row.get(0)?, name: row.get(1)?, field_type: row.get(2)?, role: row.get(3)?,
-            definition: row.get(4)?, required: row.get(5)?, created_at: row.get(6)?, updated_at: row.get(7)?,
+            id: row.get(0)?, name: row.get(1)?, field_type: row.get(2)?, allowed_target_template_id: row.get(3)?,
+            role: row.get(4)?, definition: row.get(5)?, required: row.get(6)?, created_at: row.get(7)?, updated_at: row.get(8)?,
         }))?;
         let collected=rows.collect::<Result<Vec<_>,_>>()?;
         collected
@@ -568,11 +961,37 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
             values: load_instance_values(connection,&id)?, id,name,template_id,notes,completed,created_at,updated_at,
         });
     }
+    let attachments=load_attachments(connection)?;
+    let attachment_bytes=attachments.iter().map(|attachment|attachment.size_bytes).sum();
     let audit_entries=load_audit_entries(connection,Some(250))?;
     Ok(WorkspaceState {
-        summary: WorkspaceSummary { templates:templates.len() as i64, fields:fields.len() as i64, instances:instances.len() as i64 },
-        workspace,templates,fields,instances,audit_entries,
+        summary: WorkspaceSummary {
+            templates:templates.len() as i64,
+            fields:fields.len() as i64,
+            instances:instances.len() as i64,
+            attachments:attachments.len() as i64,
+            attachment_bytes,
+        },
+        workspace,templates,fields,instances,attachments,audit_entries,
     })
+}
+
+fn load_attachments(connection:&Connection)->Result<Vec<AttachmentRecord>,RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT id,instance_id,original_name,stored_name,mime_type,size_bytes,
+                checksum_sha256,ordinal,status,created_at,updated_at
+         FROM attachments
+         ORDER BY instance_id,
+                  CASE status WHEN 'active' THEN 0 ELSE 1 END,
+                  ordinal,id"
+    )?;
+    let rows=statement.query_map([],|row|Ok(AttachmentRecord{
+        id:row.get(0)?,instance_id:row.get(1)?,original_name:row.get(2)?,stored_name:row.get(3)?,
+        mime_type:row.get(4)?,size_bytes:row.get(5)?,checksum_sha256:row.get(6)?,ordinal:row.get(7)?,
+        status:row.get(8)?,created_at:row.get(9)?,updated_at:row.get(10)?,
+    }))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
 }
 
 fn load_audit_entries(connection:&Connection,limit:Option<i64>)->Result<Vec<AuditEntry>,RepositoryError>{
@@ -723,6 +1142,7 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             let parent_change=actual_parent_change(connection,template_id,requested_parent.clone())?;
             if let Some(parent)=&parent_change {
                 ensure_parent_change_valid(connection,template_id,parent.as_deref())?;
+                validate_link_targets_after_parent_change(connection,template_id,parent.as_deref())?;
                 if let Some(id)=parent { preview.affected.push(entity_reference(connection,"template",id)?); }
                 let losses=lost_fields_for_parent_change(connection,template_id,parent.as_deref())?;
                 let (_,values)=count_lost_values(connection,&losses)?;
@@ -731,7 +1151,7 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
                 preview.counts.instances=instances;preview.counts.values=values;preview.destructive=values>0||instances>0;
                 preview.counts.templates=subtree.len() as i64;
                 if values>0{preview.warnings.push(format!("{values} value(s) outside the new inherited contract will be removed transactionally."));}
-                if instances>0{preview.warnings.push(format!("{instances} Instance(s) in the moved Template subtree will be reopened so newly inherited required Fields can be reviewed."));}
+                if instances>0{preview.warnings.push(format!("Completion will be recomputed for {instances} Instance(s) in the moved Template subtree."));}
             }
             if let Some(convention)=naming_convention {
                 let convention=normalise_naming_convention(convention)?;
@@ -752,6 +1172,7 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             let parent_change=actual_parent_change(connection,template_id,Some(parent_template_id.clone()))?;
             if let Some(parent)=parent_change{
                 ensure_parent_change_valid(connection,template_id,parent.as_deref())?;
+                validate_link_targets_after_parent_change(connection,template_id,parent.as_deref())?;
                 let losses=lost_fields_for_parent_change(connection,template_id,parent.as_deref())?;
                 let (_,values)=count_lost_values(connection,&losses)?;
                 let subtree=descendant_template_ids(connection,template_id,true)?;
@@ -759,7 +1180,7 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
                 preview.counts.templates=subtree.len() as i64;preview.counts.instances=instances;preview.counts.values=values;
                 preview.destructive=values>0||instances>0;
                 if values>0 {preview.warnings.push(format!("{values} value(s) outside the new inherited contract will be removed transactionally."));}
-                if instances>0{preview.warnings.push(format!("{instances} Instance(s) in the moved Template subtree will be reopened so newly inherited required Fields can be reviewed."));}
+                if instances>0{preview.warnings.push(format!("Completion will be recomputed for {instances} Instance(s) in the moved Template subtree."));}
             }else{preview.counts.templates=1;}
             preview.summary="Change the Template parent and recompute inherited Field contracts for its subtree.".to_string();
         }
@@ -768,31 +1189,77 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             let descendants=descendant_template_ids(connection,template_id,false)?;
             let instances:i64=connection.query_row("SELECT COUNT(*) FROM instances WHERE template_id=?1",[template_id],|row|row.get(0))?;
             let pruned_fields=fields_pruned_by_template_deletion(connection,template_id)?;
+            let pruned_field_ids:HashSet<_>=pruned_fields.iter().map(|field|field.id.as_str()).collect();
+            let target_contract_fields={
+                let mut statement=connection.prepare(
+                    "SELECT id FROM fields WHERE allowed_target_template_id=?1 ORDER BY name COLLATE NOCASE,id"
+                )?;
+                let rows=statement.query_map([template_id],|row|row.get::<_,String>(0))?;
+                rows.collect::<Result<Vec<_>,_>>()?.into_iter()
+                    .filter(|field_id|!pruned_field_ids.contains(field_id.as_str()))
+                    .collect::<Vec<_>>()
+            };
             preview.counts.templates=1+descendants.len() as i64;preview.counts.fields=pruned_fields.len() as i64;preview.counts.instances=instances;preview.destructive=true;
             preview.affected.extend(pruned_fields.iter().cloned());
             if !descendants.is_empty(){preview.blockers.push(format!("Delete or reparent {} descendant Template(s) first.",descendants.len()));}
             if instances>0{preview.blockers.push(format!("Delete or reclassify {instances} Instance(s) first."));}
+            if !target_contract_fields.is_empty(){
+                preview.blockers.push(format!(
+                    "Change the allowed target on {} Link Field(s) before deleting this Template.",
+                    target_contract_fields.len()
+                ));
+                for field_id in target_contract_fields{
+                    preview.affected.push(entity_reference(connection,"field",&field_id)?);
+                }
+            }
             if !pruned_fields.is_empty(){preview.warnings.push(format!("{} last-use Field(s) will be deleted from the Field Registry by automatic pruning.",pruned_fields.len()));}
             preview.allowed=preview.blockers.is_empty();
             preview.summary="Delete an empty leaf Template and automatically prune any Fields whose final membership it owns.".to_string();
         }
-        Operation::CreateField{name,field_type,role,template_id,position,..}=>{
-            require_name(name,"Field")?; normalise_role(role)?; normalise_field_type(field_type)?;
+        Operation::CreateField{name,field_type,allowed_target_template_id,role,template_id,position,..}=>{
+            require_name(name,"Field")?; normalise_role(role)?;
+            let field_type=normalise_field_type(field_type)?;
+            validate_allowed_target_contract(
+                connection,
+                &field_type,
+                allowed_target_template_id.as_deref(),
+                true,
+            )?;
             ensure_unique_name(connection,"fields",None,name,"Field")?;
+            if let Some(target)=allowed_target_template_id {
+                preview.affected.push(entity_reference(connection,"template",target)?);
+            }
             if let Some(template)=template_id {preview.affected.push(entity_reference(connection,"template",template)?); preview.counts.templates=1;}
             if position.is_some_and(|value|value<0){preview.allowed=false;preview.blockers.push("Field position cannot be negative.".to_string());}
             preview.counts.fields=1;
             preview.summary=if template_id.is_some(){format!("Create canonical Field {} and attach it to the Template atomically.",name.trim())}
                 else{format!("Create canonical Field {} in the Field Registry.",name.trim())};
         }
-        Operation::UpdateField{field_id,name,field_type,role,..}=>{
+        Operation::UpdateField{field_id,name,field_type,allowed_target_template_id,role,..}=>{
             preview.affected.push(entity_reference(connection,"field",field_id)?);
             if let Some(name)=name {require_name(name,"Field")?;ensure_unique_name(connection,"fields",Some(field_id),name,"Field")?;}
             if let Some(role)=role{normalise_role(role)?;}
+            let (current_type,current_target):(String,Option<String>)=connection.query_row(
+                "SELECT field_type,allowed_target_template_id FROM fields WHERE id=?1",
+                [field_id],
+                |row|Ok((row.get(0)?,row.get(1)?)),
+            )?;
+            let next_type=field_type.as_deref().map(normalise_field_type).transpose()?
+                .unwrap_or_else(||current_type.clone());
+            let next_target=resulting_allowed_target_template(
+                &current_type,
+                current_target,
+                &next_type,
+                allowed_target_template_id,
+            );
+            validate_allowed_target_contract(connection,&next_type,next_target.as_deref(),true)?;
+            if let Some(target)=&next_target {
+                preview.affected.push(entity_reference(connection,"template",target)?);
+                validate_existing_link_targets(connection,field_id,target)?;
+            }
             if let Some(next)=field_type {
                 let next=normalise_field_type(next)?;
-                let current:String=connection.query_row("SELECT field_type FROM fields WHERE id=?1",[field_id],|row|row.get(0))?;
-                if next!=current {let (instances,values)=field_value_counts(connection,field_id)?;preview.counts.instances=instances;preview.counts.values=values;preview.destructive=values>0;
+                if next!=current_type {let (instances,values)=field_value_counts(connection,field_id)?;preview.counts.instances=instances;preview.counts.values=values;preview.destructive=values>0;
                     if values>0{preview.warnings.push(format!("Changing Field Type will clear {values} existing value(s)."));}}
             }
             preview.counts.fields=1;
@@ -838,6 +1305,45 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             preview.counts.templates=descendant_template_ids(connection,template_id,true)?.len() as i64;
             preview.summary="Reorder directly declared Fields and propagate effective order.".to_string();
         }
+        Operation::MoveFieldIntroduction{field_id,from_template_id,to_template_id,position}=>{
+            preview.affected.push(entity_reference(connection,"field",field_id)?);
+            preview.affected.push(entity_reference(connection,"template",from_template_id)?);
+            preview.affected.push(entity_reference(connection,"template",to_template_id)?);
+            ensure_direct_membership(connection,from_template_id,field_id)?;
+            if from_template_id==to_template_id{
+                preview.allowed=false;
+                preview.blockers.push("The source and destination Template must be different.".to_string());
+            }
+            if position.is_some_and(|value|value<0){
+                preview.allowed=false;
+                preview.blockers.push("Field position cannot be negative.".to_string());
+            }
+            if let Some(conflict)=move_field_destination_conflict(connection,field_id,from_template_id,to_template_id)?{
+                preview.allowed=false;
+                preview.blockers.push(conflict);
+            }
+            let losing=populated_instances_losing_field_after_move(
+                connection,field_id,from_template_id,to_template_id
+            )?;
+            preview.counts.instances=losing.len() as i64;
+            preview.counts.values=losing.iter().map(|(_,_,values)|*values).sum();
+            if !losing.is_empty(){
+                preview.allowed=false;
+                preview.blockers.push(format!(
+                    "{} populated Instance(s) would lose this Field from their effective Template contract. Move or clear those values first.",
+                    losing.len()
+                ));
+                for (instance_id,_,_) in &losing{
+                    preview.affected.push(entity_reference(connection,"instance",instance_id)?);
+                }
+            }
+            let mut affected_templates=descendant_template_ids(connection,from_template_id,true)?;
+            affected_templates.extend(descendant_template_ids(connection,to_template_id,true)?);
+            affected_templates.sort();affected_templates.dedup();
+            preview.counts.templates=affected_templates.len() as i64;
+            preview.counts.fields=1;
+            preview.summary="Move one canonical Field introduction while preserving every still-covered Instance value.".to_string();
+        }
         Operation::CreateInstance{template_id,name,..}=>{
             preview.affected.push(entity_reference(connection,"template",template_id)?);
             let convention=effective_naming_convention(connection,template_id)?;
@@ -847,11 +1353,17 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
         }
         Operation::UpdateInstance{instance_id,name,completed,template_id,..}=>{
             preview.affected.push(entity_reference(connection,"instance",instance_id)?);
+            if completed.is_some(){
+                return Err(RepositoryError::Governance(
+                    "Completed is derived from the Instance's effective Field values and cannot be set manually.".to_string()
+                ));
+            }
             if let Some(name)=name{require_name(name,"Instance")?;ensure_unique_name(connection,"instances",Some(instance_id),name,"Instance")?;}
             if let Some(next_template)=template_id {
                 preview.affected.push(entity_reference(connection,"template",next_template)?);
                 let current_template:String=connection.query_row("SELECT template_id FROM instances WHERE id=?1",[instance_id],|row|row.get(0))?;
                 if &current_template!=next_template {
+                    validate_incoming_link_targets_for_template(connection,instance_id,next_template)?;
                     let current:HashSet<_>=effective_field_ids(connection,&current_template)?.into_iter().collect();
                     let next:HashSet<_>=effective_field_ids(connection,next_template)?.into_iter().collect();
                     let lost=current.difference(&next).cloned().collect::<Vec<_>>();
@@ -860,13 +1372,13 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
                     if values>0{preview.warnings.push(format!("{values} value(s) outside the new Template contract will be deleted."));}
                 }
             }
-            if *completed==Some(true){validate_instance_completion_for_template(connection,instance_id,template_id.as_deref())?;}
             preview.counts.instances=1;preview.summary="Update one canonical Instance by stable ID.".to_string();
         }
         Operation::ReclassifyInstance{instance_id,template_id}=>{
             preview.affected.push(entity_reference(connection,"instance",instance_id)?);
             preview.affected.push(entity_reference(connection,"template",template_id)?);
             let current_template:String=connection.query_row("SELECT template_id FROM instances WHERE id=?1",[instance_id],|row|row.get(0))?;
+            validate_incoming_link_targets_for_template(connection,instance_id,template_id)?;
             let current:HashSet<_>=effective_field_ids(connection,&current_template)?.into_iter().collect();
             let next:HashSet<_>=effective_field_ids(connection,template_id)?.into_iter().collect();
             let lost=current.difference(&next).cloned().collect::<Vec<_>>();
@@ -880,9 +1392,20 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             let incoming:i64=connection.query_row("SELECT COUNT(*) FROM instance_links WHERE target_instance_id=?1",[instance_id],|row|row.get(0))?;
             let values:i64=connection.query_row(
                 "SELECT (SELECT COUNT(*) FROM instance_values WHERE instance_id=?1)+(SELECT COUNT(*) FROM instance_links WHERE instance_id=?1)",[instance_id],|row|row.get(0))?;
-            preview.counts.instances=1;preview.counts.values=values;preview.counts.incoming_links=incoming;preview.destructive=true;
+            let (attachments,attachment_bytes):(i64,i64)=connection.query_row(
+                "SELECT COUNT(*),COALESCE(SUM(size_bytes),0) FROM attachments WHERE instance_id=?1",
+                [instance_id],|row|Ok((row.get(0)?,row.get(1)?))
+            )?;
+            preview.counts.instances=1;preview.counts.values=values;preview.counts.incoming_links=incoming;
+            preview.counts.attachments=attachments;preview.counts.attachment_bytes=attachment_bytes;preview.destructive=true;
             if incoming>0{preview.allowed=false;preview.blockers.push(format!("This Instance is targeted by {incoming} resolved link(s). Clear or redirect them first."));}
-            preview.summary="Delete the Instance and its own values. Incoming links are never silently broken.".to_string();
+            if attachments>0{
+                preview.allowed=false;
+                preview.blockers.push(format!(
+                    "This Instance owns {attachments} managed attachment(s). Archive and permanently delete them before deleting the Instance."
+                ));
+            }
+            preview.summary="Delete the Instance and its own values. Incoming links and attachment ownership are never silently broken.".to_string();
         }
         Operation::SetInstanceValue{instance_id,field_id,value}=>{
             preview.affected.push(entity_reference(connection,"instance",instance_id)?);
@@ -982,6 +1505,19 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
         Operation::DeleteTemplate{template_id}=>{
             let name:String=transaction.query_row("SELECT name FROM templates WHERE id=?1",[template_id],|row|row.get(0))?;
             let formerly_direct=direct_field_ids(transaction,template_id)?;
+            for field_id in &formerly_direct{
+                let memberships:i64=transaction.query_row(
+                    "SELECT COUNT(*) FROM template_fields WHERE field_id=?1",
+                    [field_id],
+                    |row|row.get(0),
+                )?;
+                if memberships==1{
+                    transaction.execute(
+                        "UPDATE fields SET allowed_target_template_id=NULL WHERE id=?1 AND allowed_target_template_id=?2",
+                        params![field_id,template_id],
+                    )?;
+                }
+            }
             transaction.execute("DELETE FROM templates WHERE id=?1",[template_id])?;
             audit(transaction,revision,operation.kind(),"template",Some(template_id),&format!("Deleted Template {name}"),json!({"name":name}))?;
             for field_id in formerly_direct{
@@ -990,12 +1526,13 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
                 }
             }
         }
-        Operation::CreateField{name,field_type,role,definition,required,template_id,position}=>{
+        Operation::CreateField{name,field_type,allowed_target_template_id,role,definition,required,template_id,position}=>{
             let id=generate_id(transaction,"field")?;
             let field_type=normalise_field_type(field_type)?; let role=normalise_role(role)?;
+            validate_allowed_target_contract(transaction,&field_type,allowed_target_template_id.as_deref(),true)?;
             transaction.execute(
-                "INSERT INTO fields(id,name,field_type,role,definition,required) VALUES(?1,?2,?3,?4,?5,?6)",
-                params![id,name.trim(),field_type,role,definition.trim(),required]
+                "INSERT INTO fields(id,name,field_type,allowed_target_template_id,role,definition,required) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![id,name.trim(),field_type,allowed_target_template_id.as_deref().map(str::trim),role,definition.trim(),required]
             )?;
             if let Some(template)=template_id {
                 add_template_field(transaction,template,&id,*position)?;
@@ -1003,17 +1540,37 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
                 if *required{reopen_instances_for_templates(transaction,&descendant_template_ids(transaction,template,true)?)?;}
             }
             audit(transaction,revision,operation.kind(),"field",Some(&id),&format!("Created canonical Field {}",name.trim()),
-                json!({"name":name.trim(),"fieldType":field_type,"templateId":template_id}))?;
+                json!({"name":name.trim(),"fieldType":field_type,"allowedTargetTemplateId":allowed_target_template_id,"templateId":template_id}))?;
         }
-        Operation::UpdateField{field_id,name,field_type,role,definition,required}=>{
+        Operation::UpdateField{field_id,name,field_type,allowed_target_template_id,role,definition,required}=>{
             let before=field_audit_payload(transaction,field_id)?;
             let affected_templates=all_templates_effectively_using_field(transaction,field_id)?;
-            let semantic_change=field_type.is_some()||role.is_some()||definition.is_some()||required.is_some();
+            let (previous_type,previous_target):(String,Option<String>)=transaction.query_row(
+                "SELECT field_type,allowed_target_template_id FROM fields WHERE id=?1",
+                [field_id],
+                |row|Ok((row.get(0)?,row.get(1)?)),
+            )?;
+            let next_type=field_type.as_deref().map(normalise_field_type).transpose()?
+                .unwrap_or_else(||previous_type.clone());
+            let next_target=resulting_allowed_target_template(
+                &previous_type,
+                previous_target,
+                &next_type,
+                allowed_target_template_id,
+            );
+            validate_allowed_target_contract(transaction,&next_type,next_target.as_deref(),true)?;
+            if let Some(target)=&next_target{validate_existing_link_targets(transaction,field_id,target)?;}
+            let semantic_change=field_type.is_some()
+                ||!matches!(allowed_target_template_id,AllowedTargetTemplatePatch::Unchanged)
+                ||role.is_some()||definition.is_some()||required.is_some();
             if let Some(next_type)=field_type {
                 let next_type=normalise_field_type(next_type)?;
-                let previous:String=transaction.query_row("SELECT field_type FROM fields WHERE id=?1",[field_id],|row|row.get(0))?;
-                if next_type!=previous{clear_field_values(transaction,field_id)?;transaction.execute("UPDATE fields SET field_type=?1 WHERE id=?2",params![next_type,field_id])?;}
+                if next_type!=previous_type{clear_field_values(transaction,field_id)?;transaction.execute("UPDATE fields SET field_type=?1 WHERE id=?2",params![next_type,field_id])?;}
             }
+            transaction.execute(
+                "UPDATE fields SET allowed_target_template_id=?1 WHERE id=?2",
+                params![next_target,field_id],
+            )?;
             if let Some(name)=name{transaction.execute("UPDATE fields SET name=?1 WHERE id=?2",params![name.trim(),field_id])?;}
             if let Some(role)=role{transaction.execute("UPDATE fields SET role=?1 WHERE id=?2",params![normalise_role(role)?,field_id])?;}
             if let Some(definition)=definition{transaction.execute("UPDATE fields SET definition=?1 WHERE id=?2",params![definition.trim(),field_id])?;}
@@ -1057,6 +1614,31 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             write_direct_field_order(transaction,template_id,&order)?;bump_subtree_versions(transaction,template_id)?;
             audit(transaction,revision,operation.kind(),"template",Some(template_id),"Reordered direct Template Field",json!({"fieldId":field_id,"position":index}))?;
         }
+        Operation::MoveFieldIntroduction{field_id,from_template_id,to_template_id,position}=>{
+            let mut affected_templates=descendant_template_ids(transaction,from_template_id,true)?;
+            affected_templates.extend(descendant_template_ids(transaction,to_template_id,true)?);
+            affected_templates.sort();affected_templates.dedup();
+            transaction.execute(
+                "DELETE FROM template_fields WHERE template_id=?1 AND field_id=?2",
+                params![from_template_id,field_id],
+            )?;
+            write_direct_field_order(transaction,from_template_id,&direct_field_ids(transaction,from_template_id)?)?;
+            add_template_field(transaction,to_template_id,field_id,*position)?;
+            bump_template_versions_exact(transaction,&affected_templates)?;
+            if is_field_required(transaction,field_id)?{
+                reopen_instances_missing_field(transaction,field_id)?;
+            }
+            audit(
+                transaction,revision,operation.kind(),"field",Some(field_id),
+                "Moved the Template that introduces this canonical Field",
+                json!({
+                    "fieldId":field_id,
+                    "fromTemplateId":from_template_id,
+                    "toTemplateId":to_template_id,
+                    "position":position
+                }),
+            )?;
+        }
         Operation::CreateInstance{template_id,name,notes}=>{
             let id=generate_id(transaction,"instance")?;
             let resolved=if effective_naming_convention(transaction,template_id)?=="Generated"&&name.trim().is_empty(){next_generated_name(transaction,template_id)?}else{name.trim().to_string()};
@@ -1065,6 +1647,11 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
         }
         Operation::UpdateInstance{instance_id,name,notes,completed,template_id}=>{
             let before=instance_audit_payload(transaction,instance_id)?;
+            if completed.is_some(){
+                return Err(RepositoryError::Governance(
+                    "Completed is derived from the Instance's effective Field values and cannot be set manually.".to_string()
+                ));
+            }
             if let Some(next_template)=template_id {
                 let previous_template:String=transaction.query_row("SELECT template_id FROM instances WHERE id=?1",[instance_id],|row|row.get(0))?;
                 if &previous_template!=next_template {
@@ -1076,11 +1663,8 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             }
             if let Some(name)=name{transaction.execute("UPDATE instances SET name=?1 WHERE id=?2",params![name.trim(),instance_id])?;}
             if let Some(notes)=notes{transaction.execute("UPDATE instances SET notes=?1 WHERE id=?2",params![notes,instance_id])?;}
-            if let Some(completed)=completed{
-                if *completed{validate_instance_completion(transaction,instance_id)?;}
-                transaction.execute("UPDATE instances SET completed=?1 WHERE id=?2",params![completed,instance_id])?;
-            }
             transaction.execute("UPDATE instances SET updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
+            recompute_instance_completion(transaction,instance_id)?;
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),"Updated canonical Instance atomically",
                 json!({"before":before,"after":instance_audit_payload(transaction,instance_id)?}))?;
         }
@@ -1125,6 +1709,7 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),"Cleared Instance value",json!({"fieldId":field_id,"before":before}))?;
         }
     }
+    recompute_all_instance_completion(transaction)?;
     Ok(())
 }
 
@@ -1145,6 +1730,172 @@ fn ensure_unique_name(connection:&Connection,table:&str,exclude_id:Option<&str>,
 
 fn parent_patch_value(value:&ParentPatch)->Option<Option<String>>{
     match value{ParentPatch::Unchanged=>None,ParentPatch::Clear=>Some(None),ParentPatch::Set(id)=>Some(Some(id.clone()))}
+}
+
+fn resulting_allowed_target_template(
+    current_type:&str,
+    current_target:Option<String>,
+    next_type:&str,
+    patch:&AllowedTargetTemplatePatch,
+)->Option<String>{
+    if !is_link_field_type(next_type){return None;}
+    match patch{
+        AllowedTargetTemplatePatch::Set(id)=>Some(id.trim().to_string()),
+        AllowedTargetTemplatePatch::Clear=>None,
+        AllowedTargetTemplatePatch::Unchanged if is_link_field_type(current_type)=>current_target,
+        AllowedTargetTemplatePatch::Unchanged=>None,
+    }
+}
+
+fn is_link_field_type(field_type:&str)->bool{
+    matches!(field_type,"link"|"linkList")
+}
+
+fn validate_allowed_target_contract(
+    connection:&Connection,
+    field_type:&str,
+    allowed_target_template_id:Option<&str>,
+    require_configured_link:bool,
+)->Result<(),RepositoryError>{
+    if is_link_field_type(field_type){
+        let Some(target)=allowed_target_template_id.filter(|id|!id.trim().is_empty()) else{
+            if require_configured_link{
+                return Err(RepositoryError::Governance(
+                    "A Link or List of Links Field must identify exactly one allowed target Template.".to_string(),
+                ));
+            }
+            return Ok(());
+        };
+        entity_reference(connection,"template",target)?;
+    }else if allowed_target_template_id.is_some(){
+        return Err(RepositoryError::Governance(
+            "Only Link and List of Links Fields can define an allowed target Template.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn template_is_same_or_descendant(
+    connection:&Connection,
+    template_id:&str,
+    allowed_target_template_id:&str,
+)->Result<bool,RepositoryError>{
+    Ok(descendant_template_ids(connection,allowed_target_template_id,true)?
+        .iter().any(|candidate|candidate==template_id))
+}
+
+fn template_is_same_or_descendant_with_parent_override(
+    connection:&Connection,
+    template_id:&str,
+    allowed_target_template_id:&str,
+    moved_template_id:&str,
+    next_parent_template_id:Option<&str>,
+)->Result<bool,RepositoryError>{
+    let mut cursor=Some(template_id.to_string());
+    let mut seen=HashSet::new();
+    while let Some(id)=cursor{
+        if !seen.insert(id.clone()){
+            return Err(RepositoryError::Governance("The Template hierarchy contains a cycle.".to_string()));
+        }
+        if id==allowed_target_template_id{return Ok(true);}
+        cursor=if id==moved_template_id{
+            next_parent_template_id.map(ToOwned::to_owned)
+        }else{
+            connection.query_row(
+                "SELECT parent_template_id FROM templates WHERE id=?1",
+                [&id],
+                |row|row.get::<_,Option<String>>(0),
+            ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Template ID: {id}")))?
+        };
+    }
+    Ok(false)
+}
+
+fn validate_link_targets_after_parent_change(
+    connection:&Connection,
+    moved_template_id:&str,
+    next_parent_template_id:Option<&str>,
+)->Result<(),RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT DISTINCT field.name,target.name,target.template_id,field.allowed_target_template_id
+         FROM instance_links links
+         JOIN fields field ON field.id=links.field_id
+         JOIN instances target ON target.id=links.target_instance_id
+         WHERE field.allowed_target_template_id IS NOT NULL
+         ORDER BY field.name COLLATE NOCASE,target.name COLLATE NOCASE"
+    )?;
+    let rows=statement.query_map([],|row|Ok((
+        row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?
+    )))?;
+    for row in rows{
+        let (field_name,target_name,target_template_id,allowed_target)=row?;
+        if !template_is_same_or_descendant_with_parent_override(
+            connection,&target_template_id,&allowed_target,moved_template_id,next_parent_template_id
+        )?{
+            return Err(RepositoryError::Governance(format!(
+                "Moving this Template would place linked Instance {target_name} outside the allowed target lineage of Field {field_name}. Clear or redirect the link first."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_incoming_link_targets_for_template(
+    connection:&Connection,
+    instance_id:&str,
+    next_template_id:&str,
+)->Result<(),RepositoryError>{
+    entity_reference(connection,"template",next_template_id)?;
+    let mut statement=connection.prepare(
+        "SELECT DISTINCT field.name,field.allowed_target_template_id
+         FROM instance_links links
+         JOIN fields field ON field.id=links.field_id
+         WHERE links.target_instance_id=?1 AND field.allowed_target_template_id IS NOT NULL
+         ORDER BY field.name COLLATE NOCASE,field.id"
+    )?;
+    let rows=statement.query_map([instance_id],|row|Ok((
+        row.get::<_,String>(0)?,row.get::<_,String>(1)?
+    )))?;
+    for row in rows{
+        let (field_name,allowed_target)=row?;
+        if !template_is_same_or_descendant(connection,next_template_id,&allowed_target)?{
+            return Err(RepositoryError::Governance(format!(
+                "Reclassification would move this Instance outside the allowed target lineage of incoming Field {field_name}. Clear or redirect that link first."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_existing_link_targets(
+    connection:&Connection,
+    field_id:&str,
+    allowed_target_template_id:&str,
+)->Result<(),RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT DISTINCT target.id,target.name,target.template_id
+         FROM instance_links links
+         JOIN instances target ON target.id=links.target_instance_id
+         WHERE links.field_id=?1
+         ORDER BY target.name COLLATE NOCASE,target.id"
+    )?;
+    let rows=statement.query_map([field_id],|row|Ok((
+        row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?
+    )))?;
+    for row in rows{
+        let (_id,name,template_id)=row?;
+        if !template_is_same_or_descendant(connection,&template_id,allowed_target_template_id)?{
+            let allowed_name:String=connection.query_row(
+                "SELECT name FROM templates WHERE id=?1",
+                [allowed_target_template_id],
+                |row|row.get(0),
+            )?;
+            return Err(RepositoryError::Governance(format!(
+                "Existing linked Instance {name} is outside the allowed {allowed_name} Template lineage. Clear or redirect incompatible values before changing this target contract."
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn actual_parent_change(
@@ -1235,6 +1986,88 @@ fn ensure_direct_membership(connection:&Connection,template_id:&str,field_id:&st
     )?;
     if !exists{return Err(RepositoryError::Governance("That Field is not directly declared by the selected Template.".to_string()));}
     Ok(())
+}
+
+fn direct_template_ids_for_field(connection:&Connection,field_id:&str)->Result<Vec<String>,RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT template_id FROM template_fields WHERE field_id=?1 ORDER BY template_id"
+    )?;
+    let rows=statement.query_map([field_id],|row|row.get(0))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
+}
+
+fn move_field_destination_conflict(
+    connection:&Connection,
+    field_id:&str,
+    from_template_id:&str,
+    to_template_id:&str,
+)->Result<Option<String>,RepositoryError>{
+    for introduction in direct_template_ids_for_field(connection,field_id)?{
+        if introduction==from_template_id{continue;}
+        let introduction_name:String=connection.query_row(
+            "SELECT name FROM templates WHERE id=?1",
+            [&introduction],
+            |row|row.get(0),
+        )?;
+        if introduction==to_template_id{
+            return Ok(Some(format!(
+                "The destination Template already directly introduces this Field through {introduction_name}."
+            )));
+        }
+        if template_is_same_or_descendant(connection,to_template_id,&introduction)?{
+            return Ok(Some(format!(
+                "The destination already inherits this Field from surviving introduction {introduction_name}."
+            )));
+        }
+        if template_is_same_or_descendant(connection,&introduction,to_template_id)?{
+            return Ok(Some(format!(
+                "Moving the introduction here would make the surviving direct declaration on descendant Template {introduction_name} redundant."
+            )));
+        }
+    }
+    Ok(None)
+}
+
+fn populated_instances_losing_field_after_move(
+    connection:&Connection,
+    field_id:&str,
+    from_template_id:&str,
+    to_template_id:&str,
+)->Result<Vec<(String,String,i64)>,RepositoryError>{
+    let mut final_introductions=direct_template_ids_for_field(connection,field_id)?;
+    final_introductions.retain(|template_id|template_id!=from_template_id);
+    if !final_introductions.iter().any(|template_id|template_id==to_template_id){
+        final_introductions.push(to_template_id.to_string());
+    }
+    let mut statement=connection.prepare(
+        "SELECT instance.id,instance.name,instance.template_id,
+                (SELECT COUNT(*) FROM instance_values value
+                 WHERE value.instance_id=instance.id AND value.field_id=?1)+
+                (SELECT COUNT(*) FROM instance_links link
+                 WHERE link.instance_id=instance.id AND link.field_id=?1) AS value_count
+         FROM instances instance
+         WHERE EXISTS(SELECT 1 FROM instance_values value
+                      WHERE value.instance_id=instance.id AND value.field_id=?1)
+            OR EXISTS(SELECT 1 FROM instance_links link
+                      WHERE link.instance_id=instance.id AND link.field_id=?1)
+         ORDER BY instance.name COLLATE NOCASE,instance.id"
+    )?;
+    let rows=statement.query_map([field_id],|row|Ok((
+        row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,i64>(3)?
+    )))?;
+    let mut losing=Vec::new();
+    for row in rows{
+        let (instance_id,name,template_id,value_count)=row?;
+        let mut covered=false;
+        for introduction in &final_introductions{
+            if template_is_same_or_descendant(connection,&template_id,introduction)?{
+                covered=true;break;
+            }
+        }
+        if !covered{losing.push((instance_id,name,value_count));}
+    }
+    Ok(losing)
 }
 
 fn add_template_field(transaction:&Transaction<'_>,template_id:&str,field_id:&str,position:Option<i64>)->Result<(),RepositoryError>{
@@ -1418,13 +2251,35 @@ fn ensure_field_effective_for_instance(connection:&Connection,instance_id:&str,f
 
 fn validate_value_for_instance(connection:&Connection,instance_id:&str,field_id:&str,value:&Value)->Result<(),RepositoryError>{
     ensure_field_effective_for_instance(connection,instance_id,field_id)?;
-    let field_type:String=connection.query_row("SELECT field_type FROM fields WHERE id=?1",[field_id],|row|row.get(0))?;
+    let (field_type,allowed_target_template_id):(String,Option<String>)=connection.query_row(
+        "SELECT field_type,allowed_target_template_id FROM fields WHERE id=?1",
+        [field_id],
+        |row|Ok((row.get(0)?,row.get(1)?)),
+    )?;
     validate_typed_value(&field_type,value)?;
-    if matches!(field_type.as_str(),"link"|"linkList"){
+    if is_link_field_type(&field_type)&&!is_blank(value){
+        let allowed_target_template_id=allowed_target_template_id.ok_or_else(||RepositoryError::Governance(
+            "This migrated Link Field is not configured with an allowed target Template. Edit the Field before assigning new link values.".to_string()
+        ))?;
         let mut seen=HashSet::new();
         for target in link_target_ids(&field_type,value)?{
             if !seen.insert(target.clone()){return Err(RepositoryError::Governance("A List of Links cannot contain the same target twice.".to_string()));}
             entity_reference(connection,"instance",&target)?;
+            let (target_name,target_template_id):(String,String)=connection.query_row(
+                "SELECT name,template_id FROM instances WHERE id=?1",
+                [&target],
+                |row|Ok((row.get(0)?,row.get(1)?)),
+            )?;
+            if !template_is_same_or_descendant(connection,&target_template_id,&allowed_target_template_id)?{
+                let allowed_name:String=connection.query_row(
+                    "SELECT name FROM templates WHERE id=?1",
+                    [&allowed_target_template_id],
+                    |row|row.get(0),
+                )?;
+                return Err(RepositoryError::Governance(format!(
+                    "Instance {target_name} is outside the allowed {allowed_name} Template lineage."
+                )));
+            }
         }
     }
     Ok(())
@@ -1468,20 +2323,40 @@ fn load_value(connection:&Connection,instance_id:&str,field_id:&str)->Result<Opt
         else{Value::Array(ids.into_iter().map(Value::String).collect())}))
 }
 
-fn validate_instance_completion(connection:&Connection,instance_id:&str)->Result<(),RepositoryError>{
-    validate_instance_completion_for_template(connection,instance_id,None)
+fn derived_instance_completion(connection:&Connection,instance_id:&str)->Result<bool,RepositoryError>{
+    let template=connection.query_row(
+        "SELECT template_id FROM instances WHERE id=?1",
+        [instance_id],
+        |row|row.get::<_,String>(0),
+    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Instance ID: {instance_id}")))?;
+    let fields=effective_field_ids(connection,&template)?;
+    if fields.is_empty(){return Ok(false);}
+    for field in fields{
+        if load_value(connection,instance_id,&field)?.map_or(true,|value|is_blank(&value)){
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-fn validate_instance_completion_for_template(connection:&Connection,instance_id:&str,template_override:Option<&str>)->Result<(),RepositoryError>{
-    let template=if let Some(template)=template_override{entity_reference(connection,"template",template)?;template.to_string()}
-        else{connection.query_row("SELECT template_id FROM instances WHERE id=?1",[instance_id],|row|row.get::<_,String>(0))
-            .optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Instance ID: {instance_id}")))?};
-    let mut missing=Vec::new();
-    for field in effective_field_ids(connection,&template)?{
-        let (name,required):(String,bool)=connection.query_row("SELECT name,required FROM fields WHERE id=?1",[&field],|row|Ok((row.get(0)?,row.get(1)?)))?;
-        if required&&load_value(connection,instance_id,&field)?.map_or(true,|value|is_blank(&value)){missing.push(name);}
+fn recompute_instance_completion(connection:&Connection,instance_id:&str)->Result<(),RepositoryError>{
+    let completed=derived_instance_completion(connection,instance_id)?;
+    connection.execute(
+        "UPDATE instances SET completed=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2 AND completed<>?1",
+        params![completed,instance_id],
+    )?;
+    Ok(())
+}
+
+fn recompute_all_instance_completion(connection:&Connection)->Result<(),RepositoryError>{
+    let instance_ids={
+        let mut statement=connection.prepare("SELECT id FROM instances ORDER BY id")?;
+        let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
+        rows.collect::<Result<Vec<_>,_>>()?
+    };
+    for instance_id in instance_ids{
+        recompute_instance_completion(connection,&instance_id)?;
     }
-    if !missing.is_empty(){return Err(RepositoryError::Governance(format!("Completion is blocked by required Fields: {}.",missing.join(", "))));}
     Ok(())
 }
 
@@ -1494,9 +2369,10 @@ fn template_audit_payload(connection:&Connection,template_id:&str)->Result<Value
 }
 
 fn field_audit_payload(connection:&Connection,field_id:&str)->Result<Value,RepositoryError>{
-    Ok(connection.query_row("SELECT name,field_type,role,definition,required FROM fields WHERE id=?1",[field_id],|row|Ok(json!({
-        "name":row.get::<_,String>(0)?,"fieldType":row.get::<_,String>(1)?,"role":row.get::<_,String>(2)?,
-        "definition":row.get::<_,String>(3)?,"required":row.get::<_,bool>(4)?
+    Ok(connection.query_row("SELECT name,field_type,allowed_target_template_id,role,definition,required FROM fields WHERE id=?1",[field_id],|row|Ok(json!({
+        "name":row.get::<_,String>(0)?,"fieldType":row.get::<_,String>(1)?,
+        "allowedTargetTemplateId":row.get::<_,Option<String>>(2)?,"role":row.get::<_,String>(3)?,
+        "definition":row.get::<_,String>(4)?,"required":row.get::<_,bool>(5)?
     })))?)
 }
 
@@ -1529,6 +2405,28 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
            SELECT template_id,COUNT(*) count,COALESCE(MAX(position),-1) max_position,COUNT(DISTINCT position) distinct_positions
            FROM template_fields GROUP BY template_id HAVING max_position<>count-1 OR distinct_positions<>count
          )",[],|row|row.get(0))?;
+    let attachment_order_errors:i64=connection.query_row(
+        "SELECT COUNT(*) FROM (
+           SELECT instance_id,status,COUNT(*) count,COALESCE(MAX(ordinal),-1) max_ordinal,
+                  COUNT(DISTINCT ordinal) distinct_ordinals
+           FROM attachments GROUP BY instance_id,status
+           HAVING max_ordinal<>count-1 OR distinct_ordinals<>count
+         )",[],|row|row.get(0))?;
+    let mut attachment_metadata_errors=0;
+    for attachment in load_attachments(connection)?{
+        let status_valid=validate_attachment_status(&attachment.status).is_ok();
+        let insert=AttachmentInsert{
+            id:attachment.id,
+            original_name:attachment.original_name,
+            stored_name:attachment.stored_name,
+            mime_type:attachment.mime_type,
+            size_bytes:attachment.size_bytes,
+            checksum_sha256:attachment.checksum_sha256,
+        };
+        if validate_attachment_insert(&insert).is_err()||!status_valid{
+            attachment_metadata_errors+=1;
+        }
+    }
     let template_ids={let mut statement=connection.prepare("SELECT id FROM templates ORDER BY id")?;
         let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
         let collected=rows.collect::<Result<Vec<_>,_>>()?;
@@ -1540,11 +2438,26 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
         }
         if effective_naming_convention(connection,template).is_err(){naming_errors+=1;}
     }
+    let mut field_target_contract_errors=0;
+    {
+        let mut statement=connection.prepare(
+            "SELECT field_type,allowed_target_template_id FROM fields ORDER BY id"
+        )?;
+        let rows=statement.query_map([],|row|Ok((
+            row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?
+        )))?;
+        for row in rows{
+            let (field_type,target)=row?;
+            // A NULL target on a Link Field is a supported legacy state. It
+            // remains visible for configuration, but cannot accept new values.
+            if !is_link_field_type(&field_type)&&target.is_some(){field_target_contract_errors+=1;}
+        }
+    }
     let instance_ids={let mut statement=connection.prepare("SELECT id FROM instances ORDER BY id")?;
         let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
         let collected=rows.collect::<Result<Vec<_>,_>>()?;
         collected};
-    let mut contract_errors=0;let mut type_errors=0;let mut completion_errors=0;
+    let mut contract_errors=0;let mut type_errors=0;let mut link_target_errors=0;let mut completion_errors=0;
     for instance in &instance_ids{
         let template:String=connection.query_row("SELECT template_id FROM instances WHERE id=?1",[instance],|row|row.get(0))?;
         let effective:HashSet<_>=effective_field_ids(connection,&template)?.into_iter().collect();
@@ -1560,21 +2473,45 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
             let links:i64=connection.query_row("SELECT COUNT(*) FROM instance_links WHERE instance_id=?1 AND field_id=?2",params![instance,field],|row|row.get(0))?;
             if matches!(field_type.as_str(),"link"|"linkList"){
                 if primitive>0||(field_type=="link"&&links>1){type_errors+=1;}
+                let allowed_target:Option<String>=connection.query_row(
+                    "SELECT allowed_target_template_id FROM fields WHERE id=?1",
+                    [&field],
+                    |row|row.get(0),
+                )?;
+                if let Some(allowed_target)=allowed_target{
+                    let mut statement=connection.prepare(
+                        "SELECT target.template_id
+                         FROM instance_links links
+                         JOIN instances target ON target.id=links.target_instance_id
+                         WHERE links.instance_id=?1 AND links.field_id=?2"
+                    )?;
+                    let rows=statement.query_map(params![instance,&field],|row|row.get::<_,String>(0))?;
+                    for row in rows{
+                        if !template_is_same_or_descendant(connection,&row?,&allowed_target)?{
+                            link_target_errors+=1;
+                        }
+                    }
+                }
             }else{
                 if links>0{type_errors+=1;}
                 if let Some(value)=load_value(connection,instance,&field)?{if validate_typed_value(&field_type,&value).is_err(){type_errors+=1;}}
             }
         }
         let completed:bool=connection.query_row("SELECT completed FROM instances WHERE id=?1",[instance],|row|row.get(0))?;
-        if completed&&validate_instance_completion(connection,instance).is_err(){completion_errors+=1;}
+        if completed!=derived_instance_completion(connection,instance)?{completion_errors+=1;}
     }
     let checks=vec![
         AuditCheck{name:"Storage foreign keys".to_string(),valid:foreign_key_errors==0,detail:format!("{foreign_key_errors} foreign-key violation(s)")},
         AuditCheck{name:"Template hierarchy and naming".to_string(),valid:hierarchy_cycles==0&&naming_errors==0,detail:format!("{hierarchy_cycles} cycle(s), {naming_errors} naming inheritance error(s)")},
         AuditCheck{name:"Ordered Field contracts".to_string(),valid:position_errors==0&&duplicate_effective==0,detail:format!("{position_errors} direct-order error(s), {duplicate_effective} duplicate effective contract(s)")},
         AuditCheck{name:"Instance Field contracts".to_string(),valid:contract_errors==0,detail:format!("{contract_errors} value(s) outside effective contracts")},
+        AuditCheck{name:"Link Field target contracts".to_string(),valid:field_target_contract_errors==0&&link_target_errors==0,
+            detail:format!("{field_target_contract_errors} invalid Field target declaration(s), {link_target_errors} linked value(s) outside allowed Template lineages")},
         AuditCheck{name:"Typed values and resolved links".to_string(),valid:type_errors==0,detail:format!("{type_errors} typed storage violation(s)")},
-        AuditCheck{name:"Completion consistency".to_string(),valid:completion_errors==0,detail:format!("{completion_errors} completed Instance(s) missing required values")},
+        AuditCheck{name:"Attachment metadata and order".to_string(),valid:attachment_metadata_errors==0&&attachment_order_errors==0,
+            detail:format!("{attachment_metadata_errors} invalid metadata record(s), {attachment_order_errors} non-contiguous attachment order group(s)")},
+        AuditCheck{name:"Derived completion consistency".to_string(),valid:completion_errors==0,
+            detail:format!("{completion_errors} Instance(s) whose stored completion differs from their complete effective Field contract")},
     ];
     Ok(AuditReport{valid:checks.iter().all(|check|check.valid),revision:workspace_revision(connection)?,checks})
 }
@@ -1596,8 +2533,18 @@ mod tests{
     }
     fn field(repository:&mut Repository,name:&str,field_type:&str,required:bool)->String{
         let result=commit(repository,Operation::CreateField{
-            name:name.to_string(),field_type:field_type.to_string(),role:"ordinary".to_string(),definition:format!("Definition of {name}"),
+            name:name.to_string(),field_type:field_type.to_string(),allowed_target_template_id:None,
+            role:"ordinary".to_string(),definition:format!("Definition of {name}"),
             required,template_id:None,position:None,
+        });
+        result.state.fields.iter().find(|item|item.name==name).unwrap().id.clone()
+    }
+    fn link_field(repository:&mut Repository,name:&str,field_type:&str,allowed_target_template_id:&str)->String{
+        let result=commit(repository,Operation::CreateField{
+            name:name.to_string(),field_type:field_type.to_string(),
+            allowed_target_template_id:Some(allowed_target_template_id.to_string()),
+            role:"ordinary".to_string(),definition:format!("Definition of {name}"),
+            required:false,template_id:None,position:None,
         });
         result.state.fields.iter().find(|item|item.name==name).unwrap().id.clone()
     }
@@ -1606,7 +2553,8 @@ mod tests{
         result.state.instances.iter().find(|item|item.name==name).unwrap().id.clone()
     }
     fn update_field_name(field_id:&str,name:&str)->Operation{
-        Operation::UpdateField{field_id:field_id.to_string(),name:Some(name.to_string()),field_type:None,role:None,definition:None,required:None}
+        Operation::UpdateField{field_id:field_id.to_string(),name:Some(name.to_string()),field_type:None,
+            allowed_target_template_id:AllowedTargetTemplatePatch::Unchanged,role:None,definition:None,required:None}
     }
 
     #[test]
@@ -1621,10 +2569,17 @@ mod tests{
     fn camel_case_frontend_operations_deserialise(){
         let create:Operation=serde_json::from_value(json!({
             "kind":"createField","name":"Related Records","fieldType":"linkList","role":"ordinary","definition":"Links records.",
-            "required":true,"templateId":"template_123","position":2
+            "allowedTargetTemplateId":"template_target","required":true,"templateId":"template_123","position":2
         })).unwrap();
-        match create{Operation::CreateField{field_type,template_id,position,..}=>{
-            assert_eq!(field_type,"linkList");assert_eq!(template_id.as_deref(),Some("template_123"));assert_eq!(position,Some(2));},_=>panic!()}
+        match create{Operation::CreateField{field_type,allowed_target_template_id,template_id,position,..}=>{
+            assert_eq!(field_type,"linkList");assert_eq!(allowed_target_template_id.as_deref(),Some("template_target"));
+            assert_eq!(template_id.as_deref(),Some("template_123"));assert_eq!(position,Some(2));},_=>panic!()}
+        let update_field:Operation=serde_json::from_value(json!({
+            "kind":"updateField","fieldId":"field_1","allowedTargetTemplateId":null
+        })).unwrap();
+        assert!(matches!(update_field,Operation::UpdateField{
+            allowed_target_template_id:AllowedTargetTemplatePatch::Clear,..
+        }));
         let update:Operation=serde_json::from_value(json!({
             "kind":"updateTemplate","templateId":"template_1","parentTemplateId":null,"namingConvention":"generated"
         })).unwrap();
@@ -1636,6 +2591,103 @@ mod tests{
         assert!(matches!(empty_parent,Operation::UpdateTemplate{parent_template_id:ParentPatch::Clear,..}));
         let instance:Operation=serde_json::from_value(json!({"kind":"updateInstance","instanceId":"instance_1","templateId":"template_2"})).unwrap();
         assert!(matches!(instance,Operation::UpdateInstance{template_id:Some(_),..}));
+        let move_introduction:Operation=serde_json::from_value(json!({
+            "kind":"moveFieldIntroduction","fieldId":"field_1","fromTemplateId":"template_1",
+            "toTemplateId":"template_2","position":3
+        })).unwrap();
+        assert!(matches!(move_introduction,Operation::MoveFieldIntroduction{
+            field_id,from_template_id,to_template_id,position:Some(3)
+        } if field_id=="field_1"&&from_template_id=="template_1"&&to_template_id=="template_2"));
+    }
+
+    #[test]
+    fn schema_two_migration_adds_a_nullable_link_target_contract_without_rewriting_fields(){
+        let mut connection=Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+             INSERT INTO schema_migrations(version,name) VALUES(1,'canonical-workspace'),(2,'workspace-indexes');
+             CREATE TABLE templates(id TEXT PRIMARY KEY,name TEXT NOT NULL);
+             CREATE TABLE fields(
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+               field_type TEXT NOT NULL,
+               role TEXT NOT NULL DEFAULT 'Ordinary Field',
+               definition TEXT NOT NULL DEFAULT '',
+               required INTEGER NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             INSERT INTO templates(id,name) VALUES('template_target','Target');
+             INSERT INTO fields(id,name,field_type) VALUES('field_legacy','Legacy Link','link');"
+        ).unwrap();
+        apply_migrations(&mut connection).unwrap();
+        let (version,target):(i64,Option<String>)=(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations",[],|row|row.get(0)).unwrap(),
+            connection.query_row("SELECT allowed_target_template_id FROM fields WHERE id='field_legacy'",[],|row|row.get(0)).unwrap(),
+        );
+        assert_eq!(version,3);
+        assert_eq!(target,None);
+        let attachment_table:i64=connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='attachments'",
+            [],|row|row.get(0)
+        ).unwrap();
+        assert_eq!(attachment_table,1);
+    }
+
+    #[test]
+    fn new_and_edited_link_fields_require_exactly_one_allowed_target_template(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let source_template=template(&mut repository,"Source Template",None);
+        let target_template=template(&mut repository,"Target Template",None);
+        let missing=Operation::CreateField{
+            name:"Unconfigured Link".to_string(),field_type:"link".to_string(),allowed_target_template_id:None,
+            role:"ordinary".to_string(),definition:String::new(),required:false,template_id:None,position:None,
+        };
+        assert!(repository.preview_operation(&missing).unwrap_err().to_string().contains("exactly one"));
+        let invalid_non_link=Operation::CreateField{
+            name:"Invalid Text".to_string(),field_type:"text".to_string(),
+            allowed_target_template_id:Some(target_template.clone()),role:"ordinary".to_string(),definition:String::new(),
+            required:false,template_id:None,position:None,
+        };
+        assert!(repository.preview_operation(&invalid_non_link).unwrap_err().to_string().contains("Only Link"));
+        let link=link_field(&mut repository,"Configured Link","link",&target_template);
+        let state=repository.get_workspace_state().unwrap();
+        assert_eq!(state.fields.iter().find(|field|field.id==link).unwrap().allowed_target_template_id.as_deref(),Some(target_template.as_str()));
+
+        let text=field(&mut repository,"Convertible","text",false);
+        let incomplete=Operation::UpdateField{field_id:text.clone(),name:None,field_type:Some("linkList".to_string()),
+            allowed_target_template_id:AllowedTargetTemplatePatch::Unchanged,role:None,definition:None,required:None};
+        assert!(repository.preview_operation(&incomplete).unwrap_err().to_string().contains("exactly one"));
+        let configured=Operation::UpdateField{field_id:text.clone(),name:None,field_type:Some("linkList".to_string()),
+            allowed_target_template_id:AllowedTargetTemplatePatch::Set(target_template.clone()),role:None,definition:None,required:None};
+        commit(&mut repository,configured);
+        let field=repository.get_workspace_state().unwrap().fields.into_iter().find(|field|field.id==text).unwrap();
+        assert_eq!(field.field_type,"linkList");assert_eq!(field.allowed_target_template_id,Some(target_template));
+        assert!(!source_template.is_empty());
+    }
+
+    #[test]
+    fn link_values_accept_the_allowed_template_and_every_descendant_but_reject_other_branches(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let source_template=template(&mut repository,"Source Records",None);
+        let allowed=template(&mut repository,"Allowed Records",None);
+        let allowed_child=template(&mut repository,"Allowed Child Records",Some(allowed.clone()));
+        let unrelated=template(&mut repository,"Unrelated Records",None);
+        let relation=link_field(&mut repository,"Related Records","linkList",&allowed);
+        commit(&mut repository,Operation::AddTemplateField{template_id:source_template.clone(),field_id:relation.clone(),position:None});
+        let source=instance(&mut repository,&source_template,"Source");
+        let direct=instance(&mut repository,&allowed,"Direct Target");
+        let descendant=instance(&mut repository,&allowed_child,"Descendant Target");
+        let invalid=instance(&mut repository,&unrelated,"Invalid Target");
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:source.clone(),field_id:relation.clone(),value:json!([direct,descendant.clone()])});
+        let revision=repository.get_workspace_state().unwrap().workspace.revision;
+        let error=repository.commit_operation(
+            Operation::SetInstanceValue{instance_id:source,field_id:relation,value:json!([descendant,invalid])},revision
+        ).unwrap_err();
+        assert!(error.to_string().contains("outside the allowed"));
+        assert_eq!(repository.get_workspace_state().unwrap().workspace.revision,revision);
+        assert!(repository.integrity_audit().unwrap().valid);
     }
 
     #[test]
@@ -1662,7 +2714,7 @@ mod tests{
         let mut repository=Repository::open_in_memory().unwrap();
         let template_id=template(&mut repository,"Canonical Root",None);
         let unit=field(&mut repository,"Serial Label","text",false);
-        let related=field(&mut repository,"Linked Record","link",false);
+        let related=link_field(&mut repository,"Linked Record","link",&template_id);
         commit(&mut repository,Operation::AddTemplateField{template_id:template_id.clone(),field_id:unit.clone(),position:None});
         commit(&mut repository,Operation::AddTemplateField{template_id:template_id.clone(),field_id:related.clone(),position:None});
         let source=instance(&mut repository,&template_id,"Record 69");let target=instance(&mut repository,&template_id,"Record 70");
@@ -1694,14 +2746,180 @@ mod tests{
     }
 
     #[test]
+    fn moving_a_field_introduction_preserves_covered_values_and_reports_the_exact_payload(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let root=template(&mut repository,"Move Root",None);
+        let child=template(&mut repository,"Move Child",Some(root.clone()));
+        let other_root=template(&mut repository,"Move Other Root",None);
+        let field=field(&mut repository,"Movable Value","text",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:root.clone(),field_id:field.clone(),position:None});
+        commit(&mut repository,Operation::AddTemplateField{template_id:other_root.clone(),field_id:field.clone(),position:None});
+        let record=instance(&mut repository,&child,"Covered Record");
+        let other_record=instance(&mut repository,&other_root,"Covered By Surviving Introduction");
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:record.clone(),field_id:field.clone(),value:json!("preserve me")});
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:other_record.clone(),field_id:field.clone(),value:json!("also preserve me")});
+        let operation=Operation::MoveFieldIntroduction{
+            field_id:field.clone(),from_template_id:root.clone(),to_template_id:child.clone(),position:Some(0),
+        };
+        let preview=repository.preview_operation(&operation).unwrap();
+        assert!(preview.allowed);assert_eq!(preview.counts.values,0);
+        let result=commit(&mut repository,operation);
+        let root_record=result.state.templates.iter().find(|template|template.id==root).unwrap();
+        let child_record=result.state.templates.iter().find(|template|template.id==child).unwrap();
+        assert!(!root_record.direct_field_ids.contains(&field));
+        assert_eq!(child_record.direct_field_ids.first(),Some(&field));
+        let value=result.state.instances.iter().find(|instance|instance.id==record).unwrap()
+            .values.iter().find(|value|value.field_id==field).unwrap();
+        assert_eq!(value.value,json!("preserve me"));
+        let other_value=result.state.instances.iter().find(|instance|instance.id==other_record).unwrap()
+            .values.iter().find(|value|value.field_id==field).unwrap();
+        assert_eq!(other_value.value,json!("also preserve me"));
+        let audit=result.state.audit_entries.iter().find(|entry|entry.operation=="moveFieldIntroduction").unwrap();
+        assert_eq!(audit.payload,json!({
+            "fieldId":field,"fromTemplateId":root,"toTemplateId":child,"position":0
+        }));
+    }
+
+    #[test]
+    fn moving_a_field_introduction_blocks_any_populated_instance_that_would_lose_coverage(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let root=template(&mut repository,"Coverage Root",None);
+        let retained_branch=template(&mut repository,"Retained Branch",Some(root.clone()));
+        let losing_branch=template(&mut repository,"Losing Branch",Some(root.clone()));
+        let field=field(&mut repository,"Covered Value","text",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:root.clone(),field_id:field.clone(),position:None});
+        let losing_record=instance(&mut repository,&losing_branch,"Losing Record");
+        commit(&mut repository,Operation::SetInstanceValue{
+            instance_id:losing_record.clone(),field_id:field.clone(),value:json!("must survive")
+        });
+        let operation=Operation::MoveFieldIntroduction{
+            field_id:field.clone(),from_template_id:root.clone(),to_template_id:retained_branch,position:None,
+        };
+        let preview=repository.preview_operation(&operation).unwrap();
+        assert!(!preview.allowed);assert_eq!(preview.counts.instances,1);assert_eq!(preview.counts.values,1);
+        assert!(preview.affected.iter().any(|entity|entity.id==losing_record));
+        let revision=repository.get_workspace_state().unwrap().workspace.revision;
+        assert!(repository.commit_operation(operation,revision).is_err());
+        let state=repository.get_workspace_state().unwrap();
+        assert!(state.templates.iter().find(|template|template.id==root).unwrap().direct_field_ids.contains(&field));
+    }
+
+    #[test]
+    fn moving_a_field_introduction_rejects_redundant_destination_inheritance_in_either_direction(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let source=template(&mut repository,"Introduction Source",None);
+        let other_root=template(&mut repository,"Other Introduction Root",None);
+        let other_child=template(&mut repository,"Other Introduction Child",Some(other_root.clone()));
+        let field=field(&mut repository,"Multi Introduction","text",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:source.clone(),field_id:field.clone(),position:None});
+        commit(&mut repository,Operation::AddTemplateField{template_id:other_root.clone(),field_id:field.clone(),position:None});
+        let inherited=repository.preview_operation(&Operation::MoveFieldIntroduction{
+            field_id:field.clone(),from_template_id:source.clone(),to_template_id:other_child,position:None,
+        }).unwrap();
+        assert!(!inherited.allowed);assert!(inherited.blockers.iter().any(|message|message.contains("already inherits")));
+
+        let third_root=template(&mut repository,"Third Root",None);
+        let third_child=template(&mut repository,"Third Child",Some(third_root.clone()));
+        let second_field=field(&mut repository,"Descendant Introduction","text",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:source.clone(),field_id:second_field.clone(),position:None});
+        commit(&mut repository,Operation::AddTemplateField{template_id:third_child,field_id:second_field.clone(),position:None});
+        let descendant=repository.preview_operation(&Operation::MoveFieldIntroduction{
+            field_id:second_field,from_template_id:source,to_template_id:third_root,position:None,
+        }).unwrap();
+        assert!(!descendant.allowed);assert!(descendant.blockers.iter().any(|message|message.contains("descendant Template")));
+    }
+
+    #[test]
     fn incoming_resolved_links_block_target_deletion(){
         let mut repository=Repository::open_in_memory().unwrap();let template=template(&mut repository,"Link Root",None);
-        let relation=field(&mut repository,"Related","link",false);
+        let relation=link_field(&mut repository,"Related","link",&template);
         commit(&mut repository,Operation::AddTemplateField{template_id:template.clone(),field_id:relation.clone(),position:None});
         let source=instance(&mut repository,&template,"Source");let target=instance(&mut repository,&template,"Target");
         commit(&mut repository,Operation::SetInstanceValue{instance_id:source,field_id:relation,value:json!(target.clone())});
         let preview=repository.preview_operation(&Operation::DeleteInstance{instance_id:target}).unwrap();
         assert!(!preview.allowed);assert_eq!(preview.counts.incoming_links,1);
+    }
+
+    #[test]
+    fn migrated_unconfigured_links_are_preserved_but_cannot_accept_new_values_until_configured(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let source_template=template(&mut repository,"Legacy Sources",None);
+        let target_template=template(&mut repository,"Legacy Targets",None);
+        let field_id=generate_id(&repository.connection,"field").unwrap();
+        repository.connection.execute(
+            "INSERT INTO fields(id,name,field_type,role,definition,required) VALUES(?1,'Legacy Relationship','link','Ordinary Field','',0)",
+            [&field_id],
+        ).unwrap();
+        repository.connection.execute(
+            "INSERT INTO template_fields(template_id,field_id,position) VALUES(?1,?2,0)",
+            params![source_template,field_id],
+        ).unwrap();
+        let source=instance(&mut repository,&source_template,"Legacy Source");
+        let target=instance(&mut repository,&target_template,"Legacy Target");
+        repository.connection.execute(
+            "INSERT INTO instance_links(instance_id,field_id,ordinal,target_instance_id) VALUES(?1,?2,0,?3)",
+            params![source,field_id,target],
+        ).unwrap();
+        let state=repository.get_workspace_state().unwrap();
+        let projected=state.fields.iter().find(|field|field.id==field_id).unwrap();
+        assert_eq!(projected.allowed_target_template_id,None);
+        assert_eq!(state.instances.iter().find(|record|record.id==source).unwrap().values[0].value,json!(target.clone()));
+        assert!(repository.integrity_audit().unwrap().valid);
+
+        let revision=state.workspace.revision;
+        let error=repository.commit_operation(
+            Operation::SetInstanceValue{instance_id:source.clone(),field_id:field_id.clone(),value:json!(target.clone())},revision
+        ).unwrap_err();
+        assert!(error.to_string().contains("not configured"));
+        commit(&mut repository,Operation::UpdateField{field_id:field_id.clone(),name:None,field_type:None,
+            allowed_target_template_id:AllowedTargetTemplatePatch::Set(target_template.clone()),role:None,definition:None,required:None});
+        let configured=repository.get_workspace_state().unwrap().fields.into_iter().find(|field|field.id==field_id).unwrap();
+        assert_eq!(configured.allowed_target_template_id,Some(target_template));
+    }
+
+    #[test]
+    fn reclassification_and_reparenting_cannot_break_existing_link_target_contracts(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let source_template=template(&mut repository,"Constraint Sources",None);
+        let allowed=template(&mut repository,"Constraint Targets",None);
+        let allowed_child=template(&mut repository,"Constraint Target Child",Some(allowed.clone()));
+        let unrelated=template(&mut repository,"Other Branch",None);
+        let relation=link_field(&mut repository,"Constrained Target","link",&allowed);
+        commit(&mut repository,Operation::AddTemplateField{template_id:source_template.clone(),field_id:relation.clone(),position:None});
+        let source=instance(&mut repository,&source_template,"Constraint Source");
+        let target=instance(&mut repository,&allowed_child,"Constraint Target");
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:source,field_id:relation,value:json!(target.clone())});
+
+        let reclassify=repository.preview_operation(&Operation::ReclassifyInstance{
+            instance_id:target.clone(),template_id:unrelated.clone()
+        }).unwrap_err();
+        assert!(reclassify.to_string().contains("incoming Field"));
+        let reparent=repository.preview_operation(&Operation::SetTemplateParent{
+            template_id:allowed_child,parent_template_id:Some(unrelated)
+        }).unwrap_err();
+        assert!(reparent.to_string().contains("outside the allowed target lineage"));
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn integrity_audit_detects_a_stored_link_outside_its_configured_target_lineage(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let source_template=template(&mut repository,"Audit Sources",None);
+        let allowed=template(&mut repository,"Audit Allowed",None);
+        let unrelated=template(&mut repository,"Audit Unrelated",None);
+        let relation=link_field(&mut repository,"Audited Relationship","link",&allowed);
+        commit(&mut repository,Operation::AddTemplateField{template_id:source_template.clone(),field_id:relation.clone(),position:None});
+        let source=instance(&mut repository,&source_template,"Audit Source");
+        let target=instance(&mut repository,&allowed,"Audit Target");
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:source,field_id:relation,value:json!(target.clone())});
+        repository.connection.execute(
+            "UPDATE instances SET template_id=?1 WHERE id=?2",
+            params![unrelated,target],
+        ).unwrap();
+        let audit=repository.integrity_audit().unwrap();
+        assert!(!audit.valid);
+        let target_check=audit.checks.iter().find(|check|check.name=="Link Field target contracts").unwrap();
+        assert!(!target_check.valid);assert!(target_check.detail.contains("1 linked value"));
     }
 
     #[test]
@@ -1732,7 +2950,8 @@ mod tests{
         commit(&mut repository,Operation::AddTemplateField{template_id:template.clone(),field_id:field.clone(),position:None});
         let instance=instance(&mut repository,&template,"Record A");
         commit(&mut repository,Operation::SetInstanceValue{instance_id:instance,field_id:field.clone(),value:json!("A-1")});
-        let operation=Operation::UpdateField{field_id:field,name:None,field_type:Some("number".to_string()),role:None,definition:None,required:None};
+        let operation=Operation::UpdateField{field_id:field,name:None,field_type:Some("number".to_string()),
+            allowed_target_template_id:AllowedTargetTemplatePatch::Unchanged,role:None,definition:None,required:None};
         let preview=repository.preview_operation(&operation).unwrap();assert!(preview.destructive);assert_eq!(preview.counts.values,1);
         assert!(commit(&mut repository,operation).state.instances[0].values.is_empty());
     }
@@ -1766,20 +2985,24 @@ mod tests{
     }
 
     #[test]
-    fn reparent_preview_and_commit_reopen_every_instance_in_the_moved_subtree(){
+    fn reparent_preview_and_commit_recompute_every_instance_in_the_moved_subtree(){
         let mut repository=Repository::open_in_memory().unwrap();
         let old_parent=template(&mut repository,"Old Parent",None);let new_parent=template(&mut repository,"New Parent",None);
         let moved=template(&mut repository,"Moved Root",Some(old_parent));let child=template(&mut repository,"Moved Child",Some(moved.clone()));
+        let existing=field(&mut repository,"Existing Value","text",false);
         let required=field(&mut repository,"New Required Value","text",true);
+        commit(&mut repository,Operation::AddTemplateField{template_id:moved.clone(),field_id:existing.clone(),position:None});
         commit(&mut repository,Operation::AddTemplateField{template_id:new_parent.clone(),field_id:required,position:None});
         let first=instance(&mut repository,&moved,"Moved Record One");let second=instance(&mut repository,&child,"Moved Record Two");
-        commit(&mut repository,Operation::UpdateInstance{instance_id:first.clone(),name:None,notes:None,completed:Some(true),template_id:None});
-        commit(&mut repository,Operation::UpdateInstance{instance_id:second.clone(),name:None,notes:None,completed:Some(true),template_id:None});
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:first.clone(),field_id:existing.clone(),value:json!("one")});
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:second.clone(),field_id:existing,value:json!("two")});
+        assert!(repository.get_workspace_state().unwrap().instances.iter()
+            .filter(|item|item.id==first||item.id==second).all(|item|item.completed));
         let operation=Operation::UpdateTemplate{template_id:moved,name:None,definition:None,naming_convention:None,
             parent_template_id:ParentPatch::Set(new_parent)};
         let preview=repository.preview_operation(&operation).unwrap();
         assert_eq!(preview.counts.instances,2);assert!(preview.destructive);
-        assert!(preview.warnings.iter().any(|warning|warning.contains("2 Instance(s)")&&warning.contains("reopened")));
+        assert!(preview.warnings.iter().any(|warning|warning.contains("2 Instance(s)")&&warning.contains("recomputed")));
         let result=commit(&mut repository,operation);
         assert!(result.state.instances.iter().filter(|item|item.id==first||item.id==second).all(|item|!item.completed));
         assert!(repository.integrity_audit().unwrap().valid);
@@ -1799,15 +3022,70 @@ mod tests{
     }
 
     #[test]
-    fn required_fields_govern_completion(){
-        let mut repository=Repository::open_in_memory().unwrap();let template=template(&mut repository,"Completion Root",None);
-        let field=field(&mut repository,"Required Value","text",true);
-        commit(&mut repository,Operation::AddTemplateField{template_id:template.clone(),field_id:field.clone(),position:None});
+    fn completion_is_derived_from_every_effective_field_and_treats_false_and_zero_as_populated(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template=template(&mut repository,"Completion Root",None);
+        let checkbox=field(&mut repository,"Boolean Value","checkbox",false);
+        let number=field(&mut repository,"Numeric Value","number",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:template.clone(),field_id:checkbox.clone(),position:None});
+        commit(&mut repository,Operation::AddTemplateField{template_id:template.clone(),field_id:number.clone(),position:None});
         let instance=instance(&mut repository,&template,"Completion Record");
-        let completion=Operation::UpdateInstance{instance_id:instance.clone(),name:None,notes:None,completed:Some(true),template_id:None};
-        assert!(repository.preview_operation(&completion).unwrap_err().to_string().contains("Required Value"));
-        commit(&mut repository,Operation::SetInstanceValue{instance_id:instance,field_id:field,value:json!("P-1")});
-        assert!(commit(&mut repository,completion).state.instances[0].completed);
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:instance.clone(),field_id:checkbox,value:json!(false)});
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:instance.clone(),field_id:number.clone(),value:json!(0)});
+        assert!(repository.get_workspace_state().unwrap().instances[0].completed);
+        commit(&mut repository,Operation::ClearInstanceValue{instance_id:instance,field_id:number});
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+    }
+
+    #[test]
+    fn zero_field_instances_remain_incomplete_and_manual_completion_is_rejected(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template=template(&mut repository,"Empty Contract",None);
+        let instance=instance(&mut repository,&template,"Empty Record");
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        let revision=repository.get_workspace_state().unwrap().workspace.revision;
+        let operation=Operation::UpdateInstance{
+            instance_id:instance.clone(),name:None,notes:None,completed:Some(true),template_id:None,
+        };
+        let error=repository.commit_operation(operation,revision).unwrap_err();
+        assert!(error.to_string().contains("derived"));
+        assert_eq!(repository.get_workspace_state().unwrap().workspace.revision,revision);
+        repository.connection.execute("UPDATE instances SET completed=1 WHERE id=?1",[&instance]).unwrap();
+        let audit=repository.integrity_audit().unwrap();
+        assert!(!audit.valid);
+        assert!(!audit.checks.iter().find(|check|check.name=="Derived completion consistency").unwrap().valid);
+    }
+
+    #[test]
+    fn completion_recomputes_after_contract_moves_removals_type_changes_and_reclassification(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let root=template(&mut repository,"Live Completion Root",None);
+        let child=template(&mut repository,"Live Completion Child",Some(root.clone()));
+        let empty=template(&mut repository,"Live Completion Empty",None);
+        let primary=field(&mut repository,"Primary Completion Value","text",false);
+        let removable=field(&mut repository,"Removable Completion Value","text",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:root.clone(),field_id:primary.clone(),position:None});
+        commit(&mut repository,Operation::AddTemplateField{template_id:root.clone(),field_id:removable.clone(),position:None});
+        let instance=instance(&mut repository,&child,"Live Completion Record");
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:instance.clone(),field_id:primary.clone(),value:json!("ready")});
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        commit(&mut repository,Operation::DeleteField{field_id:removable});
+        assert!(repository.get_workspace_state().unwrap().instances[0].completed);
+
+        commit(&mut repository,Operation::UpdateField{field_id:primary.clone(),name:None,field_type:Some("number".to_string()),
+            allowed_target_template_id:AllowedTargetTemplatePatch::Unchanged,role:None,definition:None,required:None});
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:instance.clone(),field_id:primary.clone(),value:json!(0)});
+        assert!(repository.get_workspace_state().unwrap().instances[0].completed);
+
+        commit(&mut repository,Operation::MoveFieldIntroduction{
+            field_id:primary.clone(),from_template_id:root,to_template_id:child,position:None,
+        });
+        assert!(repository.get_workspace_state().unwrap().instances[0].completed);
+        commit(&mut repository,Operation::ReclassifyInstance{instance_id:instance,template_id:empty});
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
     }
 
     #[test]
@@ -1833,6 +3111,79 @@ mod tests{
         commit(&mut repository,Operation::UpdateInstance{instance_id:instance.clone(),name:Some("Reclassified Record".to_string()),notes:None,
             completed:None,template_id:Some(child.clone())});
         let record=repository.get_workspace_state().unwrap().instances.into_iter().find(|item|item.id==instance).unwrap();assert_eq!(record.template_id,child);
+    }
+
+    #[test]
+    fn managed_attachments_are_exclusive_ordered_archivable_and_delete_guarded(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template=template(&mut repository,"Attachment Owner",None);
+        let instance=instance(&mut repository,&template,"Owner Record");
+        let inserts=vec![
+            AttachmentInsert{
+                id:format!("attachment_{}","a".repeat(32)),original_name:"first.pdf".to_string(),
+                stored_name:format!("attachment_{}.pdf","a".repeat(32)),mime_type:"application/pdf".to_string(),
+                size_bytes:5,checksum_sha256:"b".repeat(64),
+            },
+            AttachmentInsert{
+                id:format!("attachment_{}","c".repeat(32)),original_name:"second.mp3".to_string(),
+                stored_name:format!("attachment_{}.mp3","c".repeat(32)),mime_type:"audio/mpeg".to_string(),
+                size_bytes:7,checksum_sha256:"d".repeat(64),
+            },
+        ];
+        let revision=repository.get_workspace_state().unwrap().workspace.revision;
+        let state=repository.insert_attachments(&instance,&inserts,revision).unwrap();
+        assert_eq!(state.summary.attachments,2);assert_eq!(state.summary.attachment_bytes,12);
+        assert_eq!(state.attachments.iter().map(|item|item.ordinal).collect::<Vec<_>>(),vec![0,1]);
+        assert_eq!(state.attachments[0].instance_id,instance);
+        assert_eq!(state.attachments[0].status,"active");
+        let preview=repository.preview_operation(&Operation::DeleteInstance{instance_id:instance.clone()}).unwrap();
+        assert!(!preview.allowed);assert_eq!(preview.counts.attachments,2);assert_eq!(preview.counts.attachment_bytes,12);
+
+        let reversed=vec![inserts[1].id.clone(),inserts[0].id.clone()];
+        let state=repository.reorder_attachments(&instance,&reversed,"active",state.workspace.revision).unwrap();
+        assert_eq!(state.attachments.iter().map(|item|item.id.as_str()).collect::<Vec<_>>(),
+            vec![inserts[1].id.as_str(),inserts[0].id.as_str()]);
+        let state=repository.set_attachment_status(&inserts[1].id,"archived",state.workspace.revision).unwrap();
+        let active=state.attachments.iter().find(|item|item.status=="active").unwrap();
+        let archived=state.attachments.iter().find(|item|item.status=="archived").unwrap();
+        assert_eq!((active.ordinal,archived.ordinal),(0,0));
+        let state=repository.set_attachment_status(&inserts[1].id,"active",state.workspace.revision).unwrap();
+        let active=state.attachments.iter().filter(|item|item.status=="active").collect::<Vec<_>>();
+        assert_eq!(active.iter().map(|item|item.id.as_str()).collect::<Vec<_>>(),
+            vec![inserts[0].id.as_str(),inserts[1].id.as_str()]);
+
+        let error=repository.delete_archived_attachment(&inserts[1].id,state.workspace.revision).unwrap_err();
+        assert!(error.to_string().contains("Only an archived"));
+        let state=repository.set_attachment_status(&inserts[1].id,"archived",state.workspace.revision).unwrap();
+        let state=repository.delete_archived_attachment(&inserts[1].id,state.workspace.revision).unwrap();
+        let state=repository.set_attachment_status(&inserts[0].id,"archived",state.workspace.revision).unwrap();
+        let state=repository.delete_archived_attachment(&inserts[0].id,state.workspace.revision).unwrap();
+        assert!(state.attachments.is_empty());
+        assert!(repository.preview_operation(&Operation::DeleteInstance{instance_id:instance}).unwrap().allowed);
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn attachment_reordering_is_an_exact_set_revisioned_contract_and_audited(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template=template(&mut repository,"Attachment Audit Owner",None);
+        let instance=instance(&mut repository,&template,"Audited Owner");
+        let insert=AttachmentInsert{
+            id:format!("attachment_{}","e".repeat(32)),original_name:"evidence.png".to_string(),
+            stored_name:format!("attachment_{}.png","e".repeat(32)),mime_type:"image/png".to_string(),
+            size_bytes:8,checksum_sha256:"f".repeat(64),
+        };
+        let revision=repository.get_workspace_state().unwrap().workspace.revision;
+        let state=repository.insert_attachments(&instance,std::slice::from_ref(&insert),revision).unwrap();
+        let unchanged_revision=state.workspace.revision;
+        let foreign=vec![format!("attachment_{}","1".repeat(32))];
+        assert!(repository.reorder_attachments(&instance,&foreign,"active",unchanged_revision).is_err());
+        assert_eq!(repository.get_workspace_state().unwrap().workspace.revision,unchanged_revision);
+        assert!(repository.reorder_attachments(&instance,&[insert.id.clone(),insert.id.clone()],"active",unchanged_revision).is_err());
+        repository.connection.execute("UPDATE attachments SET ordinal=3 WHERE id=?1",[&insert.id]).unwrap();
+        let audit=repository.integrity_audit().unwrap();
+        assert!(!audit.valid);
+        assert!(!audit.checks.iter().find(|check|check.name=="Attachment metadata and order").unwrap().valid);
     }
 
     #[test]

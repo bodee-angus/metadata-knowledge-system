@@ -99,12 +99,14 @@ jobs:
             "Installer: $($installers[0].Name)"
             "Workspace catalog: workspace-catalog.json"
             "Workspace databases: workspaces/<opaque-workspace-id>.sqlite3"
+            "Managed attachments: workspaces/<opaque-workspace-id>.attachments"
             "Fresh or newly created workspace content: 0 Templates; 0 Fields; 0 Instances"
             "Legacy 0.3 workspace: copied into one isolated catalog workspace when present"
             "Legacy 0.3 rollback backup retained byte-for-byte when present: metadata-knowledge-system-v3.sqlite3"
             "Data shared between workspaces: false"
             "Snapshot or demonstration data bundled: false"
-            "Interface: Apple-inspired native system visual language; searchable selectors; resizable sidebar; global Bases"
+            "Attachment ownership shared between Instances: false"
+            "Interface: Apple-inspired native system visual language; searchable selectors; resizable connector tree; global accent; recursive and embedded Bases"
           ) | Set-Content "$stage/RELEASE-MANIFEST.txt" -Encoding utf8
           "artifact_name=$artifactName" | Add-Content $env:GITHUB_OUTPUT
           "stage=$stage" | Add-Content $env:GITHUB_OUTPUT

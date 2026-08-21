@@ -1,47 +1,93 @@
 # Metadata Knowledge System Desktop
 
-Metadata Knowledge System is a dedicated Windows application for creating and operating a live, governed metadata system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, and transactional operations.
+Metadata Knowledge System is a dedicated Windows application for creating and operating a live, governed metadata system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, attachments, and transactional operations.
 
-## Version 0.4.0
+## Version 0.5.0
 
-Version 0.4.0 adds the first complete multi-workspace and interaction pass:
+Version 0.5.0 turns the application into a relational metadata workspace rather than a collection of forms:
 
-- an Apple-inspired visual language built from native system fonts, restrained surfaces, light and dark themes, visible focus, and reduced-motion support;
-- one reusable searchable picker for every list-selection workflow, with keyboard navigation and accessible combobox/listbox semantics;
-- **Define Child Template** on every Template detail page;
-- a horizontally resizable sidebar whose width persists locally;
-- a global **Bases** destination in addition to every Template-level Base link;
-- multiple discrete local workspaces with create, search, switch, rename, preview, and governed deletion flows.
+- a more restrained Apple-inspired interface with readable secondary text, light and dark themes, and a configurable application-wide accent colour;
+- a horizontally resizable sidebar and a collapsible Template tree drawn with conventional parent/child connector lines;
+- one keyboard-accessible searchable picker everywhere the user chooses from a list;
+- adaptive searchable dialogs that expand within the available viewport, reserve scrolling for long result lists, and return to their natural size when the picker closes;
+- a workspace-wide Instances view presented as a pruned recursive Template forest with exact-Template groups and newest-first rows;
+- recursive Bases that group exact Instance rows by Template lineage, hide empty branches, and sort each group newest first;
+- automatic, nonempty embedded Bases on an Instance when other Instances actually link to it;
+- required target-Template constraints for Link and List of Links Fields, including every descendant of the chosen target;
+- safe movement of a Field's direct introduction between Templates without losing populated values;
+- automatic Instance completion derived from the complete effective Field contract;
+- **Create Instance** on every Template detail page;
+- any number of exclusively owned managed attachments on every Instance, with inline media, Windows open/reveal controls, ordering, Archive, restore, and deliberate permanent deletion.
 
 A fresh installation creates one blank workspace. Every newly created workspace also begins with exactly:
 
 - 0 Templates;
 - 0 Fields;
 - 0 Instances;
+- 0 attachments;
 - no imported Snapshot;
 - no fictional records or predefined ontology.
 
-The supplied Snapshot informed application behavior only. None of its Templates, Fields, Instances, Notes, or documents are bundled.
+The supplied Snapshot informed application behavior only. None of its Templates, Fields, Instances, Notes, documents, or files are bundled.
 
-## Live-system behavior
+## One live system
 
 Each Template, Field, and Instance has one stable internal ID and one canonical, editable name. Every displayed name is a live view of the same object.
 
-Renaming a Field from its Registry page, a Template contract, an Instance property label, or a Base column performs the same transaction by Field ID. Every surface then displays the canonical name while values, Links, and routes remain attached to the unchanged ID.
+Renaming a Field from its Registry page, a Template contract, an Instance property label, or a Base column performs the same transaction by Field ID. Every surface then displays the canonical name while values, Links, routes, and attachments remain attached to stable IDs.
 
 The application provides:
 
 - empty-state onboarding and native creation flows;
 - a navigable Template hierarchy with inherited and direct Field contracts;
-- a global Field Registry with definitions, types, roles, and reverse usage;
-- Instance creation and typed value editing;
-- ID-backed single and ordered-list Links;
-- live Base tables with descendant Instances as rows, effective Fields as columns, and direct typed cell editing;
+- a global Field Registry with definitions, types, direct introductions, allowed Link targets, reverse usage, and deterministic newest-first creation order;
+- Instance creation from both the global Instances page and every specific Template page;
+- typed value editing and ID-backed single and ordered-list Links;
+- a workspace-wide grouped Instance index, live recursive Template Bases, and derived inbound relationship views;
 - clickable structured labels, stable-ID routes, Back and Forward history, and `Ctrl+K` search;
 - impact review and confirmation for structural and destructive changes;
-- transactional SQLite persistence, referential restrictions, integrity checks, and audit history.
+- transactional SQLite persistence, referential restrictions, integrity checks, managed file storage, and audit history.
 
-“Live” in 0.4.0 means every successful operation refreshes every relevant view in the active application window from the same canonical workspace database. It does not mean cloud synchronization, external file synchronization, or a second-window change subscription.
+“Live” means every successful operation refreshes every relevant view in the active application window from the same canonical workspace database. It does not mean cloud synchronization, external-file synchronization, multi-user editing, or a second-window change subscription.
+
+## Templates, Fields, Links, and completion
+
+A child Template inherits the complete ordered contract of its ancestors. A Field can be reused on independent branches without duplicating its canonical identity.
+
+The Field Registry is ordered by immutable creation time, newest first. Renaming or otherwise editing an older Field does not move it; equal timestamps use stable Field ID order, and legacy Fields without a usable timestamp follow recorded Fields.
+
+The Field detail page lists each Template that directly introduces the Field. **Move introduction** can move one such declaration to another Template, including upward to a parent or downward to a child. The impact review blocks the operation if any populated Instance value would fall outside the resulting effective contracts or if the move would create a redundant declaration. Covered values remain attached to the same Field IDs.
+
+Every Link or List of Links Field must identify one allowed target Template. Its value picker contains only Instances of that Template or any descendant Template. Changing the target constraint is blocked if an existing Link would become invalid.
+
+Completion is not manually set. An Instance with a nonempty contract is complete exactly when every Field in its effective Template contract has a populated value; an Instance whose Template has no Fields remains incomplete. Adding or moving a Field can therefore reopen affected Instances, while filling the final blank value completes them automatically. `false` and `0` are populated values, while blank text and empty lists are not.
+
+## Recursive and embedded Bases
+
+A Base is a live projection identified by a Template ID. It includes Instances governed by the selected Template and every descendant Template, but it is not a flat list.
+
+- exact Instances of the selected Template appear at the root;
+- child and deeper descendant groups follow the Template hierarchy recursively;
+- each group contains only Instances of that exact Template;
+- empty branches are omitted, while an otherwise empty intermediate ancestor remains when it contains a nonempty descendant;
+- rows inside each exact group are sorted by creation time, newest first, with a stable-ID tie-breaker;
+- columns are the selected Template's complete effective contract—its inherited and directly introduced Fields—so descendant-only Fields do not leak into the parent Base.
+
+The global **Instances** destination applies the same pruning, exact-Template grouping, retained-intermediate-ancestor, and newest-first rules across every populated root branch in the workspace. Because unrelated root branches do not share one Field contract, this workspace-wide view uses universal columns: **Instance**, **Exact Template**, **Completion**, **Created**, and **Edited**. Dedicated Template Bases remain the place for effective Field columns and typed cell editing.
+
+**Created** and **Edited** are universal system columns on the Field Registry and every full or embedded Base. They do not become user-defined Fields or weaken the shared-contract rule. Sorting follows **Created**; an edit refreshes **Edited** without moving the row.
+
+When an Instance is the actual target of one or more Link values, its detail page automatically shows nonempty embedded inbound Bases. These are grouped by the Template where the linking Field enters the source lineage, use the same recursive table behavior, combine multiple linking Fields from the same source branch, and deduplicate source Instances. The authoritative relationship remains the outbound Link value; no second backlink is stored or edited.
+
+## Managed attachments
+
+Every Instance may own any number of attachments. Import uses the native Windows multi-file picker and copies each selected file into the active workspace's managed storage while leaving the original file untouched.
+
+Each managed attachment has one immutable owning Instance. It is not a shareable source object and cannot be attached or reassigned to another Instance. The application preserves the original filename, records size and SHA-256 checksum, and keeps an explicit display order.
+
+Instance pages render images, PDFs, audio, and video inline when supported. Other file types receive a fallback card. Every attachment can be opened in its Windows default application or revealed in File Explorer, and active attachments can be reordered.
+
+Removing an attachment from an Instance sends it to the application-wide **Archive**. Archived files remain owned and recoverable. They can be opened, revealed, restored to their owner, or permanently deleted after a separate confirmation. An Instance cannot be deleted while it owns active or archived attachments.
 
 ## Discrete workspaces
 
@@ -50,21 +96,26 @@ Workspace display names are editable, but storage never depends on those names. 
 ```text
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspace-catalog.json
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\<opaque-workspace-id>.sqlite3
+%APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\<opaque-workspace-id>.attachments\
 ```
 
-Each workspace owns a separate SQLite database, revision history, Templates, Fields, Instances, values, and Links. Switching replaces the active repository; it never merges or shares records.
+Each workspace owns a separate SQLite database, attachment directory, revision history, Templates, Fields, Instances, values, and Links. Switching replaces the active repository; it never merges or shares records or files.
 
-Deleting a workspace is blocked when it is active or is the final workspace. An allowed deletion requires a read-only preview, the expected revision, and the exact workspace ID as confirmation. Filesystem paths are derived only from validated opaque IDs.
+Deleting a workspace is blocked when it is active or is the final workspace. An allowed deletion requires a read-only preview, the expected revision, and the exact workspace ID as confirmation. Its database family and managed attachment directory are staged together so startup can reconcile either crash boundary.
 
-## Upgrade preservation
+Theme, accent colour, and sidebar width are application presentation preferences and intentionally remain the same when switching workspaces. They are not workspace domain data.
 
-On the first 0.4.0 launch without a catalog, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before the current repository code is allowed to open them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
+## Upgrade preservation and schema v3
+
+Version 0.5.0 uses workspace schema version 3. Existing managed workspaces are migrated transactionally to add Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
+
+On the first catalog-aware launch, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before current repository code opens them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
 
 The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside the catalog and untouched. Back up the complete application-data directory before upgrading or product testing.
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Metadata-Knowledge-System-Windows-Product-Test-0.4.0`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Metadata-Knowledge-System-Windows-Product-Test-0.5.0`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -74,9 +125,9 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run the setup executable. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Metadata Knowledge System_0.5.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
-Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, 0.3-preservation, searchable-picker, hierarchy, Base, workspace-isolation, live-rename, persistence, relationship, rollback, and accessibility tests.
+Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, attachment, workspace-isolation, navigation, rollback, and accessibility tests.
 
 ## Browser preview
 
@@ -87,18 +138,18 @@ npm ci
 npm start
 ```
 
-Then open `http://127.0.0.1:4173`. Browser-preview records are temporary. Multiple persistent workspaces are available only in the installed desktop application.
+Then open `http://127.0.0.1:4173`. Browser-preview records are temporary. It provides one in-memory workspace and cannot use native managed-attachment storage, Windows file dialogs, default applications, or File Explorer. Persistent workspaces and attachment testing require the installed desktop application.
 
 ## Tests
 
-Run renderer, navigation, interaction, privacy, workspace-contract, and packaging tests:
+Run renderer, relational-Base, Link-contract, attachment-interface, navigation, interaction, privacy, workspace-contract, and packaging tests:
 
 ```bash
 npm ci
 npm test
 ```
 
-Run the governed SQLite and workspace-manager tests:
+Run the governed SQLite, schema-v3, attachment-storage, and workspace-manager tests:
 
 ```bash
 cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -110,17 +161,16 @@ Build the Windows installer on a configured Windows machine:
 npm run tauri:build -- --bundles nsis -- --locked
 ```
 
-The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, Base projections, sidebar persistence, workspace isolation, safe path derivation, active-workspace persistence, deletion crash reconciliation, 0.3 copy-and-retain migration, package-version consistency, and locked release provenance.
+The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, nonempty inbound embedded Bases, attachment ownership and lifecycle, sidebar and accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v3 migration, package-version consistency, and locked release provenance.
 
 ## Current limits
 
 - No Snapshot or Obsidian-vault importer.
-- No source-attachment storage or interface.
 - JSON export exists in the backend but has no interface.
-- No custom contextual or saved Base configurations.
+- No saved custom Base filters, user-defined groupings, or layouts beyond the canonical hierarchy projection.
 - No end-user undo for a committed operation.
-- No cloud sync, external sync, multi-user editing, or multi-window live subscription.
-- No workspace duplicate/archive/export/restore interface or automatic backups.
+- No cloud sync, external-file sync, multi-user editing, or multi-window live subscription.
+- No workspace duplicate, archive, export, or restore interface, and no automatic backup scheduler.
 - No automatic updater or code signing.
 
 ## Development
@@ -132,8 +182,8 @@ npm ci
 npm run tauri:dev
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the identity, propagation, transaction, workspace, migration, and privacy contracts.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the identity, inheritance, relationship, completion, Base, attachment, transaction, workspace, migration, and privacy contracts.
 
 ## Repository boundary
 
-Source code, tests, documentation, icons, and build workflows belong in GitHub. User Snapshots, Templates, Fields, Instances, SQLite databases, source documents, credentials, exports, and backups do not.
+Source code, tests, documentation, icons, and build workflows belong in GitHub. User Snapshots, Templates, Fields, Instances, SQLite databases, managed attachments, source documents, credentials, exports, and backups do not.

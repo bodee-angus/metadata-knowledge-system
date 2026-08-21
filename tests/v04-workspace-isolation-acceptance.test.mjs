@@ -172,9 +172,7 @@ test("multi-workspace code remains blank-by-default and contains no Snapshot-der
     /Snapshot\s*\(/i,
     /import[_ -]?snapshot/i,
     /seed[_ -]?(?:demo|template|field|instance|workspace)/i,
-    /Temporary Trip Permit Template/i,
-    /Amazon Relay/i,
-    /Project Sagitta/i,
+    /fixture[_ -]?(?:template|field|instance|workspace)/i,
   ]) {
     assert.doesNotMatch(combined, forbidden);
   }

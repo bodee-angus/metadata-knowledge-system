@@ -1,10 +1,10 @@
-# Windows 0.4.0 product test
+# Windows 0.5.0 product test
 
-Use disposable names and values throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
+Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Metadata-Knowledge-System-Windows-Product-Test-0.4.0` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Metadata-Knowledge-System-Windows-Product-Test-0.5.0` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names and values throughout this test. Do not enter sensitive or 
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Metadata Knowledge System_0.4.0_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Metadata Knowledge System_0.5.0_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,14 +23,16 @@ Use disposable names and values throughout this test. Do not enter sensitive or 
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - version `0.4.0`;
+   - version `0.5.0`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
+   - managed files under `workspaces/<opaque-workspace-id>.attachments`;
    - fresh and newly created workspace counts `0 / 0 / 0`;
    - no data shared between workspaces;
    - no Snapshot or demonstration data bundled;
+   - attachment ownership is not shared between Instances;
    - an existing 0.3 workspace is copied into one isolated catalog workspace and the original `metadata-knowledge-system-v3.sqlite3` is retained.
-6. Review the source commit, workflow URL, Node and Rust versions, and both lockfile hashes.
+6. Review the source commit, workflow URL, Node and Rust versions, architecture, and both lockfile hashes.
 
 The installer is unsigned. Windows may show SmartScreen; continue only when the checksum and provenance match the trusted workflow artifact.
 
@@ -47,216 +49,320 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.4.0, note which of these files exist:
+Before installing 0.5.0, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
 metadata-knowledge-system-v3.sqlite3   Version 0.3 workspace; must be preserved
+workspace-catalog.json                 Version 0.4 catalog, if previously installed
 ```
 
-Do not delete or rename either file for the upgrade test.
+Do not delete or rename them for the upgrade test.
 
-## 3. Prove 0.3 preservation and catalog migration
+## 3. Prove migration and preservation
 
-Perform this section only when `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not yet exist.
+### Existing 0.4 catalog
 
-1. Before installation, record a few recognizable 0.3 objects and values.
-2. Install and launch 0.4.0.
-3. Confirm the recognizable 0.3 objects appear in the active workspace with their values and Links intact.
+If `workspace-catalog.json` exists:
+
+1. Before installation, record recognizable objects, values, Links, workspace names, and revisions in two workspaces.
+2. Install and launch 0.5.0.
+3. Confirm both workspaces and all recorded metadata remain intact and isolated.
+4. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
+5. Close and relaunch. Confirm the migration is not repeated and no duplicate records or history entries appear.
+
+This proves the schema-v2-to-v3 migration preserves existing metadata while adding Link-target and attachment storage support.
+
+### Uncataloged 0.3 database
+
+If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
+
+1. Record recognizable 0.3 objects and values.
+2. Install and launch 0.5.0.
+3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. Close the application and confirm these now exist:
 
    ```text
    workspace-catalog.json
    workspaces\workspace_<32-hex-character-id>.sqlite3
+   workspaces\workspace_<32-hex-character-id>.attachments\
    metadata-knowledge-system-v3.sqlite3
    ```
 
-5. Confirm the original root-level `metadata-knowledge-system-v3.sqlite3` still exists as a rollback backup. Its bytes and modification time must not change during migration. If `-wal` or `-shm` companions existed, confirm they also remain unchanged while the managed copy represents the complete database state.
-6. Relaunch. Confirm the same workspace is still active and no duplicate Templates, Fields, Instances, or audit entries were created.
-7. If the Alpha `metadata-knowledge-system.sqlite3` file existed, confirm it still exists and was not surfaced as a workspace.
+5. Confirm the original root-level `metadata-knowledge-system-v3.sqlite3` and any original sidecars retain their bytes and modification times.
+6. Relaunch. Confirm no duplicate objects or audit entries were created.
+7. If `metadata-knowledge-system.sqlite3` exists, confirm it remains untouched and does not appear as a workspace.
 
-Stop on any missing original file, merged record set, duplicate record, broken Link, or unexpected empty replacement. Existing 0.3 data is not “seed data”; preserving it is the upgrade contract.
+Stop on any missing backup, merged record set, duplicate record, broken Link, or unexpected empty replacement.
 
-## 4. Prove the exact blank-workspace contract
+## 4. Prove the blank-workspace contract
 
-On a fresh installation, the initial workspace should already be blank. On an upgrade, open the workspace manager from the control next to the workspace name, choose **New Workspace**, and create `0.4 Blank Acceptance`.
+On a fresh installation, the initial workspace should already be blank. On an upgrade, create and activate a workspace named `0.5 Blank Acceptance`.
 
-1. Confirm the workspace becomes active immediately.
-2. Confirm visible totals are exactly:
+1. Confirm visible totals are exactly:
 
    | Object | Expected |
    |---|---:|
    | Templates | 0 |
    | Fields | 0 |
    | Instances | 0 |
+   | Archived attachments | 0 |
 
-3. Open Templates, Bases, Fields, Instances, History, and `Ctrl+K` search. Confirm every collection is genuinely empty. Bases may explain that every Template creates a Base, but no Base record or Template may be invented.
-4. Confirm there is no Snapshot import control, demonstration-data command, fictional permit, default Template, implicit universal Field, or preclassified object.
-5. Before running an integrity audit, confirm the application does not claim the workspace is healthy, verified, synchronized, or passed.
-6. Close and relaunch. Confirm `0.4 Blank Acceptance` remains active, empty, and persistent rather than being reseeded.
+2. Open Templates, Bases, Fields, Instances, Archive, History, and `Ctrl+K` search. Confirm every collection is genuinely empty.
+3. Confirm no Snapshot-derived name, demonstration record, default Template, implicit universal Field, imported file, or preclassified object appears.
+4. Confirm the application does not claim the workspace is audited, healthy, synchronized, or passed before an integrity audit is run.
+5. Close and relaunch. Confirm the blank workspace remains active, empty, and persistent rather than being seeded.
 
-Stop if any Template, Field, Instance, or Snapshot-derived name appears before you create it.
+## 5. Review appearance, readability, and the connector tree
 
-## 5. Review the visual system and sidebar
+1. Review Overview, Templates, Bases, Fields, Instances, Archive, and History in both light and dark themes.
+2. Confirm primary and secondary text are comfortably readable, controls have consistent sizing, and no random diamond symbols are used as decoration.
+3. Open **Appearance**. Choose a markedly different accent with the colour well, then enter a valid hexadecimal colour manually.
+4. Confirm Links, selections, focus rings, and primary controls update immediately while warning, success, and danger colours retain their semantic meaning.
+5. Enter an invalid hex value. Confirm it is rejected clearly without corrupting the saved accent. Select **Reset**, then choose a nondefault accent for later persistence testing.
+6. Create the hierarchy from section 7, then return here. Confirm the sidebar tree shows continuous vertical spines and horizontal branch connectors rather than caret-shaped disclosure marks. Expand and collapse a branch with its plus/minus control.
+7. Drag the sidebar's right edge. Then focus the separator and use Arrow Left, Arrow Right, Home, and End. Confirm bounded resizing works with pointer and keyboard.
+8. Restart. Confirm theme, accent, and sidebar width persist.
+9. Enable Windows reduced motion and confirm decorative transitions are suppressed without removing information.
 
-1. Review Overview, Templates, Bases, Fields, Instances, and History in both light and dark themes.
-2. Confirm the interface uses a restrained native system typeface, clear information hierarchy, readable contrast, consistent spacing, and uncluttered controls.
-3. Confirm keyboard focus is always visible.
-4. Drag the right edge of the left navigation panel horizontally. Confirm its width follows smoothly but remains within sensible minimum and maximum bounds.
-5. Focus the resize separator and use Arrow Left, Arrow Right, Home, and End. Confirm the same bounded resizing works by keyboard.
-6. Restart the application. Confirm the chosen sidebar width persists.
-7. Enable the Windows reduced-motion preference, relaunch, and confirm decorative transitions are effectively suppressed without removing information.
-
-Treat illegible text, clipped primary actions, invisible focus, or a sidebar that covers or abandons the workspace as release-blocking defects.
+Treat tiny metadata, clipped actions, broken connectors, invisible focus, insufficient accent contrast, or an unusable sidebar as release-blocking defects.
 
 ## 6. Prove searchable selection everywhere
 
-Every interaction that chooses from a list must use the same searchable picker.
+Exercise every list selector encountered during the remaining test, including:
 
-1. Open each available list selector during the remaining test, including:
-   - workspace;
-   - parent Template;
-   - naming convention;
-   - Field Type;
-   - Field Role;
-   - Instance Template;
-   - existing Field;
-   - Link and List of Links targets;
-   - finite choices such as Yes and No.
-2. Type part of an option's name. Confirm filtering is immediate and case-insensitive.
-3. Type a value that matches nothing. Confirm a clear no-results state appears and no arbitrary option is submitted.
-4. Use Arrow Down and Arrow Up from both the trigger and search box. Confirm focus enters the first or last visible option as appropriate.
-5. Use Arrow Up, Arrow Down, Home, End, Enter, and Escape within the list. Confirm selection and cancellation work without a mouse.
-6. Click outside an open picker. Confirm it closes without changing the stored selection.
-7. In a required picker, attempt to continue without a selection. Confirm the form stays open, focus returns to the picker, and no mutation commits.
+- workspace;
+- parent Template;
+- naming convention;
+- Field Type and Field Role;
+- allowed target Template;
+- Field-introduction destination Template;
+- Instance Template;
+- existing Field;
+- Link and List of Links targets;
+- finite value choices.
 
-## 7. Build a disposable hierarchy from a Template page
+For each representative picker:
 
-Use the application's review and confirmation flow for structural operations.
+1. Type part of an option's name. Confirm immediate case-insensitive filtering.
+2. Type a value that matches nothing. Confirm a clear no-results state and no arbitrary submission.
+3. Use Arrow Up, Arrow Down, Home, End, Enter, and Escape.
+4. Click outside. Confirm the picker closes without changing the stored value.
+5. Leave a required picker empty. Confirm focus returns to it and no mutation commits.
+6. In a List of Links picker, confirm selected targets retain their explicit order and can be reordered before commit.
+7. Use a picker with enough options to exceed its natural result height. Before opening it, note the dialog's natural width and height.
+8. Open the picker. Confirm the dialog enlarges smoothly in both dimensions, remains inside a 24-pixel viewport gutter, and never exceeds the 820-pixel height ceiling.
+9. Confirm the picker is laid out inside the enlarged dialog rather than floating beyond its edge. With many options, only the results region scrolls; the header, surrounding form, and actions remain stationary.
+10. Filter the results and resize the application window. Confirm the dialog recalculates its available height without clipping the search input, results, or form actions.
+11. Close the picker with Escape or by choosing an option. Confirm the dialog returns to its natural form size and focus returns according to the same picker rules.
+12. Repeat with at least two different searchable dialogs—for example **Add existing Field** and **Create Instance**—to confirm the behavior is shared rather than form-specific.
 
-1. Create a root Template:
-   - Name: `Equipment Test Template`
-   - Definition: `Disposable root used to test live metadata behavior.`
-   - Naming: Entered names
-2. Create an ordinary required Text Field on that Template:
-   - Name: `Unit Number Test`
-   - Definition: `Records a disposable unit identifier.`
-3. From the Field Registry, define an unattached ordinary Number Field named `Axle Count Test`.
-4. Open `Equipment Test Template`. Confirm **Define Child Template** is visible even though no child exists.
-5. Select **Define Child Template**. Confirm the parent is already `Equipment Test Template`, then create:
-   - Name: `Tractor Test Template`
-   - Definition: `Disposable child used to test inheritance.`
-6. On the child, select **Add existing Field**, search for `Axle`, and add `Axle Count Test`.
-7. Confirm the child contract shows `Unit Number Test` as inherited and `Axle Count Test` as direct, in deterministic order.
-8. Confirm Template ancestry and Field labels are clickable.
-9. Create `Tractor Test 41` from the child Template and enter:
-   - Unit Number Test: `T-41`
-   - Axle Count Test: `3`
-10. Relaunch and confirm the hierarchy, contracts, Instance, and values persist.
+## 7. Build a disposable Template system
 
-## 8. Prove universal live Field renaming
+Use impact review and confirmation for structural operations.
 
-1. Open `Tractor Test 41` and note the route and stable ID for `Unit Number Test`.
-2. Rename it to `Fleet Unit Number Test` from the Instance label using the pencil, double-click, or `F2`.
-3. Confirm the new name appears immediately in:
-   - Field Registry and Field detail;
-   - root and child Template contracts;
-   - the Instance property label;
-   - applicable Base headers;
-   - search and validation text.
-4. Confirm the stable ID and route are unchanged and the value remains `T-41`.
-5. Rename it back to `Unit Number Test` from a Base header or Template contract. Confirm every surface updates again.
-6. Relaunch and confirm the canonical name and value persist.
+1. Create root `Project Test Template`, definition `Disposable project root.`, naming **Entered names**.
+2. On its detail page, confirm these actions are present:
+   - **Edit Template**
+   - **Define Child Template**
+   - **Open Base**
+   - **Create Instance**
+3. Select **Create Instance** there. Confirm `Project Test Template` is preselected, create `Project Test One`, and confirm it opens under that Template.
+4. Return to the Template and define required Text Field `Project Code Test`.
+5. Use **Define Child Template** to create `Freight Project Test Template` with the parent preselected.
+6. Create root `Document Test Template`, definition `Disposable document root.`, naming **Entered names**.
+7. Define direct Date Field `Document Date Test`.
+8. Define direct Link Field `Project Link Test`; choose `Project Test Template` as its allowed target Template.
+9. Define direct List of Links Field `Related Projects Test`; choose `Project Test Template` as its allowed target Template.
+10. Under Document, create `Receipt Document Test Template` and direct Text Field `Receipt Number Test`.
+11. Under Document, create `Project Document Test Template`; under it create `Freight Document Test Template` and direct Text Field `Permit Number Test`.
+12. Create root `Equipment Test Template`, direct Text Field `Unit Number Test`, child `Tractor Test Template`, and direct child Text Field `Movable Detail Test`.
+13. Confirm every inherited/direct contract label, parent, child, and Base reference is clickable and reaches the correct stable-ID page.
 
-Any stale label after a successful commit is a live-system failure.
+## 8. Prove live Field identity and safe introduction movement
 
-## 9. Prove ID-backed Links
+1. Open **Fields**. Confirm every row displays **Created** and **Edited**, and the Registry follows creation time newest first: `Movable Detail Test`, which was created after `Unit Number Test`, appears above it. Confirm the ordering is not alphabetical.
+2. Create `Tractor Test 69` from the Tractor Template and enter:
+   - Unit Number Test: `T-69`
+   - Movable Detail Test: `Preserve me`
+3. Rename `Unit Number Test` to `Fleet Unit Number Test` from its Instance label.
+4. Confirm the new name appears immediately in Field Registry/detail, both Template contracts, the Instance label, applicable Base columns, search, and validation text; confirm `T-69` remains stored.
+5. Return to **Fields**. Confirm the renamed Field retained its original **Created** value and creation-order position, did not jump above newer Fields, and now shows a later **Edited** value.
+6. Open `Movable Detail Test` in its dedicated Field view. Under **Direct introductions**, choose **Move introduction** for `Tractor Test Template` and move it to parent `Equipment Test Template`.
+7. Confirm the impact preview reports the affected branch, the move succeeds, the value `Preserve me` remains, and Tractor now inherits the Field from Equipment.
+8. Create exact Instance `Equipment Test One`, fill `Fleet Unit Number Test` and `Movable Detail Test`, then try moving `Movable Detail Test` downward to Tractor.
+9. Confirm the move is blocked because the populated Equipment value would lose Field coverage. Confirm no declaration or value changed.
+10. Clear only `Equipment Test One`'s `Movable Detail Test`, preview again, and move the introduction to Tractor. Confirm Tractor's populated value remains.
+11. Try a destination that would duplicate a surviving direct or inherited introduction if one is available. Confirm the redundant structure is blocked.
+12. Rename `Fleet Unit Number Test` back to `Unit Number Test` from a Base header. Confirm every surface refreshes without a manual reload.
 
-1. Create a root Template named `Project Test Template`.
-2. Create an ordinary Link Field named `Driven Tractor Test` on it.
-3. Create `Project Test One` and use the searchable Link picker to select `Tractor Test 41`.
-4. Follow the displayed Link. Confirm it opens the correct Instance.
-5. Rename `Tractor Test 41` to `Tractor Test 69`.
-6. Return to `Project Test One`. Confirm the Link now displays `Tractor Test 69` and opens the same stable Instance ID.
-7. Relaunch and confirm the relationship and renamed display persist.
+## 9. Prove automatic completion
 
-Reject any implementation that stores only the old target name or creates a second target during rename.
+1. Open `Project Test One`. Confirm it became incomplete when `Project Code Test` entered its effective contract.
+2. Set Project Code Test to `P-001`. Confirm the Instance becomes complete automatically; there must be no manual completion checkbox or button.
+3. Add Text Field `Project Description Test` to `Project Test Template`. Confirm `Project Test One` and applicable descendant Instances become incomplete immediately.
+4. Fill Project Description Test. Confirm `Project Test One` becomes complete.
+5. Clear Project Code Test. Confirm it becomes incomplete; restore the value and confirm it completes again.
+6. Create a Checkbox Field on Project, set it explicitly to **No**, and confirm `false` counts as populated. Create a Number Field, set it to `0`, and confirm zero counts as populated.
+7. Create an Instance from a Template with no Fields, if available. Confirm it remains incomplete rather than being vacuously completed.
+8. Relaunch. Confirm all displayed completion states are rederived and remain correct.
 
-## 10. Prove global and Template-level Bases
+## 10. Prove constrained ID-backed Links
 
-1. Select **Bases** in the primary navigation. Confirm one Base card appears for every Template and each card opens a stable `#/base/<template-id>` route.
-2. Open `Equipment Test Template` and confirm **Open Base** remains available there.
-3. Open that Base. Confirm descendant Instances are included, including `Tractor Test 69`.
-4. Open the `Tractor Test Template` Base. Confirm its effective columns include the inherited Text Field and direct Number Field.
-5. Follow Template, Field, Instance, ancestry, and value Links from the Bases.
-6. Rename `Axle Count Test` to `Wheel-End Groups Test` from its Base column. Confirm the Registry, Template, Instance, and both applicable Bases update immediately while the stored value remains `3`.
-7. Edit the Base cell from `3` to `4`. Confirm the cell updates and the Instance page now shows `4`.
+1. Create `Freight Project Test One` from the Freight Project child and populate every effective Project Field.
+2. Create `Tractor Test 70` from the Equipment branch.
+3. Create `Document Test Root One` from Document.
+4. Edit Project Link Test on that Document. Confirm the searchable target picker contains `Project Test One` and `Freight Project Test One` because both satisfy the Project branch.
+5. Confirm `Tractor Test 69` and `Tractor Test 70` do not appear, even when searched by exact name.
+6. Link Project Link Test to `Project Test One`; link Related Projects Test to both Project Instances in an explicit order.
+7. Rename `Project Test One`. Confirm both Link displays update while still navigating to the same Instance ID.
+8. Edit the Field definition for Project Link Test and try changing its allowed target to Equipment. Confirm the operation is blocked because it would invalidate the existing Project Link.
+9. Try reclassifying the linked target to an ineligible Template. Confirm incoming Link constraints block that operation.
+10. Relaunch and confirm target constraints, ordered Links, and navigation persist.
 
-## 11. Prove discrete workspace isolation
+Reject any implementation that offers unrelated targets, stores only target names, silently clears invalid Links, or allows a crafted mutation to bypass the target branch.
+
+## 11. Prove recursive grouped Bases and newest-first order
+
+Create these Instances in the listed order, pausing briefly if necessary so creation times differ:
+
+1. `Document Root Older` from Document.
+2. `Receipt Older` from Receipt Document.
+3. `Project Document Exact` from Project Document.
+4. `Freight Document Exact` from Freight Document.
+5. `Receipt Newer` from Receipt Document.
+6. Create an empty child Template `Unused Document Branch Test Template` under Document, with no Instances.
+
+Then open Document Base and confirm:
+
+1. Exact Document Instances appear at the root rather than in a child group.
+2. Receipt Document is a subgroup containing only Receipt exact Instances.
+3. `Receipt Newer` precedes `Receipt Older`—creation time is newest first, not alphabetical.
+4. Project Document is a subgroup containing its exact Instance.
+5. Freight Document appears as a nested subgroup beneath Project Document and contains only its exact Instance.
+6. The empty Unused branch does not appear.
+7. If Project Document's exact Instance is removed, its group remains as the necessary intermediate parent for Freight Document.
+8. Columns are exactly Document's complete effective contract: Document Date Test, Project Link Test, and Related Projects Test. Receipt Number Test and Permit Number Test do not leak into this ancestor Base.
+9. Open Receipt Base. Confirm its columns add Receipt Number Test because that Field is in Receipt's effective contract.
+10. Edit a Base cell and rename a Field header. Confirm the corresponding Instance and Field pages update immediately.
+11. Open the global **Instances** destination. Confirm it is a workspace-wide grouped view, not the former flat Instance table.
+12. Confirm each populated root Template appears as a top-level group and descendant Templates nest recursively beneath the correct root.
+13. Confirm every group contains only Instances created from that exact Template. An Instance must never be flattened into an ancestor group merely because it inherits that ancestor's contract.
+14. Confirm the empty Unused Document branch and any entirely empty root branch are omitted, while an empty Project Document group remains when needed to connect its populated Freight Document descendant.
+15. Confirm the global Instances view and every dedicated Base display **Created** and **Edited** for each Instance. Confirm rows inside each exact Template group are newest first and use creation time rather than last-modified time. Edit an older Instance, then confirm **Edited** advances but the row does not move ahead of a newer Instance.
+16. Confirm the global columns are exactly **Instance**, **Exact Template**, **Completion**, and **Created**.
+17. Follow an Instance name and Exact Template name from the table. Confirm both navigate to their stable-ID detail pages.
+18. Confirm descendant-specific Fields do not appear as global columns. Return to a dedicated Template Base and confirm its effective Field columns and typed cell editing remain unchanged, with **Created** and **Edited** appended only as universal system metadata.
+
+## 12. Prove automatic nonempty embedded Bases
+
+1. Populate `Receipt Newer` so both Project Link Test and Related Projects Test link to the renamed `Project Test One`.
+2. Populate `Freight Document Exact` so Project Link Test also links to that same Project.
+3. Open the target Project Instance.
+4. Confirm an embedded **Document Test Template Base** appears under inbound relationships without manual configuration.
+5. Confirm Receipt and Freight Document rows are arranged under the same recursive Template grouping used by the full Document Base.
+6. Confirm `Receipt Newer` appears only once even though two Fields on it link to the target.
+7. Confirm the panel identifies both relationship Fields and uses only Document's effective user-Field columns plus the universal **Created** and **Edited** columns.
+8. Open an Equipment Instance with no inbound Links. Confirm no empty prospective embedded Base appears.
+9. Remove every Link to the Project target. Confirm the embedded Base disappears after the committed refresh.
+10. Restore at least one Link. Confirm the embedded Base returns automatically.
+
+The outbound Link values are authoritative. There must be no separately editable backlink list on the target.
+
+## 13. Prove managed multi-attachments
+
+Prepare disposable valid files outside the application: one PNG or JPEG, one PDF, one MP3 or WAV, one MP4 or WebM, and one unsupported small file such as `.txt`. Record their names, sizes, and hashes.
+
+1. Open an Instance and select **Add attachments**.
+2. Use the native multi-file picker to choose all five files in one action.
+3. Confirm all five appear on that one Instance in upload order with original filenames and sizes.
+4. Confirm the external originals still exist with unchanged bytes and timestamps.
+5. Confirm image, PDF, audio, and video receive inline viewers or players; confirm the unsupported file receives a usable fallback card.
+6. Select **Open** for two types. Confirm Windows opens each managed copy in its default application.
+7. Select **Show in Explorer**. Confirm File Explorer reveals a file under the active workspace's opaque `.attachments` directory, not the original source path.
+8. Use **Move up** and **Move down**. Relaunch and confirm the new order persists.
+9. Confirm there is no “attach existing” or owner-reassignment picker. A managed attachment object must never appear as attachable to another Instance.
+10. Switch workspace. Confirm no attachment names, previews, archive rows, or target paths leak into the other workspace.
+
+## 14. Prove Archive, restore, and permanent deletion
+
+1. Archive the disposable PDF from its Instance. Confirm it disappears from active attachments and appears in the global **Archive**.
+2. From Archive, confirm it can still be opened and shown in Explorer.
+3. Restore it. Confirm it returns to its original owning Instance and is not offered to another owner.
+4. Archive it again. Choose **Delete permanently** but cancel the confirmation. Confirm metadata and bytes remain recoverable.
+5. Confirm permanent deletion. Verify it disappears from Archive and its managed file no longer exists.
+6. Try to delete an Instance that owns an active attachment. Confirm deletion is blocked.
+7. Archive all its attachments and try again. Confirm deletion remains blocked because archived files retain that owner.
+8. Permanently delete all of that Instance's archived attachments, then confirm governed Instance deletion can proceed if no other dependency blocks it.
+9. Run an integrity audit. Confirm it explicitly verifies managed file presence, size, and SHA-256, rather than merely checking attachment rows.
+
+Stop on missing bytes after import, cross-Instance attachment sharing, an Archive action that deletes immediately, restore to the wrong owner, or File Explorer resolving outside managed storage.
+
+## 15. Prove discrete workspace isolation and global appearance
 
 1. Open the workspace manager. Confirm every workspace displays its own name, counts, revision, and active status.
-2. In the current acceptance workspace, create a Template named `Workspace Boundary Test` with definition `First workspace only.`
-3. Create and activate another workspace named `Isolation Second`.
-4. Confirm it begins with `0 Templates / 0 Fields / 0 Instances`, empty History, and revision zero. Nothing from the first workspace may appear in navigation, search, Bases, or Link targets.
-5. Create a Template also named `Workspace Boundary Test`, but use definition `Second workspace only.` The same domain name may exist because uniqueness is workspace-local.
-6. Switch back using the searchable workspace picker. Confirm only the first definition and first workspace records appear.
-7. Switch to `Isolation Second`. Confirm only the second definition appears.
-8. Rename `Isolation Second` to `Operations / West .. 2026`. Confirm the rename succeeds, the stable workspace ID does not change, the data remains intact, and the active descriptor updates immediately.
-9. Relaunch. Confirm the last active workspace is restored.
-10. Confirm workspace records cannot be selected as Link targets from another workspace.
+2. In the current acceptance workspace, create `Workspace Boundary Test` with definition `First workspace only.`
+3. Create and activate `Isolation Second`.
+4. Confirm it begins with 0 Templates, 0 Fields, 0 Instances, no attachments, empty History, and revision zero.
+5. Confirm nothing from the first workspace appears in navigation, search, Bases, embedded Bases, Archive, or Link targets.
+6. Create `Workspace Boundary Test` with definition `Second workspace only.` The same name may exist because uniqueness is workspace-local.
+7. Switch back with the searchable workspace picker. Confirm only the first definition and records appear.
+8. Confirm the accent colour, theme, and sidebar width remain as chosen; these are application-wide presentation preferences.
+9. Rename `Isolation Second` to `Operations / West .. 2026`. Confirm its stable ID and storage paths do not change.
+10. Relaunch. Confirm the last active workspace and its data are restored.
 
-Any shared Template, Field, Instance, value, Link, History entry, revision, or search result is a release-blocking isolation failure.
+Any shared domain object, value, Link, attachment, History entry, revision, or search result is a release-blocking isolation failure.
 
-## 12. Prove governed workspace deletion
+## 16. Prove governed workspace deletion
 
-1. While `Operations / West .. 2026` is active, confirm its Delete action is disabled or its preview is blocked.
-2. Create a third empty workspace named `Deletion Test`, then switch to another workspace.
-3. Preview deletion of `Deletion Test`. Confirm counts are measured and the dialog requires the exact workspace ID, not its display name.
-4. Enter an incorrect ID. Confirm deletion remains disabled or fails without changing the catalog.
-5. Enter the exact ID and confirm deletion. Confirm other workspaces and their data are unchanged.
-6. When only one workspace remains in any disposable test setup, confirm deletion of that final workspace is blocked.
-7. Relaunch and confirm the deleted workspace does not reappear and the active workspace remains valid.
+1. While `Operations / West .. 2026` is active, confirm its Delete action is blocked.
+2. Create `Deletion Test`, attach a disposable file to one of its disposable Instances, then switch away.
+3. Preview deletion. Confirm the measured counts include attachments and total attachment bytes and the warning states that managed files will be removed.
+4. Enter an incorrect workspace ID. Confirm deletion fails without changing the catalog or files.
+5. Enter the exact ID and confirm. Confirm that workspace's database and attachment directory disappear while all other workspaces remain unchanged.
+6. Confirm deletion of the final workspace is blocked.
+7. Relaunch. Confirm the deleted workspace does not reappear and the active workspace remains valid.
 
 Do not delete the preserved 0.3 workspace during product testing.
 
-## 13. Prove CRUD constraints and rollback
+## 17. Prove CRUD constraints and rollback
 
-1. Edit a test Template definition, Field definition, Instance values, and Notes. Relaunch and confirm persistence.
-2. Create a disposable Field attached to one Template, then remove its only Template membership. Confirm the impact preview explains last-use removal and the Field is pruned automatically in the same revision.
-3. Attempt to create a second Field named `Unit Number Test`. Confirm rejection and no partial change.
-4. Attempt to delete `Equipment Test Template` while it has a child. Confirm rejection without removing either Template.
-5. Attempt to delete `Tractor Test 69` while `Project Test One` links to it. Confirm referential protection blocks deletion.
-6. Try to rename `Wheel-End Groups Test` to the already-used `Unit Number Test`. Confirm both Fields, contracts, values, counts, and History remain unchanged.
-7. Repeat with a cyclic parent change if exposed. Confirm no partial hierarchy change occurs.
+1. Edit a test Template definition, Field definition, Instance values, Notes, and attachment order. Relaunch and confirm persistence.
+2. Create a disposable Field attached to one Template, then remove its only membership. Confirm impact review explains automatic Registry pruning.
+3. Attempt a duplicate Field name. Confirm rejection and no partial change.
+4. Attempt to delete a Template with a child. Confirm rejection without removing either.
+5. Attempt to delete an Instance with an incoming Link. Confirm referential protection.
+6. Attempt to change a populated Field's Type. Confirm the destructive value impact is disclosed before commit; cancel and confirm nothing changed.
+7. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
+8. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.4.0 does not provide end-user undo for a transaction that already committed successfully.
+This proves transaction rollback. Version 0.5.0 does not provide end-user undo for an operation that already committed successfully.
 
-## 14. Prove navigation, accessibility, and honest status
+## 18. Prove navigation, accessibility, and honest status
 
-1. Use every canonical label encountered above as a Link. Confirm Template, Field, Instance, parent, child, Base, Link-target, breadcrumb, table-header, and search-result references navigate when the target exists.
-2. Press `Ctrl+K`, search by old and new names, and confirm only the current canonical name resolves.
-3. Exercise Back and Forward through at least five mixed pages. Confirm stable routes remain valid after renames and workspace switching never leaves a route from the former workspace.
-4. Run the integrity audit only now. Confirm it lists checks actually executed and measured counts. The application must not display invented success before the run.
-5. Tab through the application. Confirm modal focus is contained, Escape cancels without mutation, and focus returns to the invoking control.
-6. Use the picker, inline rename, workspace manager, sidebar resize separator, and Base value editor entirely by keyboard.
+1. Follow Template, Field, Instance, parent, child, Base, Link-target, breadcrumb, table-header, allowed-target, embedded-Base, and search-result labels. Confirm each navigates by stable identity.
+2. Press `Ctrl+K`, search by old and new names, and confirm only current canonical names resolve.
+3. Exercise Back and Forward through at least five mixed pages. Confirm routes remain valid after renames and switching workspaces never leaves a route from the former workspace.
+4. Tab through the application. Confirm modal focus is contained, Escape cancels without mutation, and focus returns to the invoking control.
+5. Use searchable pickers, inline rename, Field-introduction movement, attachment controls, workspace manager, sidebar separator, and Base value editor entirely by keyboard where the native Windows file dialog permits.
+6. Run the integrity audit only now. Confirm it lists checks actually executed, including attachment verification, and reports measured counts. It must not display invented success before the run.
 
-## 15. Cleanup and recovery
+## 19. Cleanup and recovery
 
-Use the workspace manager to switch away from and delete only the disposable workspaces you created. Preserve the original application-data backup and root-level 0.3 rollback database.
+Archive and permanently delete only disposable attachment copies. Use the workspace manager to switch away from and delete only disposable workspaces created for this test. Preserve the original application-data backup and root-level 0.3 rollback database.
 
 Uninstalling the application is not a data-deletion or backup operation. Restore filesystem backups only while every application window is closed.
 
 ## Known product-test limits
 
 - No Snapshot or Obsidian-vault importer.
-- No source-attachment storage or interface.
 - Backend JSON export has no interface.
-- Bases do not yet support saved custom filters, grouping, sorting, or contextual definitions.
+- Bases do not support saved custom filters, user-defined grouping, or custom layouts beyond the canonical recursive hierarchy.
 - No end-user undo for successful committed operations.
-- No cloud sync, external sync, multi-user editing, or multi-window live subscription.
+- No cloud sync, external-file sync, multi-user editing, or multi-window live subscription.
 - No workspace duplicate, archive, export, or restore interface.
-- No automatic backup scheduling or recovery-verification UI.
+- No automatic backup scheduler or recovery-verification UI.
 - No automatic updater or code signing.
-- Browser preview has one temporary in-memory workspace; persistent multi-workspace testing requires the installed application.
+- Browser preview has one temporary in-memory workspace and no native managed-file operations; persistent product testing requires the installed application.
 
 Record the exact workspace ID, route, operation, expected result, actual result, and whether a restart was required for every defect. A successful mutation that needs manual refresh or restart is a live-system failure, not a cosmetic inconvenience.

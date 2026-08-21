@@ -162,9 +162,7 @@ test("the 0.4 interaction work does not introduce Snapshot imports or bundled do
     /Snapshot\s*\(/i,
     /import[_ -]?snapshot/i,
     /seed[_ -]?(?:demo|template|field|instance|workspace)/i,
-    /Temporary Trip Permit Template/i,
-    /Amazon Relay/i,
-    /Project Sagitta/i,
+    /fixture[_ -]?(?:template|field|instance|workspace)/i,
   ]) {
     assert.doesNotMatch(combined, forbidden);
   }

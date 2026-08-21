@@ -1,3 +1,4 @@
+mod attachment_storage;
 mod repository;
 mod workspace_manager;
 
@@ -5,7 +6,8 @@ use repository::{AuditReport, ImpactPreview, Operation, OperationResult, Workspa
 use std::sync::Mutex;
 use tauri::{Manager, State};
 use workspace_manager::{
-    WorkspaceCatalog, WorkspaceDeletePreview, WorkspaceLifecycleResult, WorkspaceManager,
+    choose_attachment_files, WorkspaceCatalog, WorkspaceDeletePreview, WorkspaceLifecycleResult,
+    WorkspaceManager,
 };
 
 struct AppState {
@@ -119,6 +121,102 @@ fn export_workspace_json(state: State<'_, AppState>) -> Result<String, String> {
     manager.export_workspace_json().map_err(|error| error.to_string())
 }
 
+#[tauri::command(rename_all = "camelCase")]
+fn import_attachments(
+    state: State<'_, AppState>,
+    instance_id: String,
+    expected_revision: i64,
+) -> Result<WorkspaceState, String> {
+    // Selection occurs before taking the repository mutex so cancelling or
+    // leaving the Windows picker open never blocks other read-only commands.
+    let paths = choose_attachment_files().map_err(|error| error.to_string())?;
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    if paths.is_empty() {
+        return manager.get_workspace_state().map_err(|error| error.to_string());
+    }
+    manager
+        .import_attachments_from_paths(&instance_id, paths, expected_revision)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn reorder_attachments(
+    state: State<'_, AppState>,
+    instance_id: String,
+    attachment_ids: Vec<String>,
+    status: String,
+    expected_revision: i64,
+) -> Result<WorkspaceState, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .reorder_attachments(&instance_id, attachment_ids, &status, expected_revision)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn archive_attachment(
+    state: State<'_, AppState>,
+    attachment_id: String,
+    expected_revision: i64,
+) -> Result<WorkspaceState, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .archive_attachment(&attachment_id, expected_revision)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn restore_attachment(
+    state: State<'_, AppState>,
+    attachment_id: String,
+    expected_revision: i64,
+) -> Result<WorkspaceState, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .restore_attachment(&attachment_id, expected_revision)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn permanently_delete_attachment(
+    state: State<'_, AppState>,
+    attachment_id: String,
+    expected_revision: i64,
+) -> Result<WorkspaceState, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .permanently_delete_attachment(&attachment_id, expected_revision)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn attachment_file_path(
+    state: State<'_, AppState>,
+    attachment_id: String,
+) -> Result<String, String> {
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .attachment_file_path(&attachment_id)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn open_attachment(state: State<'_, AppState>, attachment_id: String) -> Result<(), String> {
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .open_attachment(&attachment_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn reveal_attachment(state: State<'_, AppState>, attachment_id: String) -> Result<(), String> {
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .reveal_attachment(&attachment_id)
+        .map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -145,6 +243,14 @@ pub fn run() {
             commit_operation,
             run_integrity_audit,
             export_workspace_json,
+            import_attachments,
+            reorder_attachments,
+            archive_attachment,
+            restore_attachment,
+            permanently_delete_attachment,
+            attachment_file_path,
+            open_attachment,
+            reveal_attachment,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Metadata Knowledge System application");
