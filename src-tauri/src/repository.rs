@@ -2860,6 +2860,10 @@ mod tests{
             "INSERT INTO instance_links(instance_id,field_id,ordinal,target_instance_id) VALUES(?1,?2,0,?3)",
             params![source,field_id,target],
         ).unwrap();
+        // Direct fixture writes bypass the governed operation that maintains
+        // derived completion. Real migrated repositories perform this
+        // reconciliation during startup, so mirror that boundary here.
+        recompute_instance_completion(&repository.connection,&source).unwrap();
         let state=repository.get_workspace_state().unwrap();
         let projected=state.fields.iter().find(|field|field.id==field_id).unwrap();
         assert_eq!(projected.allowed_target_template_id,None);
