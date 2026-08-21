@@ -2810,11 +2810,11 @@ mod tests{
         let source=template(&mut repository,"Introduction Source",None);
         let other_root=template(&mut repository,"Other Introduction Root",None);
         let other_child=template(&mut repository,"Other Introduction Child",Some(other_root.clone()));
-        let field=field(&mut repository,"Multi Introduction","text",false);
-        commit(&mut repository,Operation::AddTemplateField{template_id:source.clone(),field_id:field.clone(),position:None});
-        commit(&mut repository,Operation::AddTemplateField{template_id:other_root.clone(),field_id:field.clone(),position:None});
+        let first_field=field(&mut repository,"Multi Introduction","text",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:source.clone(),field_id:first_field.clone(),position:None});
+        commit(&mut repository,Operation::AddTemplateField{template_id:other_root.clone(),field_id:first_field.clone(),position:None});
         let inherited=repository.preview_operation(&Operation::MoveFieldIntroduction{
-            field_id:field.clone(),from_template_id:source.clone(),to_template_id:other_child,position:None,
+            field_id:first_field,from_template_id:source.clone(),to_template_id:other_child,position:None,
         }).unwrap();
         assert!(!inherited.allowed);assert!(inherited.blockers.iter().any(|message|message.contains("already inherits")));
 
