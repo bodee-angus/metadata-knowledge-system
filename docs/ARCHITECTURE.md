@@ -19,7 +19,7 @@ The domain layer remains independent of the Windows shell so that a later mobile
 
 ### Templates
 
-Templates define ordered Field contracts, inheritance, subtype generation, definitions, and naming rules. Structural editing is available only from the Template workspace.
+Templates define ordered content Field contracts, inheritance, subtype generation, definitions, and naming rules. Structural editing is available only from the Template workspace. The Template library exposes the complete current definition hierarchy even when an exact imported Field contract is not yet present.
 
 ### Fields
 
@@ -29,17 +29,27 @@ Every Field has a stable internal identifier, display name, Field Type, Field Ro
 
 Instances store values against stable Field identifiers. The Instance interface renders labels from its Template and offers only controls appropriate to each Field Type. It cannot create, rename, remove, or reorder Fields.
 
+### Application-managed state
+
+The Obsidian vault represented Template identity, version, ancestry, Prime Type, authorship, and completion as six System Fields because Markdown frontmatter was the available storage mechanism. These properties are application state in the desktop product. They remain readable in the Alpha database as a compatibility layer, but they are excluded from Instance content, Template content contracts, the public Field Registry, global search, and Field navigation. The importer will normalise them into dedicated relational columns without presenting them as user content.
+
+### Bases
+
+A Base is the live collection for one Template branch. It includes Instances governed directly by its associated Template and by every descendant Template. A Base page derives its parent and child Bases, Template scope, known content columns, direct membership, descendant membership, and matching Instances from the same schema catalogue. It is therefore a working branch view, not a copied classification file.
+
 ### Relationships
 
 Links are foreign-key relationships between Instance identifiers. Renaming an Instance changes its display identity without breaking relationships.
 
 ### Navigation
 
-Every displayed domain reference is typed before it is rendered. Templates, Fields, Instances, Bases, source Files, Field Types, and Field Roles each receive a stable route of the form `#/<kind>/<identifier>`. Ordinary Links resolve to Instances; Template System Fields resolve to Templates; Element and Subtype Generating Fields resolve to Bases. The renderer does not infer a target from presentation styling.
+Every displayed domain reference is typed before it is rendered. Templates, Fields, Instances, Bases, source Files, Field Types, and Field Roles each receive a stable route of the form `#/<kind>/<identifier>`. Ordinary Links resolve to Instances and subtype classification resolves to Bases. Application-managed metadata is rendered through purpose-built interface elements rather than Field links. The renderer does not infer a target from presentation styling.
 
 Field pages are Registry views. They expose the canonical definition, Type, Role, introducing Template, ordered Template usage, and Instance usage. The same route contract drives tables, breadcrumbs, badges, relationship panels, global search, and browser-style back and forward history.
 
 An unresolved or partially imported target retains its stable route and is shown as an explicit summary. The interface does not invent metadata to make an incomplete target appear complete.
+
+The Template and Instance sidebar destinations are collection workspaces. They show every object currently known to the application, support in-place filtering, and lead to individual detail routes. Opening a library never silently selects one arbitrary object.
 
 ### Sources and Notes
 

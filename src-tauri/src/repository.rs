@@ -211,7 +211,11 @@ impl Repository {
             generated_at: "Persistent local workspace".to_string(),
             templates: self.connection.query_row("SELECT COUNT(*) FROM templates", [], |row| row.get(0))?,
             instances: self.connection.query_row("SELECT COUNT(*) FROM instances", [], |row| row.get(0))?,
-            fields: self.connection.query_row("SELECT COUNT(*) FROM fields", [], |row| row.get(0))?,
+            fields: self.connection.query_row(
+                "SELECT COUNT(*) FROM fields WHERE role != 'System Field'",
+                [],
+                |row| row.get(0),
+            )?,
             prime_types: self.connection.query_row("SELECT COUNT(DISTINCT element) FROM templates", [], |row| row.get(0))?,
         };
         Ok(WorkspaceBootstrap {
@@ -847,6 +851,14 @@ mod tests {
             .find(|check| check.name == "Navigable Field metadata")
             .unwrap()
             .valid);
+    }
+
+    #[test]
+    fn workspace_summary_counts_content_fields_only() {
+        let repository = Repository::open_in_memory().unwrap();
+        let bootstrap = repository.bootstrap().unwrap();
+        assert_eq!(bootstrap.summary.fields, 16);
+        assert_eq!(bootstrap.template.fields.len(), 22);
     }
 
     #[test]

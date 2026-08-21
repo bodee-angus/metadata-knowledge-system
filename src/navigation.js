@@ -27,7 +27,32 @@ export const templateCatalogSeed = Object.freeze([
   templateSummary(
     "Base Template",
     "",
-    "Defines the universal System Fields and metadata structure inherited by every Template and Instance in the system.",
+    "Defines the universal application-managed identity, ancestry, classification, authorship, versioning, and completion state inherited by every Template and Instance.",
+  ),
+  templateSummary(
+    "Acquisition Channel Template",
+    "Controlled Term Template",
+    "Represents a Controlled Term identifying the means through which a Document or other information entered the system.",
+  ),
+  templateSummary(
+    "Address Template",
+    "Location Template",
+    "Represents a specific street or mailing Location situated within a City and State.",
+  ),
+  templateSummary(
+    "Administrator Template",
+    "Internal Person Template",
+    "Represents an Internal Person whose role involves directing, coordinating, or administering the organization or its operations.",
+  ),
+  templateSummary(
+    "Bill Of Lading Template",
+    "Freight Document Template",
+    "Represents a Freight Document issued for goods received for transportation, recording the shipment and the parties and terms governing its carriage.",
+  ),
+  templateSummary(
+    "Border Crossing Template",
+    "Location Template",
+    "Represents a Location at which a route crosses a boundary between jurisdictions.",
   ),
   templateSummary(
     "Document Template",
@@ -43,6 +68,41 @@ export const templateCatalogSeed = Object.freeze([
     "Business Entity Template",
     "Entity Template",
     "Represents an Entity that participates in commerce or another business relationship and may be contacted through a designated Person.",
+  ),
+  templateSummary(
+    "Carrier Confirmation Template",
+    "Freight Document Template",
+    "Represents a Freight Document through which a Carrier identifies itself and formally confirms its personnel and Equipment assignment for a Project.",
+  ),
+  templateSummary(
+    "Checking Account Template",
+    "Financial Account Template",
+    "Represents a Financial Account designed for routine deposits, payments, withdrawals, and transfers using funds available on demand.",
+  ),
+  templateSummary(
+    "City Template",
+    "Location Template",
+    "Represents a municipality or comparable populated place situated within a State.",
+  ),
+  templateSummary(
+    "Client Template",
+    "Business Entity Template",
+    "Represents a Business Entity in its role as a purchaser, commissioner, or recipient of goods, services, or work.",
+  ),
+  templateSummary(
+    "Controlled Term Template",
+    "Base Template",
+    "Represents an approved term whose explicit Definition governs its consistent meaning and use throughout the system.",
+  ),
+  templateSummary(
+    "Date Template",
+    "Base Template",
+    "Represents a specific calendar date used as a reusable temporal reference.",
+  ),
+  templateSummary(
+    "Driver Template",
+    "Internal Person Template",
+    "Represents an Internal Person whose role includes operating Vehicles for the organization.",
   ),
   templateSummary(
     "Government Agency Template",
@@ -100,9 +160,104 @@ export const templateCatalogSeed = Object.freeze([
     "Represents a prospective transport opportunity evaluated before acceptance through its source, route, schedule, compensation, duration, and related parties.",
   ),
   templateSummary(
-    "Carrier Confirmation Template",
-    "Freight Document Template",
-    "Represents a Freight Document through which a Carrier identifies itself and formally confirms its personnel and Equipment assignment for a Project.",
+    "Expense Template",
+    "Transaction Template",
+    "Represents a Transaction through which monetary value is paid or incurred as a cost.",
+  ),
+  templateSummary(
+    "External Person Template",
+    "Person Template",
+    "Represents a Person whose recorded relationship to the organization exists outside its internal workforce or management structure.",
+  ),
+  templateSummary(
+    "Factoring Invoice Form Template",
+    "Invoice Form Template",
+    "Represents an Invoice Form structured to produce receivable Invoices intended for assignment to a Factor for funding and collection.",
+  ),
+  templateSummary(
+    "Factoring Vendor Template",
+    "Financial Vendor Template",
+    "Represents a Financial Vendor that provides funding or collection services by purchasing or taking assignment of receivables.",
+  ),
+  templateSummary(
+    "Financial Account Template",
+    "Base Template",
+    "Represents an identifiable financial arrangement through which monetary value is held, received, transferred, disbursed, or borrowed.",
+  ),
+  templateSummary(
+    "Financial Institution Template",
+    "Financial Vendor Template",
+    "Represents a Financial Vendor that provides or administers accounts and services through which monetary value is held, safeguarded, borrowed, or transferred.",
+  ),
+  templateSummary(
+    "Financial Vendor Template",
+    "Vendor Template",
+    "Represents a Vendor that supplies banking, funding, payment, insurance, credit, or other financial services.",
+  ),
+  templateSummary(
+    "Form Template",
+    "Document Template",
+    "Represents a reusable, uncompleted Document structure intended to receive variable information and produce a distinct completed Document.",
+  ),
+  templateSummary(
+    "Freight Transport Project Template",
+    "Project Template",
+    "Represents a Project whose business operation consists of transporting freight through its ordered sequence of Locations.",
+  ),
+  templateSummary(
+    "Internal Person Template",
+    "Person Template",
+    "Represents a Person whose relationship to the organization is or was an internal working role.",
+  ),
+  templateSummary(
+    "Invoice Form Template",
+    "Form Template",
+    "Represents a reusable Form structured to produce distinct completed Invoices containing variable billing information.",
+  ),
+  templateSummary(
+    "Location Template",
+    "Base Template",
+    "Represents a geographically identifiable place used as a reusable spatial reference.",
+  ),
+  templateSummary(
+    "Payment Instruction Template",
+    "Document Template",
+    "Represents a Document that provides the information necessary to direct payment to a designated Financial Account.",
+  ),
+  templateSummary(
+    "Payment QR Code Template",
+    "Payment Instruction Template",
+    "Represents a Payment Instruction that conveys payment details through a machine-readable QR code.",
+  ),
+  templateSummary(
+    "Person Template",
+    "Base Template",
+    "Represents an individual human being recorded by the system, together with general contact information and classification.",
+  ),
+  templateSummary(
+    "Photograph Template",
+    "Document Template",
+    "Represents a Document whose principal informational or evidentiary content is a still image captured by a camera.",
+  ),
+  templateSummary(
+    "Project Template",
+    "Base Template",
+    "Represents a time-bounded business operation performed for one or more Clients across an ordered sequence of Locations, with its Drivers, Driven Tractor, and financial outcome recorded as a whole.",
+  ),
+  templateSummary(
+    "State Template",
+    "Location Template",
+    "Represents a first-level political or administrative division used to situate Cities and Addresses.",
+  ),
+  templateSummary(
+    "Transaction Template",
+    "Base Template",
+    "Represents a dated financial event through which a monetary amount is received, spent, transferred, or otherwise accounted for.",
+  ),
+  templateSummary(
+    "Verification Photograph Template",
+    "Photograph Template",
+    "Represents a Photograph created or retained to demonstrate the identity, presence, possession, condition, or association of depicted People, Entities, or Equipment.",
   ),
 ]);
 
@@ -150,6 +305,16 @@ const displayValue = (value) => {
   return String(value ?? "");
 };
 
+const alphaReferenceTargets = Object.freeze({
+  acquisitionMethod: { templateName: "Acquisition Channel Template", element: "Controlled Term" },
+  documentDate: { templateName: "Date Template", element: "Date" },
+  effectiveDate: { templateName: "Date Template", element: "Date" },
+  expirationDate: { templateName: "Date Template", element: "Date" },
+  permittedRoute: { templateName: "Border Crossing Template", element: "Location" },
+  project: { templateName: "Project Template", element: "Project" },
+  transactions: { templateName: "Transaction Template", element: "Transaction" },
+});
+
 export function fieldTypeConceptId(fieldType) {
   return typeConceptIds[fieldType] ?? "";
 }
@@ -162,6 +327,54 @@ export function referenceKindForField(definition) {
   if (["template", "parentTemplate"].includes(definition.key)) return OBJECT_KINDS.TEMPLATE;
   if (definition.key === "element" || definition.role === "Subtype Generating Field") return OBJECT_KINDS.BASE;
   return OBJECT_KINDS.INSTANCE;
+}
+
+export function isSystemField(definition) {
+  return definition?.role === "System Field";
+}
+
+export function templateLineage(catalog, templateIdentifier) {
+  const start = findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, templateIdentifier);
+  if (!start) return [];
+  const lineage = [];
+  const visited = new Set();
+  let current = start;
+  while (current && !visited.has(current.id)) {
+    lineage.unshift(current);
+    visited.add(current.id);
+    current = current.parent
+      ? findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, current.parent)
+      : null;
+  }
+  return lineage;
+}
+
+export function templatesInBranch(catalog, templateIdentifier) {
+  const root = findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, templateIdentifier);
+  if (!root) return [];
+  return catalog.templates.filter((candidate) =>
+    templateLineage(catalog, candidate.id).some((ancestor) => ancestor.id === root.id));
+}
+
+export function primeBaseForTemplate(catalog, templateIdentifier) {
+  const lineage = templateLineage(catalog, templateIdentifier);
+  const primeTemplate = lineage.find((entry) => entry.parent === "Base Template");
+  if (!primeTemplate) return null;
+  return findCatalogObject(catalog, OBJECT_KINDS.BASE, primeTemplate.name.replace(/ Template$/, ""));
+}
+
+export function baseScope(catalog, baseIdentifier) {
+  const base = findCatalogObject(catalog, OBJECT_KINDS.BASE, baseIdentifier);
+  if (!base) return null;
+  const template = findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, base.templateName);
+  const templates = template ? templatesInBranch(catalog, template.id) : [];
+  const templateNames = new Set(templates.map((entry) => entry.name));
+  const instances = catalog.instances.filter((entry) => templateNames.has(entry.templateName));
+  const hasLoadedContract = instances.some((entry) => entry.status === "loaded");
+  const fields = hasLoadedContract
+    ? catalog.fields
+    : catalog.fields.filter((entry) => templateNames.has(entry.origin));
+  return { base, template, templates, instances, fields };
 }
 
 export function createNavigationCatalog(template, instance, knownInstances = []) {
@@ -182,11 +395,19 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
     }
   }
 
-  const fields = template.fields.map((definition, position) => ({
+  const internalFields = template.fields.filter(isSystemField).map((definition, position) => ({
     ...definition,
     kind: OBJECT_KINDS.FIELD,
     id: definition.key,
     position: position + 1,
+    name: definition.name,
+  }));
+  const fields = template.fields.filter((definition) => !isSystemField(definition)).map((definition, position) => ({
+    ...definition,
+    kind: OBJECT_KINDS.FIELD,
+    id: definition.key,
+    position: position + 1,
+    storagePosition: template.fields.indexOf(definition) + 1,
     name: definition.name,
   }));
 
@@ -197,6 +418,8 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
     name: instance.name,
     templateId: instance.templateId,
     templateName: template.name,
+    element: instance.values.element ?? template.element ?? "",
+    completion: instance.values.completedNote ? "Complete" : "Incomplete",
     status: "loaded",
     referencedBy: [],
   });
@@ -214,6 +437,8 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
       templateId: templates.get(templateName.toLowerCase())?.id ?? "",
       templateName,
       element: known.element ?? "",
+      completion: known.status ?? "Unknown",
+      modified: known.modified ?? "",
       status: "summary",
       referencedBy: [],
     });
@@ -251,18 +476,21 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
       if (!existing.referencedBy.some((item) => item.key === definition.key)) existing.referencedBy.push({ key: definition.key, name: definition.name });
       return;
     }
+    const target = alphaReferenceTargets[definition.key];
+    const targetTemplate = target ? templates.get(target.templateName.toLowerCase()) : null;
     instances.set(key, {
       kind: OBJECT_KINDS.INSTANCE,
       id: `referenced-${slug(name)}`,
       name,
-      templateId: "",
-      templateName: "Referenced Instance",
+      templateId: targetTemplate?.id ?? "",
+      templateName: target?.templateName ?? "Referenced Instance",
+      element: target?.element ?? "",
       status: "referenced",
       referencedBy: [{ key: definition.key, name: definition.name }],
     });
   };
 
-  for (const definition of template.fields) {
+  for (const definition of fields) {
     if (!["link", "linkList"].includes(definition.type)) continue;
     const values = Array.isArray(instance.values[definition.key]) ? instance.values[definition.key] : [instance.values[definition.key]];
     const kind = referenceKindForField(definition);
@@ -289,10 +517,11 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
   return {
     templates: [...templates.values()],
     fields,
+    internalFields,
     instances: [...instances.values()],
     bases: [...bases.values()],
     sources: [source],
-    concepts: [...schemaConcepts],
+    concepts: schemaConcepts.filter((entry) => entry.id !== "field-role-system"),
   };
 }
 
@@ -318,5 +547,5 @@ export function routeHash(kind, id) {
 export function parseRouteHash(hash) {
   const parts = String(hash ?? "").replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   if (parts.length >= 2 && Object.values(OBJECT_KINDS).includes(parts[0])) return { kind: parts[0], id: parts.slice(1).join("/") };
-  return { kind: OBJECT_KINDS.WORKSPACE, id: parts[0] || "record" };
+  return { kind: OBJECT_KINDS.WORKSPACE, id: parts[0] || "instances" };
 }

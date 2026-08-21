@@ -49,7 +49,7 @@
         <nav class="primary-navigation" aria-label="Primary navigation">
           <p class="nav-label">Workspace</p>
           <button class="nav-item" data-view="home" type="button"><span class="icon" data-icon="home"></span><span>Overview</span></button>
-          <button class="nav-item active" data-view="record" type="button"><span class="icon" data-icon="database"></span><span>Instances</span><span class="count" id="instance-count">1</span></button>
+          <button class="nav-item active" data-view="instances" type="button"><span class="icon" data-icon="database"></span><span>Instances</span><span class="count" id="instance-count">1</span></button>
           <button class="nav-item" data-view="templates" type="button"><span class="icon" data-icon="template"></span><span>Templates</span><span class="count" id="template-count">1</span></button>
           <button class="nav-item" data-view="fields" type="button"><span class="icon" data-icon="fields"></span><span>Fields</span><span class="count" id="field-count">22</span></button>
           <button class="nav-item" data-view="sources" type="button"><span class="icon" data-icon="file"></span><span>Sources</span></button>
@@ -61,8 +61,7 @@
             <p class="nav-label">Prime types</p>
             <button class="tiny-button" type="button" aria-label="Collapse Prime types">−</button>
           </div>
-          <a class="prime-item active" href="#/base/base-document" data-object-kind="base" data-object-id="base-document"><span class="prime-dot document"></span><span>Document</span><span>1</span></a>
-          <button class="prime-item muted" type="button"><span class="icon" data-icon="more"></span><span>Importer follows in Alpha 2</span></button>
+          <div id="prime-type-list"></div>
         </div>
 
         <div class="sidebar-footer">

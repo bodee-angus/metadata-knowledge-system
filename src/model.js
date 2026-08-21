@@ -90,10 +90,10 @@ export const permitInstance = Object.freeze({
 export const workspaceSummary = Object.freeze({
   name: "Metadata Knowledge System",
   generatedAt: "January 15, 2026 at 10:30 AM",
-  templates: 24,
-  instances: 64,
-  fields: 79,
-  primeTypes: 8,
+  templates: 47,
+  instances: 10,
+  fields: 16,
+  primeTypes: 11,
 });
 
 export const recentRecords = Object.freeze([

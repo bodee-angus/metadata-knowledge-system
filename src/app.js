@@ -7,13 +7,16 @@ import {
 } from "./model.js";
 import {
   OBJECT_KINDS,
+  baseScope,
   createNavigationCatalog,
   fieldRoleConceptId,
   fieldTypeConceptId,
   findCatalogObject,
   parseRouteHash,
+  primeBaseForTemplate,
   resolveFieldValueReference,
   routeHash,
+  templateLineage,
 } from "./navigation.js";
 import {
   isDesktopRuntime,
@@ -70,8 +73,21 @@ let desktopSession = {
 };
 
 let currentRoute = parseRouteHash(window.location.hash);
-let currentView = currentRoute.kind === OBJECT_KINDS.WORKSPACE ? currentRoute.id : "record";
+let currentView = currentRoute.kind === OBJECT_KINDS.WORKSPACE ? currentRoute.id : "instances";
 let auditRunning = false;
+
+function catalogStats() {
+  return {
+    bases: navigationCatalog.bases.length,
+    fields: navigationCatalog.fields.length,
+    instances: navigationCatalog.instances.length,
+    internalProperties: navigationCatalog.internalFields.length,
+    loadedInstances: navigationCatalog.instances.filter((entry) => entry.status === "loaded").length,
+    loadedTemplates: navigationCatalog.templates.filter((entry) => entry.status === "loaded").length,
+    primeTypes: navigationCatalog.templates.filter((entry) => entry.parent === "Base Template").length,
+    templates: navigationCatalog.templates.length,
+  };
+}
 
 function applyDesktopBootstrap(bootstrap) {
   if (!bootstrap) return;
@@ -102,11 +118,14 @@ function updateNavigationSelection() {
     [OBJECT_KINDS.BASE]: "templates",
     [OBJECT_KINDS.CONCEPT]: "fields",
     [OBJECT_KINDS.FIELD]: "fields",
-    [OBJECT_KINDS.INSTANCE]: "record",
+    [OBJECT_KINDS.INSTANCE]: "instances",
     [OBJECT_KINDS.SOURCE]: "sources",
     [OBJECT_KINDS.TEMPLATE]: "templates",
   }[currentRoute.kind] ?? currentView;
   document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === owningWorkspace));
+  document.querySelectorAll(".prime-item[data-object-id]").forEach((item) => {
+    item.classList.toggle("active", currentRoute.kind === OBJECT_KINDS.BASE && item.dataset.objectId === currentRoute.id);
+  });
   document.querySelector("#navigate-back")?.toggleAttribute("disabled", window.history.length <= 1);
 }
 
@@ -117,6 +136,7 @@ function refreshNavigationCatalog() {
     notes: state.notes,
     values: state.values,
   }, recentRecords);
+  updateRuntimeChrome();
 }
 
 function navigateTo(kind, id, { replace = false } = {}) {
@@ -196,27 +216,26 @@ function renderFieldRow(definition, value) {
 function renderRecord() {
   const state = store.read();
   const validation = store.validate();
-  const groupOrder = ["System", "Provenance", "Classification", "Relationships", "Permit"];
+  const groupOrder = ["Provenance", "Classification", "Relationships", "Permit"];
   const groupDescriptions = {
-    System: "Governed identity",
     Provenance: "Source and origin",
-    Classification: "Inherited classification",
+    Classification: "Governed subtype",
     Relationships: "Linked records",
     Permit: "Credential-specific facts",
   };
   const groups = new Map(groupOrder.map((name) => [name, []]));
-  activeTemplate.fields.forEach((definition) => groups.get(definition.group)?.push(definition));
+  navigationCatalog.fields.forEach((definition) => groups.get(definition.group)?.push(definition));
 
   contentPanel.innerHTML = `
     ${pageHeader({
-      breadcrumb: `<button data-view-link="record">Instances</button><span>/</span>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Document"), "Document", "breadcrumb-link")}<span>/</span>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Temporary Trip Permit"), "Temporary Trip Permit", "breadcrumb-link")}`,
+      breadcrumb: `<button data-view-link="instances">Instances</button><span>/</span>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Document"), "Document", "breadcrumb-link")}<span>/</span>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Temporary Trip Permit"), "Temporary Trip Permit", "breadcrumb-link")}`,
       title: state.name,
       badges: `${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Temporary Trip Permit"), "Temporary Trip Permit", "badge accent object-badge")}<span class="badge ${state.values.completedNote ? "complete" : "incomplete"}">${state.values.completedNote ? "Complete" : "Incomplete"}</span>${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, `Template v${activeTemplate.version}`, "badge object-badge")}${desktopSession.persistent ? '<span class="badge success">Saved locally</span>' : '<span class="badge warning">Browser demonstration</span>'}`,
       actions: `<button class="button" id="open-source" type="button">${icon("file")} Open source</button><button class="button primary" id="complete-record" type="button">${icon(state.values.completedNote ? "refresh" : "check")} ${state.values.completedNote ? "Reopen record" : "Complete record"}</button><button class="button subtle" type="button" aria-label="More actions">${icon("more")}</button>`,
     })}
     <div class="governance-banner">
       <span class="icon-wrap">${icon("lock")}</span>
-      <div><strong>Schema governed by ${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "inline-object-link")}</strong><p>Field identity and order are locked. Edit values here or enter the Template workspace for a planned structural change.</p></div>
+      <div><strong>Content governed by ${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "inline-object-link")}</strong><p>Field identity and order are locked. Application state is managed separately, leaving this page focused on the facts the Instance represents.</p></div>
       <button class="button" id="view-template" type="button">${icon("template")} View Template</button>
     </div>
     ${groupOrder.map((group) => `
@@ -252,7 +271,7 @@ function renderRecordContext(validation) {
       <h3>${icon("database")} Workspace storage</h3>
       <div class="context-card integrity-summary">
         <div class="storage-status"><span class="health-pulse"></span><div><strong>${desktopSession.persistent ? "Persistent local database" : "Temporary browser session"}</strong><span>${escapeHtml(databaseFilename())}</span></div></div>
-        <p class="storage-copy">${desktopSession.persistent ? "Ordinary value edits, Notes, completion decisions, and audit entries survive application restarts." : "Install the Windows alpha to exercise governed persistence."}</p>
+        <p class="storage-copy">${desktopSession.persistent ? "Content value edits, Notes, completion decisions, and audit entries survive application restarts." : "Install the Windows alpha to exercise governed persistence."}</p>
       </div>
     </section>
     <section class="context-block">
@@ -331,7 +350,7 @@ function renderFieldDetail(fieldKey) {
     </section>
     <section class="section-card">
       <div class="section-heading"><h2>Template usage</h2><span class="section-hint">Templates currently loaded in this Alpha</span></div>
-      <div class="usage-row"><div>${objectLink(usedTemplate, activeTemplate.name, "usage-object-link", "template")}<span>Position ${definition.position} of ${activeTemplate.fields.length}</span></div><span class="badge ${populated ? "success" : "warning"}">${populated ? "Populated" : "Blank"}</span></div>
+      <div class="usage-row"><div>${objectLink(usedTemplate, activeTemplate.name, "usage-object-link", "template")}<span>Content position ${definition.position} of ${navigationCatalog.fields.length}</span></div><span class="badge ${populated ? "success" : "warning"}">${populated ? "Populated" : "Blank"}</span></div>
     </section>
     <section class="section-card">
       <div class="section-heading"><h2>Instance usage</h2><span class="section-hint">Current workspace</span></div>
@@ -347,7 +366,7 @@ function renderFieldDetail(fieldKey) {
   bindViewLinks();
 }
 
-function renderTemplateDetail(templateId, workspaceMode = false) {
+function renderTemplateDetail(templateId) {
   const template = findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, templateId);
   if (!template) return renderMissingObject("Template", templateId);
   const loaded = template.id === activeTemplate.id;
@@ -355,7 +374,10 @@ function renderTemplateDetail(templateId, workspaceMode = false) {
   const baseName = template.name === "Base Template" ? "" : template.name.replace(/ Template$/, "");
   const associatedBase = baseName ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, baseName) : null;
   const children = navigationCatalog.templates.filter((candidate) => candidate.parent === template.name);
-  const introducedFields = activeTemplate.fields.filter((definition) => definition.origin === template.name);
+  const introducedFields = navigationCatalog.fields.filter((definition) => definition.origin === template.name);
+  const contentFields = loaded ? navigationCatalog.fields : introducedFields;
+  const directInstances = navigationCatalog.instances.filter((candidate) => candidate.templateName === template.name);
+  const lineage = templateLineage(navigationCatalog, template.id);
 
   contentPanel.innerHTML = `
     ${pageHeader({
@@ -373,13 +395,15 @@ function renderTemplateDetail(templateId, workspaceMode = false) {
       ${renderDetailRows([
         ["Parent Template", parent ? objectLink(parent, parent.name, "inline-object-link") : "None"],
         ["Associated Base", associatedBase ? objectLink(associatedBase, associatedBase.name, "inline-object-link") : "None"],
+        ["Inheritance Path", lineage.map((entry) => objectLink(entry, entry.name, "inline-object-link")).join('<span class="path-separator">›</span>')],
         ["Child Templates", children.length ? children.map((child) => objectLink(child, child.name, "inline-object-link")).join('<span class="link-separator">, </span>') : "None loaded"],
-        ["Instances", loaded ? objectLink({ kind: OBJECT_KINDS.INSTANCE, id: store.instance.id, name: store.instance.name }, store.instance.name, "inline-object-link") : "None loaded"],
+        ["Direct Instances", directInstances.length ? directInstances.map((instance) => objectLink(instance, instance.name, "inline-object-link")).join('<span class="link-separator">, </span>') : "None catalogued"],
+        ["Application state", loaded ? `Version ${activeTemplate.version} · stable internal identifier ${escapeHtml(activeTemplate.id)}` : "Definition catalogued; exact contract awaits import"],
       ])}
     </section>
     <section class="section-card">
-      <div class="section-heading"><h2>${loaded ? "Exact ordered Field contract" : "Fields introduced here and reused by the loaded contract"}</h2><span class="section-hint">${loaded ? activeTemplate.fields.length : introducedFields.length} Fields</span></div>
-      ${loaded ? renderFieldContract(activeTemplate.fields) : introducedFields.length ? renderFieldContract(introducedFields) : '<div class="empty-detail">No loaded Field currently identifies this Template as its introducer.</div>'}
+      <div class="section-heading"><h2>${loaded ? "Exact ordered content contract" : "Known content Fields introduced here"}</h2><span class="section-hint">${contentFields.length} Fields</span></div>
+      ${contentFields.length ? renderFieldContract(contentFields) : '<div class="empty-detail">The definition is present. Its exact content Field contract will arrive through the schema importer.</div>'}
     </section>`;
 
   contextPanel.innerHTML = `
@@ -388,7 +412,8 @@ function renderTemplateDetail(templateId, workspaceMode = false) {
       ${associatedBase ? `<li><span class="relation-avatar">B</span><span class="relation-copy"><strong>${objectLink(associatedBase, associatedBase.name, "inline-object-link")}</strong><span>Associated Base</span></span></li>` : ""}
       ${loaded ? `<li><span class="relation-avatar">1</span><span class="relation-copy"><strong>${objectLink({ kind: OBJECT_KINDS.INSTANCE, id: store.instance.id, name: store.instance.name }, store.instance.name, "inline-object-link")}</strong><span>Managed Instance</span></span></li>` : ""}
     </ul></div></section>
-    <section class="context-block"><h3>${icon("shield")} Structural rule</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Fields retain stable identities and exact order. Structural changes begin here as reviewed migration plans.</p></div></section>`;
+    <section class="context-block"><h3>${icon("shield")} Structural rule</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Content Fields retain stable identities and exact order. Structural changes begin here as reviewed migration plans.</p></div></section>
+    <section class="context-block"><h3>${icon("database")} Application-managed state</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Template identity, version, parentage, Prime Type, authorship, and completion are governed by the application. They no longer appear as content Fields.</p></div></section>`;
 
   if (loaded) {
     contentPanel.querySelector("#plan-field")?.addEventListener("click", openFieldPlan);
@@ -398,27 +423,58 @@ function renderTemplateDetail(templateId, workspaceMode = false) {
 }
 
 function renderBaseDetail(baseId) {
-  const base = findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, baseId);
-  if (!base) return renderMissingObject("Base", baseId);
-  const template = findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, base.templateName);
-  const classificationFields = activeTemplate.fields.filter((definition) => {
-    if (definition.key === "element") return store.read().values[definition.key] === base.name;
-    if (definition.role !== "Subtype Generating Field") return false;
-    return store.read().values[definition.key] === base.name;
-  });
+  const scope = baseScope(navigationCatalog, baseId);
+  if (!scope) return renderMissingObject("Base", baseId);
+  const { base, template, templates, instances, fields } = scope;
+  const parentTemplate = template?.parent && template.parent !== "Base Template"
+    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, template.parent)
+    : null;
+  const parentBase = parentTemplate
+    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, parentTemplate.name.replace(/ Template$/, ""))
+    : null;
+  const childTemplates = navigationCatalog.templates.filter((entry) => entry.parent === template?.name);
+  const childBases = childTemplates
+    .map((entry) => findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, entry.name.replace(/ Template$/, "")))
+    .filter(Boolean);
+  const directInstances = instances.filter((entry) => entry.templateName === template?.name);
+  const descendantTemplates = templates.filter((entry) => entry.id !== template?.id);
 
   contentPanel.innerHTML = `
     ${pageHeader({
       breadcrumb: `<button data-view-link="templates">Bases</button><span>/</span><span>${escapeHtml(base.name)}</span>`,
       title: `${base.name} Base`,
-      badges: '<span class="badge accent">Classification and query view</span>',
+      badges: `<span class="badge accent">Branch collection</span><span class="badge">${instances.length} matching ${instances.length === 1 ? "Instance" : "Instances"}</span>`,
+      actions: template ? objectLink(template, "Open associated Template", "button", "template") : "",
     })}
-    <section class="definition-hero"><span class="definition-icon">${icon("database")}</span><div><span class="eyebrow">Base purpose</span><p>Classifies records in the ${escapeHtml(base.name)} branch and provides a generated query view of matching Instances and relationships.</p></div></section>
-    <section class="section-card"><div class="section-heading"><h2>Base relationships</h2><span class="section-hint">Generated from the Template hierarchy</span></div>${renderDetailRows([
+    <section class="definition-hero"><span class="definition-icon">${icon("database")}</span><div><span class="eyebrow">Live branch collection</span><p>Collects Instances governed by ${escapeHtml(base.templateName)} and every descendant Template. Its hierarchy and visible columns are derived from the schema, so this view stays aligned as the branch evolves.</p></div></section>
+    <div class="collection-metrics">
+      <div><span>Direct Instances</span><strong>${directInstances.length}</strong></div>
+      <div><span>Branch Instances</span><strong>${instances.length}</strong></div>
+      <div><span>Descendant Templates</span><strong>${descendantTemplates.length}</strong></div>
+      <div><span>Known content Fields</span><strong>${fields.length}</strong></div>
+    </div>
+    <section class="section-card"><div class="section-heading"><h2>Base relationships</h2><span class="section-hint">Derived from the Template hierarchy</span></div>${renderDetailRows([
       ["Associated Template", template ? objectLink(template, template.name, "inline-object-link") : escapeHtml(base.templateName)],
-      ["Classification usage", classificationFields.length ? classificationFields.map((field) => objectLink({ kind: OBJECT_KINDS.FIELD, id: field.key, name: field.name }, field.name, "inline-object-link")).join('<span class="link-separator">, </span>') : "No loaded Instance currently stores this Base"],
-    ])}</section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("shield")} Link rule</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Ordinary Links target Instances. Only Element and Subtype Generating Fields may store a Base reference.</p></div></section>`;
+      ["Parent Base", parentBase ? objectLink(parentBase, `${parentBase.name} Base`, "inline-object-link") : "Prime branch"],
+      ["Child Bases", childBases.length ? childBases.map((entry) => objectLink(entry, `${entry.name} Base`, "inline-object-link")).join('<span class="link-separator">, </span>') : "None"],
+      ["Template scope", templates.map((entry) => objectLink(entry, entry.name, "inline-object-link")).join('<span class="link-separator">, </span>')],
+    ])}</section>
+    <section class="section-card">
+      <div class="section-heading"><h2>Matching Instances</h2><span class="section-hint">Associated Template and all descendants</span></div>
+      ${instances.length ? `<div class="table-scroll"><table class="record-table"><thead><tr><th>Instance</th><th>Template</th><th>Membership</th><th>Status</th></tr></thead><tbody>${instances.map((instance) => `<tr><td class="record-name">${objectLink(instance, instance.name, "table-object-link", "database")}</td><td>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, instance.templateName), instance.templateName, "table-object-link")}</td><td>${instance.templateName === template?.name ? "Direct" : "Descendant"}</td><td><span class="badge ${instance.status === "loaded" ? "success" : ""}">${instance.status === "loaded" ? "Full record" : "Catalogue summary"}</span></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty-detail">No catalogued Instance currently falls within this branch.</div>'}
+    </section>
+    <section class="section-card">
+      <div class="section-heading"><h2>Known view columns</h2><span class="section-hint">Content Fields available to this collection</span></div>
+      ${fields.length ? renderFieldContract(fields) : '<div class="empty-detail">The branch definition is present. Exact view columns will appear when one of its Template contracts is imported.</div>'}
+    </section>`;
+  contextPanel.innerHTML = `
+    <section class="context-block"><h3>${icon("database")} Collection behaviour</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">A Base is the working collection for a Template branch. It finds matching Instances, exposes their governed columns, and keeps parent and child scope visible.</p></div></section>
+    <section class="context-block"><h3>${icon("template")} Branch shape</h3><div class="context-card"><ul class="relation-list">
+      <li><span class="relation-avatar">T</span><span class="relation-copy"><strong>${template ? objectLink(template, template.name, "inline-object-link") : escapeHtml(base.templateName)}</strong><span>Associated Template</span></span></li>
+      ${parentBase ? `<li><span class="relation-avatar">P</span><span class="relation-copy"><strong>${objectLink(parentBase, `${parentBase.name} Base`, "inline-object-link")}</strong><span>Parent collection</span></span></li>` : ""}
+      ${childBases.slice(0, 5).map((entry) => `<li><span class="relation-avatar">C</span><span class="relation-copy"><strong>${objectLink(entry, `${entry.name} Base`, "inline-object-link")}</strong><span>Child collection</span></span></li>`).join("")}
+    </ul></div></section>
+    <section class="context-block"><h3>${icon("shield")} Link rule</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Ordinary Links target Instances. Subtype classification is application-managed and supplies branch membership without appearing as editable content.</p></div></section>`;
   bindViewLinks();
 }
 
@@ -429,16 +485,23 @@ function renderInstanceDetail(instanceId) {
     renderRecord();
     return;
   }
+  const instanceTemplate = instance.templateName && instance.templateName !== "Referenced Instance"
+    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, instance.templateName)
+    : null;
+  const primeBase = instance.element
+    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, instance.element)
+    : instanceTemplate ? primeBaseForTemplate(navigationCatalog, instanceTemplate.id) : null;
   contentPanel.innerHTML = `
     ${pageHeader({
-      breadcrumb: `<button data-view-link="record">Instances</button><span>/</span><span>${escapeHtml(instance.name)}</span>`,
+      breadcrumb: `<button data-view-link="instances">Instances</button><span>/</span><span>${escapeHtml(instance.name)}</span>`,
       title: instance.name,
       badges: `<span class="badge accent">${instance.status === "summary" ? "Catalogued" : "Referenced"} Instance</span><span class="badge warning">Summary only</span>`,
     })}
     <section class="definition-hero"><span class="definition-icon">${icon("database")}</span><div><span class="eyebrow">${instance.status === "summary" ? "Workspace catalogue entry" : "Relationship target"}</span><p>This Instance is known to the Alpha, but its complete Template contract and metadata have not yet been imported into the local workspace.</p></div></section>
     <section class="section-card"><div class="section-heading"><h2>Known classification</h2><span class="section-hint">Current Alpha catalogue</span></div>${renderDetailRows([
-      ["Template", instance.templateName && instance.templateName !== "Referenced Instance" ? objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, instance.templateName), instance.templateName, "inline-object-link") : "Not yet known"],
-      ["Prime Type", instance.element ? objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, instance.element), `${instance.element} Base`, "inline-object-link") : "Not yet known"],
+      ["Template", instanceTemplate ? objectLink(instanceTemplate, instanceTemplate.name, "inline-object-link") : "Not yet known"],
+      ["Prime Type", primeBase ? objectLink(primeBase, `${primeBase.name} Base`, "inline-object-link") : "Not yet known"],
+      ["Application state", instance.completion ? escapeHtml(instance.completion) : "Awaiting complete import"],
     ])}</section>
     <section class="section-card"><div class="section-heading"><h2>Known incoming relationships</h2><span class="section-hint">From the loaded Instance</span></div>
       ${instance.referencedBy.map((field) => `<div class="usage-row"><div>${objectLink({ kind: OBJECT_KINDS.FIELD, id: field.key, name: field.name }, field.name, "usage-object-link", "fields")}<span>Incoming relationship from the loaded Instance</span></div>${objectLink({ kind: OBJECT_KINDS.INSTANCE, id: store.instance.id, name: store.instance.name }, store.instance.name, "inline-object-link")}</div>`).join("") || '<div class="empty-detail">No incoming relationship is loaded in this Alpha slice.</div>'}
@@ -466,7 +529,7 @@ function renderSourceDetail(sourceId) {
 function renderConceptDetail(conceptId) {
   const concept = findCatalogObject(navigationCatalog, OBJECT_KINDS.CONCEPT, conceptId);
   if (!concept) return renderMissingObject("Schema concept", conceptId);
-  const matchingFields = activeTemplate.fields.filter((field) => concept.category === "Field Type" ? fieldTypeConceptId(field.type) === concept.id : fieldRoleConceptId(field.role) === concept.id);
+  const matchingFields = navigationCatalog.fields.filter((field) => concept.category === "Field Type" ? fieldTypeConceptId(field.type) === concept.id : fieldRoleConceptId(field.role) === concept.id);
   contentPanel.innerHTML = `
     ${pageHeader({ breadcrumb: `<button data-view-link="fields">Field Registry</button><span>/</span><span>${escapeHtml(concept.category)}</span><span>/</span><span>${escapeHtml(concept.name)}</span>`, title: concept.name, badges: `<span class="badge accent">${escapeHtml(concept.category)}</span>` })}
     <section class="definition-hero"><span class="definition-icon">${icon("fields")}</span><div><span class="eyebrow">${escapeHtml(concept.category)} definition</span><p>${escapeHtml(concept.definition)}</p></div></section>
@@ -603,18 +666,19 @@ async function commitCompletion(completed) {
 }
 
 function renderHome() {
+  const stats = catalogStats();
   contentPanel.innerHTML = `
     ${pageHeader({
       breadcrumb: "<span>Workspace</span><span>/</span><span>Overview</span>",
       title: "Good evening, Administrator",
       badges: '<span class="badge success">System healthy</span><span class="badge">Local workspace</span>',
-      actions: `<button class="button primary" data-view-link="record">${icon("plus")} Create Instance</button>`,
+      actions: `<button class="button primary" data-view-link="instances">${icon("database")} Browse Instances</button>`,
     })}
     <div class="metric-grid">
-      <button class="metric-card metric-link" type="button" data-view-link="templates"><span>Templates</span><strong>${activeWorkspaceSummary.templates}</strong><small>${activeWorkspaceSummary.primeTypes} Prime type</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="record"><span>Instances</span><strong>${activeWorkspaceSummary.instances}</strong><small>Fictional alpha record</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="fields"><span>Registered Fields</span><strong>${activeWorkspaceSummary.fields}</strong><small>Exact ordered contract</small></button>
-      <div class="metric-card"><span>Completion</span><strong>97.9%</strong><small>2 records need review</small></div>
+      <button class="metric-card metric-link" type="button" data-view-link="templates"><span>Templates</span><strong>${stats.templates}</strong><small>${stats.primeTypes} Prime branches</small></button>
+      <button class="metric-card metric-link" type="button" data-view-link="instances"><span>Instances</span><strong>${stats.instances}</strong><small>${stats.loadedInstances} complete local record</small></button>
+      <button class="metric-card metric-link" type="button" data-view-link="fields"><span>Content Fields</span><strong>${stats.fields}</strong><small>System state kept separate</small></button>
+      <button class="metric-card metric-link" type="button" data-object-kind="${OBJECT_KINDS.BASE}" data-object-id="base-document"><span>Base collections</span><strong>${stats.bases}</strong><small>Browse the Document branch</small></button>
     </div>
     <section class="section-card" style="margin-top:18px">
       <div class="section-heading"><h2>Recent records</h2><span class="section-hint">Workspace activity</span></div>
@@ -637,6 +701,111 @@ function renderHome() {
       <li><span class="activity-mark"></span><span class="activity-copy">${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, "Vehicle Template"), "Vehicle Template", "inline-object-link")} updated<time>8:27 PM</time></span></li>
       <li><span class="activity-mark"></span><span class="activity-copy">Permit dependency records created<time>7:58 PM</time></span></li>
     </ul></section>`;
+  bindViewLinks();
+}
+
+function bindCollectionFilter() {
+  const input = contentPanel.querySelector("[data-collection-filter]");
+  if (!input) return;
+  const items = [...contentPanel.querySelectorAll("[data-library-item]")];
+  const count = contentPanel.querySelector("[data-collection-count]");
+  const update = () => {
+    const query = input.value.trim().toLowerCase();
+    let visible = 0;
+    for (const item of items) {
+      const matches = !query || item.textContent.toLowerCase().includes(query);
+      item.hidden = !matches;
+      if (matches) visible += 1;
+    }
+    if (count) count.textContent = `Showing ${visible} of ${items.length}`;
+  };
+  input.addEventListener("input", update);
+  update();
+}
+
+function renderTemplateLibrary() {
+  const stats = catalogStats();
+  const templates = [...navigationCatalog.templates].sort((left, right) => {
+    const leftPath = templateLineage(navigationCatalog, left.id).map((entry) => entry.name).join(" / ");
+    const rightPath = templateLineage(navigationCatalog, right.id).map((entry) => entry.name).join(" / ");
+    return leftPath.localeCompare(rightPath);
+  });
+  const primeBases = navigationCatalog.templates
+    .filter((entry) => entry.parent === "Base Template")
+    .map((entry) => findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, entry.name.replace(/ Template$/, "")))
+    .filter(Boolean);
+
+  contentPanel.innerHTML = `
+    ${pageHeader({
+      breadcrumb: "<span>Workspace</span><span>/</span><span>Templates</span>",
+      title: "Templates",
+      badges: `<span class="badge success">${stats.templates} definitions</span><span class="badge">${stats.loadedTemplates} exact contract loaded</span>`,
+      actions: `<button class="button primary" data-object-kind="${OBJECT_KINDS.TEMPLATE}" data-object-id="${escapeHtml(activeTemplate.id)}">${icon("template")} Open loaded contract</button>`,
+    })}
+    <section class="definition-hero"><span class="definition-icon">${icon("template")}</span><div><span class="eyebrow">Schema library</span><p>Templates define what each kind of knowledge record means and which ordered content Fields it may contain. Select any definition to inspect its parentage, Base, children, known Fields, and Instances.</p></div></section>
+    <section class="section-card">
+      <div class="section-heading"><h2>Prime Base collections</h2><span class="section-hint">Working views generated from the schema</span></div>
+      <div class="base-browser-grid">${primeBases.map((base) => {
+        const scope = baseScope(navigationCatalog, base.id);
+        return `<a class="base-browser-card" href="${escapeHtml(routeHash(base.kind, base.id))}" data-object-kind="${base.kind}" data-object-id="${escapeHtml(base.id)}"><span class="base-browser-icon">${icon("database")}</span><span><strong>${escapeHtml(base.name)}</strong><small>${scope?.instances.length ?? 0} Instances · ${Math.max(0, (scope?.templates.length ?? 1) - 1)} descendants</small></span>${icon("chevron")}</a>`;
+      }).join("")}</div>
+    </section>
+    <section class="section-card library-card">
+      <div class="collection-toolbar"><label class="collection-search">${icon("search")}<input data-collection-filter type="search" placeholder="Filter Templates, parents, or Bases" /></label><span data-collection-count></span></div>
+      <div class="table-scroll"><table class="record-table library-table"><thead><tr><th>Template</th><th>Parent</th><th>Associated Base</th><th>Known Fields</th><th>Direct Instances</th><th>State</th></tr></thead><tbody>
+        ${templates.map((template) => {
+          const lineage = templateLineage(navigationCatalog, template.id);
+          const depth = Math.max(0, lineage.length - 1);
+          const parent = template.parent ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, template.parent) : null;
+          const base = template.name === "Base Template" ? null : findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, template.name.replace(/ Template$/, ""));
+          const knownFields = template.status === "loaded" ? navigationCatalog.fields : navigationCatalog.fields.filter((field) => field.origin === template.name);
+          const instances = navigationCatalog.instances.filter((instance) => instance.templateName === template.name);
+          return `<tr data-library-item><td class="record-name"><span class="hierarchy-indent" style="--depth:${depth}"></span>${objectLink(template, template.name, "table-object-link", "template")}</td><td>${parent ? objectLink(parent, parent.name, "table-object-link") : "Hierarchy root"}</td><td>${base ? objectLink(base, `${base.name} Base`, "table-object-link") : "Application root"}</td><td>${knownFields.length || "Awaiting import"}</td><td>${instances.length || "None"}</td><td><span class="badge ${template.status === "loaded" ? "success" : ""}">${template.status === "loaded" ? "Exact contract" : "Definition"}</span></td></tr>`;
+        }).join("")}
+      </tbody></table></div>
+    </section>`;
+
+  contextPanel.innerHTML = `
+    <section class="context-block"><h3>${icon("template")} Library scope</h3><div class="context-card integrity-summary"><div class="context-stat-list"><div><strong>${stats.templates}</strong><span>Template definitions</span></div><div><strong>${stats.primeTypes}</strong><span>Prime branches</span></div><div><strong>${stats.bases}</strong><span>Base collections</span></div></div></div></section>
+    <section class="context-block"><h3>${icon("shield")} Content boundary</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">The library shows content contracts. ${stats.internalProperties} compatibility properties remain application-managed and do not clutter Template Field lists.</p></div></section>
+    <section class="context-block"><h3>${icon("database")} Import depth</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Every current schema definition is browsable. One fictional Template has its exact ordered Field contract loaded for product testing; the schema importer will populate the remaining contracts.</p></div></section>`;
+  bindCollectionFilter();
+  bindViewLinks();
+}
+
+function renderInstanceLibrary() {
+  const stats = catalogStats();
+  const instances = [...navigationCatalog.instances].sort((left, right) => {
+    if (left.status === "loaded" && right.status !== "loaded") return -1;
+    if (right.status === "loaded" && left.status !== "loaded") return 1;
+    return left.name.localeCompare(right.name);
+  });
+
+  contentPanel.innerHTML = `
+    ${pageHeader({
+      breadcrumb: "<span>Workspace</span><span>/</span><span>Instances</span>",
+      title: "Instances",
+      badges: `<span class="badge success">${stats.instances} visible</span><span class="badge">${stats.loadedInstances} full record loaded</span>`,
+      actions: `<button class="button primary" data-object-kind="${OBJECT_KINDS.INSTANCE}" data-object-id="${escapeHtml(store.instance.id)}">${icon("database")} Open test Instance</button>`,
+    })}
+    <section class="definition-hero"><span class="definition-icon">${icon("database")}</span><div><span class="eyebrow">Knowledge records</span><p>Instances are the people, places, Projects, Documents, Equipment, Transactions, dates, and other concrete records in the system. Each name below opens its own governed page.</p></div></section>
+    <section class="section-card library-card">
+      <div class="collection-toolbar"><label class="collection-search">${icon("search")}<input data-collection-filter type="search" placeholder="Filter Instances, Templates, or Prime Types" /></label><span data-collection-count></span></div>
+      <div class="table-scroll"><table class="record-table library-table"><thead><tr><th>Instance</th><th>Template</th><th>Prime Type</th><th>Completion</th><th>Record depth</th></tr></thead><tbody>
+        ${instances.map((instance) => {
+          const template = instance.templateName && instance.templateName !== "Referenced Instance" ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, instance.templateName) : null;
+          const base = instance.element ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, instance.element) : template ? primeBaseForTemplate(navigationCatalog, template.id) : null;
+          const stateLabel = instance.status === "loaded" ? "Full local record" : instance.status === "summary" ? "Catalogue summary" : "Known relationship target";
+          return `<tr data-library-item><td class="record-name">${objectLink(instance, instance.name, "table-object-link", "database")}</td><td>${template ? objectLink(template, template.name, "table-object-link") : '<span class="muted-copy">Not yet classified</span>'}</td><td>${base ? objectLink(base, `${base.name} Base`, "table-object-link") : '<span class="muted-copy">Not yet classified</span>'}</td><td><span class="badge ${instance.completion === "Complete" ? "success" : instance.completion === "Incomplete" ? "warning" : ""}">${escapeHtml(instance.completion || "Unknown")}</span></td><td><span class="badge ${instance.status === "loaded" ? "success" : ""}">${stateLabel}</span></td></tr>`;
+        }).join("")}
+      </tbody></table></div>
+    </section>`;
+
+  contextPanel.innerHTML = `
+    <section class="context-block"><h3>${icon("database")} Collection scope</h3><div class="context-card integrity-summary"><div class="context-stat-list"><div><strong>${stats.instances}</strong><span>Visible Instances</span></div><div><strong>${stats.loadedInstances}</strong><span>Full local records</span></div><div><strong>${stats.instances - stats.loadedInstances}</strong><span>Honest summaries</span></div></div></div></section>
+    <section class="context-block"><h3>${icon("shield")} Governed identity</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">An Instance may edit its permitted content values and Notes. Its Field names, order, classification, completion state, and schema identity remain governed by the application.</p></div></section>
+    <section class="context-block"><h3>${icon("alert")} Alpha boundary</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">The library lists every object currently known to this build. Summary targets become full records without changing their navigation identity when the importer is introduced.</p></div></section>`;
+  bindCollectionFilter();
   bindViewLinks();
 }
 
@@ -689,18 +858,19 @@ function openImpactReview(plan) {
 }
 
 function renderFields() {
+  const stats = catalogStats();
   contentPanel.innerHTML = `
     ${pageHeader({
       breadcrumb: "<span>Workspace</span><span>/</span><span>Field Registry</span>",
-      title: "Field Registry",
-      badges: `<span class="badge success">${activeWorkspaceSummary.fields} registered</span><span class="badge">No unused Fields</span>`,
+      title: "Content Field Registry",
+      badges: `<span class="badge success">${stats.fields} visible Fields</span><span class="badge">${stats.internalProperties} application properties hidden</span>`,
       actions: `<button class="button">${icon("filter")} Filter</button><button class="button primary" id="field-from-template">${icon("plus")} Define through Template</button>`,
     })}
-    <div class="governance-banner"><span class="icon-wrap">${icon("lock")}</span><div><strong>Fields are governed schema objects</strong><p>Definitions are browsed here. Creation, migration, promotion, removal, and reordering begin from the Template whose branch they affect.</p></div><button class="button" id="browse-template">Browse Templates</button></div>
-    <section class="section-card"><div class="section-heading"><h2>Fields used by ${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "heading-object-link")}</h2><span class="section-hint">Showing ${activeTemplate.fields.length} of ${activeWorkspaceSummary.fields}</span></div>
-      ${renderFieldContract(activeTemplate.fields)}
+    <div class="governance-banner"><span class="icon-wrap">${icon("lock")}</span><div><strong>Fields are governed content objects</strong><p>Definitions are browsed here. Creation, migration, promotion, removal, and reordering begin from the Template whose branch they affect. Application state is intentionally separate.</p></div><button class="button" id="browse-template">Browse Templates</button></div>
+    <section class="section-card"><div class="section-heading"><h2>Fields used by ${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "heading-object-link")}</h2><span class="section-hint">Showing ${navigationCatalog.fields.length} content Fields</span></div>
+      ${renderFieldContract(navigationCatalog.fields)}
     </section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("shield")} Registry integrity</h3><div class="context-card integrity-summary"><div class="integrity-score"><div class="score-ring" style="background:conic-gradient(var(--green) 0 100%, var(--border) 0)"><span style="color:var(--green)">100%</span></div><div class="integrity-copy"><strong>Registry valid</strong><span>Every Field is used and has one valid introducing Template.</span></div></div></div></section>`;
+  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("shield")} Registry integrity</h3><div class="context-card integrity-summary"><div class="integrity-score"><div class="score-ring" style="background:conic-gradient(var(--green) 0 100%, var(--border) 0)"><span style="color:var(--green)">100%</span></div><div class="integrity-copy"><strong>Registry valid</strong><span>Every visible Field has a stable identity, Type, Role, definition, and introducing Template.</span></div></div></div></section><section class="context-block"><h3>${icon("database")} Application state</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Template identity, version, parentage, Prime Type, authorship, and completion are no longer presented as Fields. The application governs them directly.</p></div></section>`;
   contentPanel.querySelector("#browse-template")?.addEventListener("click", () => setView("templates"));
   contentPanel.querySelector("#field-from-template")?.addEventListener("click", () => setView("templates"));
   bindViewLinks();
@@ -725,6 +895,7 @@ function renderSources() {
 }
 
 function renderGovernance() {
+  const stats = catalogStats();
   contentPanel.innerHTML = `
     ${pageHeader({
       breadcrumb: "<span>Workspace</span><span>/</span><span>Governance</span>",
@@ -733,23 +904,24 @@ function renderGovernance() {
       actions: `<button class="button primary" id="run-audit" ${auditRunning ? "disabled" : ""}>${icon("refresh")} ${auditRunning ? "Auditing..." : "Run integrity audit"}</button>`,
     })}
     <div class="metric-grid">
-      <button class="metric-card metric-link" type="button" data-view-link="templates"><span>Templates</span><strong>${activeWorkspaceSummary.templates}</strong><small>All parent relationships valid</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="record"><span>Instances</span><strong>${activeWorkspaceSummary.instances}</strong><small>Exact Field contracts</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="fields"><span>Fields</span><strong>${activeWorkspaceSummary.fields}</strong><small>One valid introducer each</small></button>
-      <button class="metric-card metric-link" type="button" data-object-kind="${OBJECT_KINDS.BASE}" data-object-id="base-document"><span>Prime types</span><strong>${activeWorkspaceSummary.primeTypes}</strong><small>Browse the Document branch</small></button>
+      <button class="metric-card metric-link" type="button" data-view-link="templates"><span>Templates</span><strong>${stats.templates}</strong><small>All parent relationships valid</small></button>
+      <button class="metric-card metric-link" type="button" data-view-link="instances"><span>Instances</span><strong>${stats.instances}</strong><small>Browse all known records</small></button>
+      <button class="metric-card metric-link" type="button" data-view-link="fields"><span>Content Fields</span><strong>${stats.fields}</strong><small>One valid introducer each</small></button>
+      <button class="metric-card metric-link" type="button" data-object-kind="${OBJECT_KINDS.BASE}" data-object-id="base-document"><span>Prime types</span><strong>${stats.primeTypes}</strong><small>Browse the Document branch</small></button>
     </div>
     <div class="governance-checks" style="margin-top:18px">
       ${[
         ["Relational integrity", "SQLite reports no foreign-key violations."],
-        ["Instance Field contract", "The Instance has one value slot for every exact ordered Template Field."],
+        ["Instance content contract", "The Instance has one value slot for every exact ordered content Field."],
         ["Governed edit boundary", "Instance commands expose only permitted values, Notes, and controlled completion."],
         ["Completion validation", "Every unresolved required Field is reported before completion."],
-        ["Navigable Field metadata", "Every Field has a name, Type, Role, introducing Template, definition, and stable route."],
+        ["Navigable Field metadata", "Every content Field has a name, Type, Role, introducing Template, definition, and stable route."],
+        ["Application-managed metadata", `${stats.internalProperties} compatibility properties are governed internally and omitted from content views.`],
       ].map(([title, copy]) => `<div class="governance-check"><span class="check-icon">${icon("check")}</span><div><strong>${title}</strong><span>${copy}</span></div></div>`).join("")}
     </div>
     <section class="section-card" style="margin-top:18px"><div class="section-heading"><h2>Authority boundary</h2><span class="section-hint">Enforced by the application</span></div>
       ${[
-        ["Instance workspace", "Values, relationships, Notes, and controlled completion"],
+        ["Instance workspace", "Content values, relationships, Notes, and controlled completion"],
         ["Template workspace", "Fields, inheritance, definitions, ordering, and schema migrations"],
         ["Transaction planner", "Impact calculation, confirmation, execution, rollback, and audit history"],
         ["Export service", "Human-readable Snapshot, Markdown, and JSON representations"],
@@ -788,11 +960,12 @@ function render() {
   if (currentRoute.kind === OBJECT_KINDS.SOURCE) return renderSourceDetail(currentRoute.id);
   if (currentRoute.kind === OBJECT_KINDS.CONCEPT) return renderConceptDetail(currentRoute.id);
   if (currentView === "home") renderHome();
-  else if (currentView === "templates") renderTemplateDetail(activeTemplate.id, true);
+  else if (currentView === "templates") renderTemplateLibrary();
+  else if (currentView === "instances" || currentView === "record") renderInstanceLibrary();
   else if (currentView === "fields") renderFields();
   else if (currentView === "sources") renderSources();
   else if (currentView === "governance") renderGovernance();
-  else renderRecord();
+  else renderInstanceLibrary();
 }
 
 function bindViewLinks() {
@@ -849,14 +1022,34 @@ function openSearch() {
 }
 
 function updateRuntimeChrome() {
+  const stats = catalogStats();
   const runtimeLabel = document.querySelector("#runtime-label");
   if (runtimeLabel) runtimeLabel.textContent = desktopSession.persistent ? "Windows alpha · local SQLite" : "Browser demonstration";
   const instanceCount = document.querySelector("#instance-count");
   const templateCount = document.querySelector("#template-count");
   const fieldCount = document.querySelector("#field-count");
-  if (instanceCount) instanceCount.textContent = activeWorkspaceSummary.instances;
-  if (templateCount) templateCount.textContent = activeWorkspaceSummary.templates;
-  if (fieldCount) fieldCount.textContent = activeWorkspaceSummary.fields;
+  if (instanceCount) instanceCount.textContent = stats.instances;
+  if (templateCount) templateCount.textContent = stats.templates;
+  if (fieldCount) fieldCount.textContent = stats.fields;
+  const primeTypeList = document.querySelector("#prime-type-list");
+  if (primeTypeList) {
+    const primeBases = navigationCatalog.templates
+      .filter((entry) => entry.parent === "Base Template")
+      .map((entry) => findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, entry.name.replace(/ Template$/, "")))
+      .filter(Boolean);
+    primeTypeList.innerHTML = primeBases.map((base) => {
+      const scope = baseScope(navigationCatalog, base.id);
+      const tone = {
+        Document: "document",
+        Entity: "entity",
+        Equipment: "equipment",
+        Location: "location",
+        Person: "person",
+        Project: "project",
+      }[base.name] ?? "default";
+      return `<a class="prime-item" href="${escapeHtml(routeHash(base.kind, base.id))}" data-object-kind="${base.kind}" data-object-id="${escapeHtml(base.id)}"><span class="prime-dot ${tone}"></span><span>${escapeHtml(base.name)}</span><span>${scope?.instances.length ?? 0}</span></a>`;
+    }).join("");
+  }
 }
 
 async function initialiseApplication() {

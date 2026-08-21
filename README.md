@@ -6,11 +6,11 @@ All records, names, identifiers, dates, and source references shown in the proto
 
 ![Metadata Knowledge System desktop prototype](assets/first-design.png)
 
-Alpha 1 implements a narrow but genuine governed workflow:
+Alpha 0.2 implements a narrow but genuine governed workflow:
 
 - Instance Field names and order are controlled by the associated Template.
 - An Instance editor may change Field values, Notes, and completion state only through supported controls.
-- System Fields and inherited classification values remain read-only.
+- Template identity, versioning, ancestry, Prime Type, authorship, and completion are application-managed rather than exposed as content Fields.
 - Schema changes occur in a separate Template workflow with an impact plan and final authorisation.
 - Record completion is blocked while required relationships or values remain unresolved.
 - Ordinary Instance value and Notes edits persist across application restarts in SQLite.
@@ -18,6 +18,9 @@ Alpha 1 implements a narrow but genuine governed workflow:
 - Editing a completed Instance automatically reopens it for review.
 - Sources, relationships, and integrity information remain visible beside the record being edited.
 - Every displayed Field, Template, Base, Instance, source, Field Type, and Field Role has a typed internal route.
+- Templates and Instances open as complete filterable libraries before the user chooses an individual object.
+- The current 47-Template definition hierarchy and all 11 Prime Base collections are browsable.
+- Base pages expose branch hierarchy, Template scope, matching Instances, and known content columns.
 - Field pages show the canonical definition, Registry properties, introducing Template, loaded Template usage, and loaded Instance usage.
 - Ordinary Link values navigate to Instances, while System and subtype classification Links navigate to their proper Template or Base targets.
 - Back, forward, global search, tables, breadcrumbs, badges, and relationship panels all use the same stable navigation contract.
@@ -48,7 +51,7 @@ Then open `http://127.0.0.1:4173`.
 npm test
 ```
 
-The tests verify that Instance values can change while Field identity, ordering, and System Fields remain governed. They also audit every catalogued domain object and populated Link for a stable, round-trippable route.
+The tests verify that Instance values can change while Field identity, ordering, and application-managed state remain governed. They also audit every catalogued domain object, Base branch, and populated Link for a stable, round-trippable route.
 
 ## Desktop development
 
