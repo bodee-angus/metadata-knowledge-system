@@ -268,6 +268,67 @@ kbd {
   color: white;
 }
 
+.startup-state,
+.startup-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  max-width: 660px;
+  margin: 12vh auto 0;
+  padding: 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.startup-state > div,
+.storage-status > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.startup-state strong,
+.storage-status strong {
+  color: var(--text);
+}
+
+.startup-state span:last-child,
+.storage-status span,
+.storage-copy,
+.startup-error p {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.startup-error h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+.startup-error p {
+  margin: 4px 0;
+}
+
+.storage-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.storage-status .health-pulse {
+  flex: 0 0 auto;
+  margin-top: 5px;
+}
+
+.storage-copy {
+  margin: 12px 0 0;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+}
+
 .sidebar {
   display: flex;
   flex-direction: column;

@@ -1,23 +1,34 @@
 # Metadata Knowledge System Desktop
 
-This repository contains the first interactive design prototype for a purpose-built Metadata Knowledge System application.
+This repository contains the first installable Windows alpha for the purpose-built Metadata Knowledge System application.
 
 All records, names, identifiers, dates, and source references shown in the prototype are fictional demonstration data. Personal workspaces, operational records, and source attachments are deliberately excluded from this repository.
 
 ![Metadata Knowledge System desktop prototype](assets/first-design.png)
 
-The prototype demonstrates the governing interface contract:
+Alpha 1 implements a narrow but genuine governed workflow:
 
 - Instance Field names and order are controlled by the associated Template.
 - An Instance editor may change Field values, Notes, and completion state only through supported controls.
 - System Fields and inherited classification values remain read-only.
 - Schema changes occur in a separate Template workflow with an impact plan and final authorisation.
 - Record completion is blocked while required relationships or values remain unresolved.
+- Ordinary Instance value and Notes edits persist across application restarts in SQLite.
+- Every accepted write produces an audit entry through the Rust command boundary.
+- Editing a completed Instance automatically reopens it for review.
 - Sources, relationships, and integrity information remain visible beside the record being edited.
 
-## Open the prototype
+## Install the Windows alpha
 
-The simplest method is to open `src/index.html` in a modern browser. The included `bundle.js` allows the prototype to run directly from the extracted folder without installing development software.
+Open the latest successful **Windows Alpha Installer** workflow run, download the `Metadata-Knowledge-System-Windows-Alpha` artifact, extract it, and run the enclosed NSIS setup executable.
+
+The first alpha is unsigned. Windows may display a SmartScreen warning until a code-signing certificate is introduced.
+
+Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for the intended test sequence and current limits.
+
+## Browser design preview
+
+The renderer can still run in a browser for interface work. Browser edits are deliberately temporary and clearly labelled as demonstration state.
 
 For the local development server, if Node.js is installed:
 
@@ -35,9 +46,24 @@ npm test
 
 The tests verify that Instance values can change while Field identity, ordering, and System Fields remain governed.
 
+## Desktop development
+
+Install the current stable Rust toolchain, the Windows C++ build tools, Node.js 22, and the Tauri 2 prerequisites. Then run:
+
+```bash
+npm install
+npm run tauri:dev
+```
+
+Build the NSIS installer with:
+
+```bash
+npm run tauri:build -- --bundles nsis
+```
+
 ## Status
 
-This is a user-interface and domain-contract prototype. It does not alter an Obsidian vault or write a production database. The intended production shell is Tauri 2 with a TypeScript interface and SQLite-backed domain services.
+The installed alpha uses Tauri 2, a Rust governance boundary, and a local SQLite workspace. It contains fictional demonstration data only and does not alter an Obsidian vault. Importing the actual system will be a separate, read-only-first migration phase.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the proposed application architecture and migration boundary.
 

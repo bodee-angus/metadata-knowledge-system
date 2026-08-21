@@ -47,6 +47,12 @@ test("completion validation reports unresolved required relationships", () => {
   assert.deepEqual(result.missing.map((item) => item.name), ["Project", "Transactions"]);
 });
 
+test("completion cannot bypass unresolved required Fields", () => {
+  const store = createRecordStore();
+  assert.throws(() => store.setCompletion(true), SchemaBoundaryError);
+  assert.equal(store.read().values.completedNote, false);
+});
+
 test("schema additions produce an immutable impact plan", () => {
   const store = createRecordStore();
   const plan = store.planFieldAddition({

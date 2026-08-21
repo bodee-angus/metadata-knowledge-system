@@ -142,6 +142,15 @@ export function createRecordStore(template = permitTemplate, instance = permitIn
       state.notes = String(value ?? "");
       return state.notes;
     },
+    setCompletion(completed) {
+      const next = Boolean(completed);
+      const validation = this.validate();
+      if (next && !validation.valid) {
+        throw new SchemaBoundaryError(`Completion is blocked by required Fields: ${validation.missing.map((item) => item.name).join(", ")}.`);
+      }
+      state.values.completedNote = next;
+      return next;
+    },
     renameField() {
       throw new SchemaBoundaryError("Field identity can only be changed through a planned Template migration.");
     },

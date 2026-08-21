@@ -2,10 +2,17 @@ import {
   FIELD_TYPES,
   SchemaBoundaryError,
   createRecordStore,
-  permitTemplate,
   recentRecords,
   workspaceSummary,
 } from "./model.js";
+import {
+  isDesktopRuntime,
+  loadDesktopWorkspace,
+  persistCompletion,
+  persistInstanceNotes,
+  persistInstanceValue,
+  requestIntegrityAudit,
+} from "./desktop.js";
 
 const iconPaths = {
   alert: '<path d="M16 3 2.8 26h26.4L16 3Z"/><path d="M16 11v7"/><path d="M16 22h.01"/>',
@@ -40,10 +47,34 @@ const contentPanel = document.querySelector("#content-panel");
 const contextPanel = document.querySelector("#context-panel");
 const modalLayer = document.querySelector("#modal-layer");
 const toastStack = document.querySelector("#toast-stack");
-const store = createRecordStore();
+let store = createRecordStore();
+let activeTemplate = store.template;
+let activeWorkspaceSummary = workspaceSummary;
+let desktopSession = {
+  active: false,
+  databasePath: "",
+  persistent: false,
+};
 
 let currentView = "record";
 let auditRunning = false;
+
+function applyDesktopBootstrap(bootstrap) {
+  if (!bootstrap) return;
+  store = createRecordStore(bootstrap.template, bootstrap.instance);
+  activeTemplate = bootstrap.template;
+  activeWorkspaceSummary = bootstrap.summary;
+  desktopSession = {
+    active: true,
+    databasePath: bootstrap.databasePath,
+    persistent: bootstrap.persistent,
+  };
+}
+
+function databaseFilename() {
+  if (!desktopSession.databasePath) return "Browser demonstration state";
+  return desktopSession.databasePath.split(/[\\/]/).pop();
+}
 
 function hydrateStaticIcons(root = document) {
   root.querySelectorAll("[data-icon]").forEach((node) => {
@@ -121,18 +152,18 @@ function renderRecord() {
     Permit: "Credential-specific facts",
   };
   const groups = new Map(groupOrder.map((name) => [name, []]));
-  permitTemplate.fields.forEach((definition) => groups.get(definition.group)?.push(definition));
+  activeTemplate.fields.forEach((definition) => groups.get(definition.group)?.push(definition));
 
   contentPanel.innerHTML = `
     ${pageHeader({
       breadcrumb: '<button data-view-link="record">Instances</button><span>/</span><span>Document</span><span>/</span><span>Temporary Trip Permit</span>',
       title: state.name,
-      badges: `<span class="badge accent">Temporary Trip Permit</span><span class="badge ${validation.valid ? "complete" : "incomplete"}">${validation.valid ? "Complete" : "Incomplete"}</span><span class="badge">Template v${permitTemplate.version}</span>`,
-      actions: `<button class="button" id="open-source" type="button">${icon("file")} Open source</button><button class="button primary" id="complete-record" type="button">${icon("check")} Complete record</button><button class="button subtle" type="button" aria-label="More actions">${icon("more")}</button>`,
+      badges: `<span class="badge accent">Temporary Trip Permit</span><span class="badge ${state.values.completedNote ? "complete" : "incomplete"}">${state.values.completedNote ? "Complete" : "Incomplete"}</span><span class="badge">Template v${activeTemplate.version}</span>${desktopSession.persistent ? '<span class="badge success">Saved locally</span>' : '<span class="badge warning">Browser demonstration</span>'}`,
+      actions: `<button class="button" id="open-source" type="button">${icon("file")} Open source</button><button class="button primary" id="complete-record" type="button">${icon(state.values.completedNote ? "refresh" : "check")} ${state.values.completedNote ? "Reopen record" : "Complete record"}</button><button class="button subtle" type="button" aria-label="More actions">${icon("more")}</button>`,
     })}
     <div class="governance-banner">
       <span class="icon-wrap">${icon("lock")}</span>
-      <div><strong>Schema governed by ${escapeHtml(permitTemplate.name)}</strong><p>Field identity and order are locked. Edit values here or enter the Template workspace for a planned structural change.</p></div>
+      <div><strong>Schema governed by ${escapeHtml(activeTemplate.name)}</strong><p>Field identity and order are locked. Edit values here or enter the Template workspace for a planned structural change.</p></div>
       <button class="button" id="view-template" type="button">${icon("template")} View Template</button>
     </div>
     ${groupOrder.map((group) => `
@@ -162,6 +193,13 @@ function renderRecordContext(validation) {
           <ul class="issue-list">${validation.missing.map((item) => `<li><span class="issue-dot"></span><span>${escapeHtml(item.name)} requires a linked Instance.</span></li>`).join("")}</ul>
         </div>
         <div class="context-card-footer"><button class="button" id="review-blockers" type="button">Review completion blockers</button></div>
+      </div>
+    </section>
+    <section class="context-block">
+      <h3>${icon("database")} Workspace storage</h3>
+      <div class="context-card integrity-summary">
+        <div class="storage-status"><span class="health-pulse"></span><div><strong>${desktopSession.persistent ? "Persistent local database" : "Temporary browser session"}</strong><span>${escapeHtml(databaseFilename())}</span></div></div>
+        <p class="storage-copy">${desktopSession.persistent ? "Ordinary value edits, Notes, completion decisions, and audit entries survive application restarts." : "Install the Windows alpha to exercise governed persistence."}</p>
       </div>
     </section>
     <section class="context-block">
@@ -195,17 +233,28 @@ function bindRecordEvents() {
   contentPanel.querySelector("#view-template")?.addEventListener("click", () => setView("templates"));
   contentPanel.querySelector("#open-source")?.addEventListener("click", () => showToast("Source preview would open beside the record."));
   contextPanel.querySelector("#source-external")?.addEventListener("click", () => showToast("Source preview would open beside the record."));
-  contentPanel.querySelector("#complete-record")?.addEventListener("click", openCompletionReview);
+  contentPanel.querySelector("#complete-record")?.addEventListener("click", () => {
+    if (store.read().values.completedNote) void commitCompletion(false);
+    else openCompletionReview();
+  });
   contextPanel.querySelector("#review-blockers")?.addEventListener("click", openCompletionReview);
-  contentPanel.querySelector("#notes-editor")?.addEventListener("change", (event) => {
-    store.updateNotes(event.target.value);
-    showToast("Notes saved to the working record.");
+  contentPanel.querySelector("#notes-editor")?.addEventListener("change", async (event) => {
+    const notes = event.target.value;
+    try {
+      const bootstrap = await persistInstanceNotes(store.instance.id, notes);
+      if (bootstrap) applyDesktopBootstrap(bootstrap);
+      else store.updateNotes(notes);
+      renderRecord();
+      showToast(desktopSession.persistent ? "Notes committed to the local workspace." : "Notes saved to the demonstration record.");
+    } catch (error) {
+      showToast(`Notes were not saved: ${error?.message || String(error)}`);
+    }
   });
   bindViewLinks();
 }
 
 function openFieldEditor(key) {
-  const definition = permitTemplate.fields.find((entry) => entry.key === key);
+  const definition = activeTemplate.fields.find((entry) => entry.key === key);
   const state = store.read();
   if (!definition) return;
   if (
@@ -236,7 +285,7 @@ function openFieldEditor(key) {
       <div class="modal-footer"><button class="button" type="button" data-close-modal>Cancel</button><button class="button primary" type="submit">Save value</button></div>
     </form>`);
 
-  modalLayer.querySelector("#field-editor-form")?.addEventListener("submit", (event) => {
+  modalLayer.querySelector("#field-editor-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const entered = modalLayer.querySelector("#field-value").value;
     let nextValue = entered.trim();
@@ -245,12 +294,14 @@ function openFieldEditor(key) {
       nextValue = entered.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean);
     }
     try {
-      store.updateValue(key, nextValue);
+      const bootstrap = await persistInstanceValue(store.instance.id, key, nextValue);
+      if (bootstrap) applyDesktopBootstrap(bootstrap);
+      else store.updateValue(key, nextValue);
       closeModal();
       renderRecord();
-      showToast(`${definition.name} updated. Schema unchanged.`);
+      showToast(`${definition.name} committed. Schema unchanged.`);
     } catch (error) {
-      showToast(error.message);
+      showToast(error?.message || String(error));
     }
   });
 }
@@ -262,7 +313,7 @@ function openCompletionReview() {
       <div class="modal-header"><div class="modal-heading"><h2>Complete this record</h2><p>All required Fields and relationships resolve successfully.</p></div><button class="modal-close" data-close-modal>×</button></div>
       <div class="modal-body"><div class="warning-box">${icon("check")} Final completion would run the full record validator and write a governed completion event.</div></div>
       <div class="modal-footer"><button class="button" data-close-modal>Cancel</button><button class="button primary" id="confirm-completion">Complete record</button></div>`);
-    modalLayer.querySelector("#confirm-completion")?.addEventListener("click", () => { closeModal(); showToast("Prototype completion authorised."); });
+    modalLayer.querySelector("#confirm-completion")?.addEventListener("click", () => void commitCompletion(true));
     return;
   }
   showModal(`
@@ -274,6 +325,19 @@ function openCompletionReview() {
     <div class="modal-footer"><button class="button primary" data-close-modal>Return to record</button></div>`);
 }
 
+async function commitCompletion(completed) {
+  try {
+    const bootstrap = await persistCompletion(store.instance.id, completed);
+    if (bootstrap) applyDesktopBootstrap(bootstrap);
+    else store.setCompletion(completed);
+    closeModal();
+    renderRecord();
+    showToast(completed ? "Record completion committed." : "Record reopened for review.");
+  } catch (error) {
+    showToast(error?.message || String(error));
+  }
+}
+
 function renderHome() {
   contentPanel.innerHTML = `
     ${pageHeader({
@@ -283,9 +347,9 @@ function renderHome() {
       actions: `<button class="button primary" data-view-link="record">${icon("plus")} Create Instance</button>`,
     })}
     <div class="metric-grid">
-      <div class="metric-card"><span>Templates</span><strong>${workspaceSummary.templates}</strong><small>11 Prime types</small></div>
-      <div class="metric-card"><span>Instances</span><strong>${workspaceSummary.instances}</strong><small>94 complete</small></div>
-      <div class="metric-card"><span>Registered Fields</span><strong>${workspaceSummary.fields}</strong><small>No unused Fields</small></div>
+      <div class="metric-card"><span>Templates</span><strong>${activeWorkspaceSummary.templates}</strong><small>${activeWorkspaceSummary.primeTypes} Prime type</small></div>
+      <div class="metric-card"><span>Instances</span><strong>${activeWorkspaceSummary.instances}</strong><small>Fictional alpha record</small></div>
+      <div class="metric-card"><span>Registered Fields</span><strong>${activeWorkspaceSummary.fields}</strong><small>Exact ordered contract</small></div>
       <div class="metric-card"><span>Completion</span><strong>97.9%</strong><small>2 records need review</small></div>
     </div>
     <section class="section-card" style="margin-top:18px">
@@ -312,7 +376,7 @@ function renderTemplates() {
   contentPanel.innerHTML = `
     ${pageHeader({
       breadcrumb: '<button data-view-link="templates">Templates</button><span>/</span><span>Document</span><span>/</span><span>Temporary Trip Permit</span>',
-      title: permitTemplate.name,
+      title: activeTemplate.name,
       badges: '<span class="badge accent">Document branch</span><span class="badge">Version 1</span><span class="badge success">Contract valid</span>',
       actions: `<button class="button" id="edit-definition" type="button">${icon("edit")} Edit definition</button><button class="button primary" id="plan-field" type="button">${icon("plus")} Plan Field addition</button>`,
     })}
@@ -328,16 +392,16 @@ function renderTemplates() {
         <button class="tree-item tree-depth-3">${icon("template")} Carrier Confirmation</button>
       </div>
       <div>
-        <p class="template-definition">${escapeHtml(permitTemplate.definition)}</p>
+        <p class="template-definition">${escapeHtml(activeTemplate.definition)}</p>
         <div class="governance-banner">
           <span class="icon-wrap">${icon("shield")}</span>
           <div><strong>Structural workspace</strong><p>Changes made here become migration plans. No Template, Instance, Base, or Registry is written before final authorisation.</p></div>
         </div>
         <section class="section-card">
-          <div class="section-heading"><h2>Ordered Field contract</h2><span class="section-hint">${permitTemplate.fields.length} Fields</span></div>
+          <div class="section-heading"><h2>Ordered Field contract</h2><span class="section-hint">${activeTemplate.fields.length} Fields</span></div>
           <table class="template-fields"><thead><tr><th>Field</th><th>Type</th><th>Role</th><th>Introduced by</th></tr></thead><tbody>
-            ${permitTemplate.fields.map((definition) => {
-              const local = definition.origin === permitTemplate.name;
+            ${activeTemplate.fields.map((definition) => {
+              const local = definition.origin === activeTemplate.name;
               const roleClass = definition.role === "Subtype Generating Field" ? "subtype" : local ? "local" : "";
               return `<tr><td class="record-name">${icon("lock")} ${escapeHtml(definition.name)}</td><td>${escapeHtml(definition.type)}</td><td><span class="role-pill ${roleClass}">${escapeHtml(definition.role)}</span></td><td class="field-origin">${escapeHtml(definition.origin)}</td></tr>`;
             }).join("")}
@@ -366,7 +430,7 @@ function openFieldPlan() {
     <div class="modal-header"><div class="modal-heading"><h2>Plan Field addition</h2><p>Define the proposed Field. The application will calculate the affected branch before any write is authorised.</p></div><button class="modal-close" data-close-modal>×</button></div>
     <form id="field-plan-form">
       <div class="modal-body">
-        <div class="field-identity-box"><span class="icon-wrap">${icon("template")}</span><div><strong>${escapeHtml(permitTemplate.name)}</strong><span>New local Ordinary Field · Inserted before Temporary Trip Permit Type</span></div></div>
+        <div class="field-identity-box"><span class="icon-wrap">${icon("template")}</span><div><strong>${escapeHtml(activeTemplate.name)}</strong><span>New local Ordinary Field · Inserted before Temporary Trip Permit Type</span></div></div>
         <div class="form-group"><label for="new-field-name">Field name</label><input class="form-control" id="new-field-name" value="Issuing Office" required /></div>
         <div class="form-group"><label for="new-field-type">Field Type</label><select class="form-control" id="new-field-type"><option>Link</option><option>Text</option><option>Number</option><option>Checkbox</option><option>Date</option><option>Date &amp; Time</option><option>List of Links</option><option>List of Text</option></select></div>
         <div class="form-group"><label for="new-field-description">Definition</label><textarea class="form-control" id="new-field-description" required>Identifies the office that issued a credential.</textarea></div>
@@ -414,13 +478,13 @@ function renderFields() {
     ${pageHeader({
       breadcrumb: "<span>Workspace</span><span>/</span><span>Field Registry</span>",
       title: "Field Registry",
-      badges: `<span class="badge success">${workspaceSummary.fields} registered</span><span class="badge">No unused Fields</span>`,
+      badges: `<span class="badge success">${activeWorkspaceSummary.fields} registered</span><span class="badge">No unused Fields</span>`,
       actions: `<button class="button">${icon("filter")} Filter</button><button class="button primary" id="field-from-template">${icon("plus")} Define through Template</button>`,
     })}
     <div class="governance-banner"><span class="icon-wrap">${icon("lock")}</span><div><strong>Fields are governed schema objects</strong><p>Definitions are browsed here. Creation, migration, promotion, removal, and reordering begin from the Template whose branch they affect.</p></div><button class="button" id="browse-template">Browse Templates</button></div>
-    <section class="section-card"><div class="section-heading"><h2>Fields used by Temporary Trip Permit</h2><span class="section-hint">Showing ${permitTemplate.fields.length} of ${workspaceSummary.fields}</span></div>
+    <section class="section-card"><div class="section-heading"><h2>Fields used by Temporary Trip Permit</h2><span class="section-hint">Showing ${activeTemplate.fields.length} of ${activeWorkspaceSummary.fields}</span></div>
       <table class="template-fields"><thead><tr><th>Field</th><th>Field Type</th><th>Field Role</th><th>Introduced by</th></tr></thead><tbody>
-      ${permitTemplate.fields.map((definition) => `<tr><td class="record-name">${escapeHtml(definition.name)}</td><td>${escapeHtml(definition.type)}</td><td>${escapeHtml(definition.role)}</td><td class="field-origin">${escapeHtml(definition.origin)}</td></tr>`).join("")}
+      ${activeTemplate.fields.map((definition) => `<tr><td class="record-name">${escapeHtml(definition.name)}</td><td>${escapeHtml(definition.type)}</td><td>${escapeHtml(definition.role)}</td><td class="field-origin">${escapeHtml(definition.origin)}</td></tr>`).join("")}
       </tbody></table>
     </section>`;
   contextPanel.innerHTML = `<section class="context-block"><h3>${icon("shield")} Registry integrity</h3><div class="context-card integrity-summary"><div class="integrity-score"><div class="score-ring" style="background:conic-gradient(var(--green) 0 100%, var(--border) 0)"><span style="color:var(--green)">100%</span></div><div class="integrity-copy"><strong>Registry valid</strong><span>Every Field is used and has one valid introducing Template.</span></div></div></div></section>`;
@@ -457,10 +521,10 @@ function renderGovernance() {
       actions: `<button class="button primary" id="run-audit" ${auditRunning ? "disabled" : ""}>${icon("refresh")} ${auditRunning ? "Auditing..." : "Run integrity audit"}</button>`,
     })}
     <div class="metric-grid">
-      <div class="metric-card"><span>Templates</span><strong>${workspaceSummary.templates}</strong><small>All parent relationships valid</small></div>
-      <div class="metric-card"><span>Instances</span><strong>${workspaceSummary.instances}</strong><small>Exact Field contracts</small></div>
-      <div class="metric-card"><span>Fields</span><strong>${workspaceSummary.fields}</strong><small>One valid introducer each</small></div>
-      <div class="metric-card"><span>Prime types</span><strong>${workspaceSummary.primeTypes}</strong><small>All storage roots present</small></div>
+      <div class="metric-card"><span>Templates</span><strong>${activeWorkspaceSummary.templates}</strong><small>All parent relationships valid</small></div>
+      <div class="metric-card"><span>Instances</span><strong>${activeWorkspaceSummary.instances}</strong><small>Exact Field contracts</small></div>
+      <div class="metric-card"><span>Fields</span><strong>${activeWorkspaceSummary.fields}</strong><small>One valid introducer each</small></div>
+      <div class="metric-card"><span>Prime types</span><strong>${activeWorkspaceSummary.primeTypes}</strong><small>All storage roots present</small></div>
     </div>
     <div class="governance-checks" style="margin-top:18px">
       ${[
@@ -480,20 +544,29 @@ function renderGovernance() {
         ["Export service", "Human-readable Snapshot, Markdown, and JSON representations"],
       ].map(([name, copy]) => `<div class="field-row readonly"><div class="field-label"><span>${name}</span><span class="field-lock">${icon("lock")}</span></div><div class="field-value">${copy}</div></div>`).join("")}
     </section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("timeline")} Last audit</h3><div class="context-card integrity-summary"><div class="integrity-score"><div class="score-ring" style="background:conic-gradient(var(--green) 0 100%, var(--border) 0)"><span style="color:var(--green)">100%</span></div><div class="integrity-copy"><strong>Valid workspace</strong><span>${escapeHtml(workspaceSummary.generatedAt)}</span></div></div></div></section>`;
+  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("timeline")} Last audit</h3><div class="context-card integrity-summary"><div class="integrity-score"><div class="score-ring" style="background:conic-gradient(var(--green) 0 100%, var(--border) 0)"><span style="color:var(--green)">100%</span></div><div class="integrity-copy"><strong>Valid workspace</strong><span>${escapeHtml(activeWorkspaceSummary.generatedAt)}</span></div></div></div></section>`;
   contentPanel.querySelector("#run-audit")?.addEventListener("click", runAudit);
   bindViewLinks();
 }
 
-function runAudit() {
+async function runAudit() {
   if (auditRunning) return;
   auditRunning = true;
   renderGovernance();
-  setTimeout(() => {
+  try {
+    const report = await requestIntegrityAudit();
+    if (report && !report.valid) {
+      throw new Error(report.checks.filter((check) => !check.valid).map((check) => check.name).join(", "));
+    }
+    if (!report) await new Promise((resolve) => setTimeout(resolve, 700));
     auditRunning = false;
     renderGovernance();
-    showToast("Integrity audit complete. All governed structures are valid.");
-  }, 950);
+    showToast(report ? `Integrity audit complete. ${report.checks.length} governed checks passed.` : "Demonstration integrity audit complete.");
+  } catch (error) {
+    auditRunning = false;
+    renderGovernance();
+    showToast(`Integrity audit failed: ${error?.message || String(error)}`);
+  }
 }
 
 function render() {
@@ -538,8 +611,8 @@ function showToast(message) {
 function openSearch() {
   const items = [
     ...recentRecords.map((record) => ({ title: record.name, subtitle: `${record.type} · ${record.element}`, kind: "Instance", view: "record" })),
-    { title: permitTemplate.name, subtitle: "Template · Document branch", kind: "Template", view: "templates" },
-    ...permitTemplate.fields.slice(12, 18).map((definition) => ({ title: definition.name, subtitle: `${definition.type} · ${definition.origin}`, kind: "Field", view: "fields" })),
+    { title: activeTemplate.name, subtitle: "Template · Document branch", kind: "Template", view: "templates" },
+    ...activeTemplate.fields.slice(12, 18).map((definition) => ({ title: definition.name, subtitle: `${definition.type} · ${definition.origin}`, kind: "Field", view: "fields" })),
   ];
   const resultsMarkup = (query = "") => items
     .filter((item) => `${item.title} ${item.subtitle}`.toLowerCase().includes(query.toLowerCase()))
@@ -555,6 +628,32 @@ function openSearch() {
   bindResults();
   input.addEventListener("input", () => { results.innerHTML = resultsMarkup(input.value); bindResults(); });
   input.focus();
+}
+
+function updateRuntimeChrome() {
+  const runtimeLabel = document.querySelector("#runtime-label");
+  if (runtimeLabel) runtimeLabel.textContent = desktopSession.persistent ? "Windows alpha · local SQLite" : "Browser demonstration";
+  const instanceCount = document.querySelector("#instance-count");
+  const templateCount = document.querySelector("#template-count");
+  const fieldCount = document.querySelector("#field-count");
+  if (instanceCount) instanceCount.textContent = activeWorkspaceSummary.instances;
+  if (templateCount) templateCount.textContent = activeWorkspaceSummary.templates;
+  if (fieldCount) fieldCount.textContent = activeWorkspaceSummary.fields;
+}
+
+async function initialiseApplication() {
+  if (isDesktopRuntime()) {
+    contentPanel.innerHTML = `<div class="startup-state"><span class="health-pulse"></span><div><strong>Opening the governed workspace</strong><span>Initialising the local database and validating the Instance contract.</span></div></div>`;
+    contextPanel.innerHTML = "";
+    try {
+      applyDesktopBootstrap(await loadDesktopWorkspace());
+    } catch (error) {
+      contentPanel.innerHTML = `<div class="startup-error"><span class="icon-wrap">${icon("alert")}</span><div><h1>The local workspace could not be opened</h1><p>${escapeHtml(error?.message || String(error))}</p><p>No editable demonstration state has been substituted.</p></div></div>`;
+      return;
+    }
+  }
+  updateRuntimeChrome();
+  render();
 }
 
 document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
@@ -575,4 +674,4 @@ document.addEventListener("keydown", (event) => {
 const savedTheme = localStorage.getItem("mks-prototype-theme");
 if (savedTheme) document.documentElement.dataset.theme = savedTheme;
 hydrateStaticIcons();
-render();
+void initialiseApplication();

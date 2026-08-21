@@ -1,0 +1,55 @@
+name: Windows Alpha Installer
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-installer:
+    name: Build unsigned NSIS installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the Tauri CLI
+        run: npm install --ignore-scripts
+
+      - name: Run renderer domain tests
+        run: npm test
+
+      - name: Select stable Rust
+        run: rustup default stable
+
+      - name: Run governed repository tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build the Windows installer
+        run: npm run tauri:build -- --bundles nsis
+
+      - name: Verify an installer was produced
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe")
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one NSIS installer, found $($installers.Count)."
+          }
+          Write-Host "Installer: $($installers[0].FullName)"
+
+      - name: Upload product-test installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Metadata-Knowledge-System-Windows-Alpha
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 30

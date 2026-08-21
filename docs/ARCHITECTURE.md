@@ -1,15 +1,15 @@
-# Proposed application architecture
+# Application architecture
 
 ## Product boundary
 
 The application manages one or more Metadata Knowledge System workspaces. It is purpose-built for Templates, Fields, Instances, typed relationships, source Files, Notes, schema evolution, and integrity auditing. It does not attempt to reproduce a general-purpose Markdown editor.
 
-## Production stack
+## Current stack
 
 - Tauri 2 desktop shell, initially targeting Windows.
-- TypeScript user interface and domain client.
+- Vanilla JavaScript user interface and domain client for the first vertical slice. TypeScript remains a later hardening option.
 - Rust command boundary for privileged filesystem and database operations.
-- SQLite for transactional metadata, schema versions, relationships, operation plans, audit history, and recovery state.
+- SQLite for transactional Templates, ordered Fields, Instance values, Notes, completion state, and audit history. Relationship tables, operation plans, and recovery state follow in later increments.
 - Ordinary directories for attached source Files, addressed by stable identifiers rather than filenames alone.
 - Human-readable Snapshot, Markdown, and JSON exports.
 

@@ -18,7 +18,7 @@
         </div>
         <div class="brand-copy">
           <strong>Metadata Knowledge System</strong>
-          <span>Desktop prototype</span>
+          <span id="runtime-label">Starting application</span>
         </div>
         <button class="global-search" id="global-search" type="button">
           <span class="icon" data-icon="search"></span>
@@ -35,18 +35,15 @@
           </button>
           <button class="avatar" type="button" aria-label="User profile">DU</button>
         </div>
-        <div class="window-controls" aria-hidden="true">
-          <span>─</span><span>□</span><span>×</span>
-        </div>
       </header>
 
       <aside class="sidebar">
         <nav class="primary-navigation" aria-label="Primary navigation">
           <p class="nav-label">Workspace</p>
           <button class="nav-item" data-view="home" type="button"><span class="icon" data-icon="home"></span><span>Overview</span></button>
-          <button class="nav-item active" data-view="record" type="button"><span class="icon" data-icon="database"></span><span>Instances</span><span class="count">96</span></button>
-          <button class="nav-item" data-view="templates" type="button"><span class="icon" data-icon="template"></span><span>Templates</span><span class="count">47</span></button>
-          <button class="nav-item" data-view="fields" type="button"><span class="icon" data-icon="fields"></span><span>Fields</span><span class="count">131</span></button>
+          <button class="nav-item active" data-view="record" type="button"><span class="icon" data-icon="database"></span><span>Instances</span><span class="count" id="instance-count">1</span></button>
+          <button class="nav-item" data-view="templates" type="button"><span class="icon" data-icon="template"></span><span>Templates</span><span class="count" id="template-count">1</span></button>
+          <button class="nav-item" data-view="fields" type="button"><span class="icon" data-icon="fields"></span><span>Fields</span><span class="count" id="field-count">22</span></button>
           <button class="nav-item" data-view="sources" type="button"><span class="icon" data-icon="file"></span><span>Sources</span></button>
           <button class="nav-item" data-view="governance" type="button"><span class="icon" data-icon="shield"></span><span>Governance</span></button>
         </nav>
@@ -56,20 +53,15 @@
             <p class="nav-label">Prime types</p>
             <button class="tiny-button" type="button" aria-label="Collapse Prime types">−</button>
           </div>
-          <button class="prime-item active" type="button"><span class="prime-dot document"></span><span>Document</span><span>12</span></button>
-          <button class="prime-item" type="button"><span class="prime-dot entity"></span><span>Entity</span><span>25</span></button>
-          <button class="prime-item" type="button"><span class="prime-dot equipment"></span><span>Equipment</span><span>1</span></button>
-          <button class="prime-item" type="button"><span class="prime-dot location"></span><span>Location</span><span>38</span></button>
-          <button class="prime-item" type="button"><span class="prime-dot person"></span><span>Person</span><span>7</span></button>
-          <button class="prime-item" type="button"><span class="prime-dot project"></span><span>Project</span><span>0</span></button>
-          <button class="prime-item muted" type="button"><span class="icon" data-icon="more"></span><span>Five more types</span></button>
+          <button class="prime-item active" type="button"><span class="prime-dot document"></span><span>Document</span><span>1</span></button>
+          <button class="prime-item muted" type="button"><span class="icon" data-icon="more"></span><span>Importer follows in Alpha 2</span></button>
         </div>
 
         <div class="sidebar-footer">
           <div class="health-row"><span class="health-pulse"></span><strong>System healthy</strong><span>All checks passed</span></div>
           <button class="snapshot-button" data-view="governance" type="button">
             <span class="icon" data-icon="refresh"></span>
-            <span><strong>Snapshot current</strong><small>Aug 20, 9:50 PM</small></span>
+            <span><strong>Local workspace</strong><small>Persistent and audited</small></span>
           </button>
         </div>
       </aside>
