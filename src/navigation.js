@@ -7,7 +7,7 @@ export const OBJECT_KINDS = Object.freeze({
   CONCEPT: "concept",
 });
 
-const workspaceViews = new Set(["home", "templates", "fields", "instances", "history"]);
+const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "history"]);
 
 export function routeHash(kind, id = "") {
   if (kind === OBJECT_KINDS.WORKSPACE) return `#/${workspaceViews.has(id) ? id : "home"}`;
@@ -24,7 +24,7 @@ export function parseRouteHash(hash) {
 export function owningWorkspace(kind) {
   return {
     [OBJECT_KINDS.TEMPLATE]: "templates",
-    [OBJECT_KINDS.BASE]: "templates",
+    [OBJECT_KINDS.BASE]: "bases",
     [OBJECT_KINDS.FIELD]: "fields",
     [OBJECT_KINDS.INSTANCE]: "instances",
     [OBJECT_KINDS.CONCEPT]: "fields",
@@ -35,6 +35,7 @@ export function titleForRoute(state, route) {
   if (route.kind === OBJECT_KINDS.WORKSPACE) return {
     home: state.workspace.name,
     templates: "Templates",
+    bases: "Bases",
     fields: "Field Registry",
     instances: "Instances",
     history: "History",

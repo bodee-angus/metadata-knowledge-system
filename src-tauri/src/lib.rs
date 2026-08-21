@@ -1,11 +1,15 @@
 mod repository;
+mod workspace_manager;
 
-use repository::{AuditReport, ImpactPreview, Operation, OperationResult, Repository, WorkspaceState};
+use repository::{AuditReport, ImpactPreview, Operation, OperationResult, WorkspaceState};
 use std::sync::Mutex;
 use tauri::{Manager, State};
+use workspace_manager::{
+    WorkspaceCatalog, WorkspaceDeletePreview, WorkspaceLifecycleResult, WorkspaceManager,
+};
 
 struct AppState {
-    repository: Mutex<Repository>,
+    manager: Mutex<WorkspaceManager>,
 }
 
 fn lock_error() -> String {
@@ -14,14 +18,81 @@ fn lock_error() -> String {
 
 #[tauri::command]
 fn get_workspace_state(state: State<'_, AppState>) -> Result<WorkspaceState, String> {
-    let repository = state.repository.lock().map_err(|_| lock_error())?;
-    repository.get_workspace_state().map_err(|error| error.to_string())
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager.get_workspace_state().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn list_workspaces(state: State<'_, AppState>) -> Result<WorkspaceCatalog, String> {
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager.list_workspaces().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn create_workspace(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<WorkspaceLifecycleResult, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager.create_workspace(&name).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn open_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<WorkspaceLifecycleResult, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .open_workspace(&workspace_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn rename_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+    expected_revision: i64,
+) -> Result<WorkspaceLifecycleResult, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .rename_workspace(&workspace_id, &name, expected_revision)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn preview_delete_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<WorkspaceDeletePreview, String> {
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .preview_delete_workspace(&workspace_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn delete_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    expected_revision: i64,
+    confirmation_workspace_id: String,
+) -> Result<WorkspaceLifecycleResult, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .delete_workspace(
+            &workspace_id,
+            expected_revision,
+            &confirmation_workspace_id,
+        )
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
 fn preview_operation(state: State<'_, AppState>, operation: Operation) -> Result<ImpactPreview, String> {
-    let repository = state.repository.lock().map_err(|_| lock_error())?;
-    repository.preview_operation(&operation).map_err(|error| error.to_string())
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager.preview_operation(&operation).map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -30,22 +101,22 @@ fn commit_operation(
     operation: Operation,
     expected_revision: i64,
 ) -> Result<OperationResult, String> {
-    let mut repository = state.repository.lock().map_err(|_| lock_error())?;
-    repository
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
         .commit_operation(operation, expected_revision)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 fn run_integrity_audit(state: State<'_, AppState>) -> Result<AuditReport, String> {
-    let repository = state.repository.lock().map_err(|_| lock_error())?;
-    repository.integrity_audit().map_err(|error| error.to_string())
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager.integrity_audit().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 fn export_workspace_json(state: State<'_, AppState>) -> Result<String, String> {
-    let repository = state.repository.lock().map_err(|_| lock_error())?;
-    repository.export_workspace_json().map_err(|error| error.to_string())
+    let manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager.export_workspace_json().map_err(|error| error.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -54,17 +125,22 @@ pub fn run() {
         .setup(|app| {
             let app_data_directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_directory)?;
-            // Version 3 deliberately starts with a new, blank workspace. The Alpha
-            // database is left untouched and recoverable, but is never surfaced.
-            let database_path = app_data_directory.join("metadata-knowledge-system-v3.sqlite3");
-            let repository = Repository::open(database_path)?;
+            // WorkspaceManager preserves metadata-knowledge-system-v3.sqlite3
+            // as the rollback source while cataloging its verified copy.
+            let manager = WorkspaceManager::open(app_data_directory)?;
             app.manage(AppState {
-                repository: Mutex::new(repository),
+                manager: Mutex::new(manager),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_workspace_state,
+            list_workspaces,
+            create_workspace,
+            open_workspace,
+            rename_workspace,
+            preview_delete_workspace,
+            delete_workspace,
             preview_operation,
             commit_operation,
             run_integrity_audit,

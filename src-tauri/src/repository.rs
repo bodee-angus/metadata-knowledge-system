@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Error)]
 pub enum RepositoryError {
@@ -291,6 +291,24 @@ impl Repository {
         Self::initialise(Connection::open(database_path)?, path_text)
     }
 
+    /// Creates a genuinely blank repository with its user-facing name set as
+    /// initialization metadata. This deliberately does not create an audit
+    /// entry or advance the revision: a newly created workspace begins at
+    /// revision zero with no domain records and no pre-authored history.
+    pub fn create_blank(database_path: PathBuf, name: &str) -> Result<Self, RepositoryError> {
+        if database_path.exists() {
+            return Err(RepositoryError::Governance(
+                "A workspace database already exists at the generated destination.".to_string(),
+            ));
+        }
+        let repository = Self::open(database_path)?;
+        repository.connection.execute(
+            "UPDATE workspace_meta SET name=?1 WHERE singleton=1",
+            [name],
+        )?;
+        Ok(repository)
+    }
+
     #[cfg(test)]
     fn open_in_memory() -> Result<Self, RepositoryError> {
         Self::initialise(Connection::open_in_memory()?, ":memory:".to_string())
@@ -345,6 +363,20 @@ impl Repository {
 
     pub fn integrity_audit(&self) -> Result<AuditReport, RepositoryError> {
         integrity_audit_on(&self.connection)
+    }
+
+    pub fn audit_entry_count(&self) -> Result<i64, RepositoryError> {
+        Ok(self
+            .connection
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))?)
+    }
+
+    /// Folds committed WAL pages into the main database of a managed staging
+    /// copy. Callers must never invoke this on the retained root v3 backup.
+    pub fn checkpoint_for_copy(&self) -> Result<(), RepositoryError> {
+        self.connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
     }
 }
 

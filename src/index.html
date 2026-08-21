@@ -10,12 +10,15 @@
   <body>
     <div class="app-shell">
       <header class="titlebar">
-        <a class="brand" href="#/home" data-route>
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 40 40"><path d="M20 3.5 34 11.4v17.2L20 36.5 6 28.6V11.4L20 3.5Z"/><path d="M12.5 26 17 13l3 8 3-8 4.5 13"/></svg>
-          </span>
-          <span><strong id="workspace-name">Metadata Knowledge System</strong><small id="runtime-label">Opening workspace</small></span>
-        </a>
+        <div class="brand-cluster">
+          <a class="brand" href="#/home" data-route>
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 40 40"><path d="M20 3.5 34 11.4v17.2L20 36.5 6 28.6V11.4L20 3.5Z"/><path d="M12.5 26 17 13l3 8 3-8 4.5 13"/></svg>
+            </span>
+            <span><strong id="workspace-name">Metadata Knowledge System</strong><small id="runtime-label">Opening workspace</small></span>
+          </a>
+          <button class="workspace-switcher-button" id="workspace-switcher" type="button" aria-haspopup="dialog" aria-label="Manage workspaces" title="Switch or manage workspaces">⌄</button>
+        </div>
         <div class="history-controls" aria-label="Navigation history">
           <button class="icon-button" id="navigate-back" type="button" aria-label="Go back" title="Go back">←</button>
           <button class="icon-button" id="navigate-forward" type="button" aria-label="Go forward" title="Go forward">→</button>
@@ -31,6 +34,7 @@
           <p class="nav-label">Workspace</p>
           <a class="nav-item" href="#/home" data-route data-view="home"><span class="nav-icon">⌂</span><span>Overview</span></a>
           <a class="nav-item" href="#/templates" data-route data-view="templates"><span class="nav-icon">◇</span><span>Templates</span><span class="count" id="template-count">0</span></a>
+          <a class="nav-item" href="#/bases" data-route data-view="bases"><span class="nav-icon">▦</span><span>Bases</span><span class="count" id="base-count">0</span></a>
           <a class="nav-item" href="#/fields" data-route data-view="fields"><span class="nav-icon">≡</span><span>Fields</span><span class="count" id="field-count">0</span></a>
           <a class="nav-item" href="#/instances" data-route data-view="instances"><span class="nav-icon">◎</span><span>Instances</span><span class="count" id="instance-count">0</span></a>
           <a class="nav-item" href="#/history" data-route data-view="history"><span class="nav-icon">↺</span><span>History</span></a>
@@ -45,6 +49,7 @@
           <span class="status-dot" id="status-dot"></span>
           <span><strong id="repository-status">Connecting</strong><small id="revision-label">Local workspace</small></span>
         </footer>
+        <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-label="Resize navigation panel" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="520" aria-valuenow="268" tabindex="0"><span aria-hidden="true"></span></div>
       </aside>
 
       <main class="workspace" id="workspace">

@@ -71,6 +71,7 @@ jobs:
           "$hash  $($installers[0].Name)" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
           $npmLockHash = (Get-FileHash "package-lock.json" -Algorithm SHA256).Hash.ToLowerInvariant()
           $cargoLockHash = (Get-FileHash "src-tauri/Cargo.lock" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rustVerbose = (rustc -vV) -join " | "
           $sourceCommit = "${{ github.event.pull_request.head.sha }}"
           if ([string]::IsNullOrWhiteSpace($sourceCommit)) {
             $sourceCommit = $env:GITHUB_SHA
@@ -85,6 +86,9 @@ jobs:
             "Run attempt: $env:GITHUB_RUN_ATTEMPT"
             "Node: $(node --version)"
             "Rust: $(rustc --version)"
+            "Rust verbose: $rustVerbose"
+            "Runner OS: $env:RUNNER_OS"
+            "Runner architecture: $env:RUNNER_ARCH"
             "package-lock.json SHA-256: $npmLockHash"
             "Cargo.lock SHA-256: $cargoLockHash"
             "Unsigned: true"
@@ -93,9 +97,14 @@ jobs:
             "Product: Metadata Knowledge System"
             "Version: $version"
             "Installer: $($installers[0].Name)"
-            "Workspace database: metadata-knowledge-system-v3.sqlite3"
-            "First-run content: 0 Templates; 0 Fields; 0 Instances"
+            "Workspace catalog: workspace-catalog.json"
+            "Workspace databases: workspaces/<opaque-workspace-id>.sqlite3"
+            "Fresh or newly created workspace content: 0 Templates; 0 Fields; 0 Instances"
+            "Legacy 0.3 workspace: copied into one isolated catalog workspace when present"
+            "Legacy 0.3 rollback backup retained byte-for-byte when present: metadata-knowledge-system-v3.sqlite3"
+            "Data shared between workspaces: false"
             "Snapshot or demonstration data bundled: false"
+            "Interface: Apple-inspired native system visual language; searchable selectors; resizable sidebar; global Bases"
           ) | Set-Content "$stage/RELEASE-MANIFEST.txt" -Encoding utf8
           "artifact_name=$artifactName" | Add-Content $env:GITHUB_OUTPUT
           "stage=$stage" | Add-Content $env:GITHUB_OUTPUT

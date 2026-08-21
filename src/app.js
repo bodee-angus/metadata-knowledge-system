@@ -18,9 +18,11 @@ import {
   namingConventionLabel,
   normalizeWorkspaceState,
   objectByKind,
+  moveOrderedSelection,
   previewLocalOperation,
   searchWorkspace,
   templateLineage,
+  toggleOrderedSelection,
 } from "./model.js";
 import {
   OBJECT_KINDS,
@@ -32,9 +34,15 @@ import {
 } from "./navigation.js";
 import {
   commitWorkspaceOperation,
+  createWorkspace,
+  deleteWorkspace,
   isDesktopRuntime,
+  listWorkspaces,
   loadWorkspace,
+  openWorkspace,
   previewWorkspaceOperation,
+  previewDeleteWorkspace,
+  renameWorkspace,
   requestIntegrityAudit,
 } from "./desktop.js";
 
@@ -42,8 +50,10 @@ const contentPanel = document.querySelector("#content-panel");
 const contextPanel = document.querySelector("#context-panel");
 const modalLayer = document.querySelector("#modal-layer");
 const toastStack = document.querySelector("#toast-stack");
+const sidebarResizer = document.querySelector("#sidebar-resizer");
 
 let state = emptyWorkspaceState();
+let workspaceCatalog = { activeWorkspaceId: state.workspace.id, workspaces: [] };
 let route = parseRouteHash(window.location.hash);
 let runtime = { desktop: isDesktopRuntime(), ready: false, persistent: false, error: "" };
 let pendingCommit = null;
@@ -51,11 +61,40 @@ let auditReport = null;
 let busy = false;
 let modalReturnFocus = null;
 const expandedTemplates = new Set();
+let pickerSequence = 0;
+const SIDEBAR_MIN = 220;
+const SIDEBAR_MAX = 520;
+const SIDEBAR_STORAGE_KEY = "mks-sidebar-width";
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
 const escapeAttr = escapeHtml;
 const isBlank = (value) => value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
 const collectionLabel = (count, singular, plural = `${singular}s`) => `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+
+function setSidebarWidth(value, { persist = true } = {}) {
+  const width = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(Number(value) || 268)));
+  document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
+  sidebarResizer?.setAttribute("aria-valuenow", String(width));
+  if (persist) localStorage.setItem(SIDEBAR_STORAGE_KEY, String(width));
+  return width;
+}
+
+function beginSidebarResize(event) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  sidebarResizer.setPointerCapture?.(event.pointerId);
+  document.body.classList.add("resizing-sidebar");
+  const move = (moveEvent) => setSidebarWidth(moveEvent.clientX);
+  const finish = () => {
+    document.body.classList.remove("resizing-sidebar");
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", finish);
+  window.addEventListener("pointercancel", finish);
+}
 
 function formatTime(value) {
   if (!value) return "";
@@ -137,7 +176,7 @@ function showModal(content, { label = "Dialog", wide = false } = {}) {
   }
   modalLayer.hidden = false;
   modalLayer.innerHTML = `<div class="modal-backdrop" data-action="close-modal"></div><section class="modal ${wide ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${escapeAttr(label)}">${content}</section>`;
-  requestAnimationFrame(() => (modalLayer.querySelector("[autofocus]") ?? modalLayer.querySelector("input, select, textarea, button, a[href]"))?.focus());
+  requestAnimationFrame(() => (modalLayer.querySelector("[autofocus]") ?? modalLayer.querySelector("input:not([type='hidden']), textarea, button, a[href]"))?.focus());
 }
 
 function closeModal({ restoreFocus = true } = {}) {
@@ -153,7 +192,7 @@ function trapModalFocus(event) {
   if (event.key !== "Tab" || modalLayer.hidden) return false;
   const dialog = modalLayer.querySelector(".modal");
   if (!dialog) return false;
-  const focusable = [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+  const focusable = [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
     .filter((node) => !node.closest("[hidden]") && node.getAttribute("aria-hidden") !== "true");
   if (!focusable.length) {
     event.preventDefault();
@@ -176,21 +215,219 @@ function trapModalFocus(event) {
   return false;
 }
 
+function closePicker(picker, { restoreFocus = false } = {}) {
+  if (!picker) return;
+  const popover = picker.querySelector("[data-picker-popover]");
+  const trigger = picker.querySelector("[data-action='toggle-picker']");
+  if (popover) popover.hidden = true;
+  trigger?.setAttribute("aria-expanded", "false");
+  if (restoreFocus) trigger?.focus();
+}
+
+function closeAllPickers(except = null) {
+  document.querySelectorAll("[data-searchable-picker]").forEach((picker) => {
+    if (picker !== except) closePicker(picker);
+  });
+}
+
+function filterPicker(picker, query = "") {
+  const normalized = query.trim().toLocaleLowerCase();
+  const options = [...picker.querySelectorAll("[data-picker-option]")];
+  let visible = 0;
+  options.forEach((option) => {
+    const matches = !normalized || option.dataset.searchText.includes(normalized);
+    option.hidden = !matches;
+    if (matches) visible += 1;
+  });
+  const empty = picker.querySelector("[data-picker-empty]");
+  if (empty) empty.hidden = visible > 0;
+  return options.filter((option) => !option.hidden);
+}
+
+function openPicker(picker) {
+  if (!picker) return;
+  closeAllPickers(picker);
+  const popover = picker.querySelector("[data-picker-popover]");
+  const trigger = picker.querySelector("[data-action='toggle-picker']");
+  const search = picker.querySelector("[data-picker-search]");
+  if (!popover || !trigger || !search) return;
+  popover.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  search.value = "";
+  filterPicker(picker);
+  requestAnimationFrame(() => search.focus());
+}
+
+function pickerSelectionValues(picker) {
+  return [...picker.querySelectorAll("[data-picker-hidden] [data-picker-value]")].map((input) => input.value).filter(Boolean);
+}
+
+function pickerOptionLabel(picker, value) {
+  const option = [...picker.querySelectorAll("[data-picker-option]")].find((entry) => entry.dataset.value === value);
+  return option?.dataset.label ?? `Unavailable · ${value}`;
+}
+
+function orderedPickerSelectionMarkup(values, labelForValue) {
+  if (!values.length) return '<div class="picker-selected-items" data-picker-selected-items hidden></div>';
+  return `<div class="picker-selected-items" data-picker-selected-items role="group" aria-label="Selected items in order" aria-live="polite"><div class="picker-selected-heading"><span>Selected order</span><small>Use the arrows to reorder</small></div><ol>${values.map((value, index) => {
+    const label = labelForValue(value);
+    return `<li data-picker-selected-value="${escapeAttr(value)}"><span class="picker-order-number" aria-hidden="true">${index + 1}</span><span class="picker-selected-label">${escapeHtml(label)}</span><span class="picker-order-actions"><button type="button" data-action="move-picker-selection" data-value="${escapeAttr(value)}" data-direction="up" aria-label="Move ${escapeAttr(label)} up"${index === 0 ? " disabled" : ""}>↑</button><button type="button" data-action="move-picker-selection" data-value="${escapeAttr(value)}" data-direction="down" aria-label="Move ${escapeAttr(label)} down"${index === values.length - 1 ? " disabled" : ""}>↓</button><button type="button" data-action="remove-picker-selection" data-value="${escapeAttr(value)}" aria-label="Remove ${escapeAttr(label)}">×</button></span></li>`;
+  }).join("")}</ol></div>`;
+}
+
+function writeOrderedPickerSelection(picker, values) {
+  const hidden = picker.querySelector("[data-picker-hidden]");
+  hidden.innerHTML = values.map((entry) => `<input type="hidden" name="${escapeAttr(picker.dataset.pickerName)}" value="${escapeAttr(entry)}" data-picker-value>`).join("");
+  const selectedSet = new Set(values);
+  picker.querySelectorAll("[data-picker-option]").forEach((option) => option.setAttribute("aria-selected", String(selectedSet.has(option.dataset.value))));
+}
+
+function updatePickerPresentation(picker) {
+  const selectedValues = pickerSelectionValues(picker);
+  const label = picker.querySelector("[data-picker-label]");
+  if (!label) return;
+  if (picker.dataset.multiple === "true") {
+    label.textContent = !selectedValues.length ? "Choose one or more" : selectedValues.length === 1 ? pickerOptionLabel(picker, selectedValues[0]) : `${selectedValues.length} selected`;
+    const current = picker.querySelector("[data-picker-selected-items]");
+    current?.replaceWith(document.createRange().createContextualFragment(orderedPickerSelectionMarkup(selectedValues, (value) => pickerOptionLabel(picker, value))));
+  } else {
+    const selected = picker.querySelector("[data-picker-option][aria-selected='true']");
+    label.textContent = selected?.querySelector("strong")?.textContent ?? "Choose an option";
+  }
+}
+
+function choosePickerOption(option) {
+  const picker = option.closest("[data-searchable-picker]");
+  if (!picker) return;
+  const multiple = picker.dataset.multiple === "true";
+  const value = option.dataset.value ?? "";
+  const hidden = picker.querySelector("[data-picker-hidden]");
+  if (multiple) {
+    const selectedValues = toggleOrderedSelection(pickerSelectionValues(picker), value);
+    writeOrderedPickerSelection(picker, selectedValues);
+  } else {
+    picker.querySelectorAll("[data-picker-option]").forEach((entry) => entry.setAttribute("aria-selected", String(entry === option)));
+    const input = hidden.querySelector("[data-picker-value]");
+    if (input) {
+      input.value = value;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+  updatePickerPresentation(picker);
+  if (!multiple) closePicker(picker, { restoreFocus: true });
+}
+
+function movePickerSelection(control) {
+  const picker = control.closest("[data-searchable-picker]");
+  if (!picker) return;
+  const values = moveOrderedSelection(pickerSelectionValues(picker), control.dataset.value, control.dataset.direction);
+  writeOrderedPickerSelection(picker, values);
+  updatePickerPresentation(picker);
+  requestAnimationFrame(() => {
+    const row = [...picker.querySelectorAll("[data-picker-selected-value]")].find((entry) => entry.dataset.pickerSelectedValue === control.dataset.value);
+    row?.querySelector(`[data-direction="${control.dataset.direction}"]`)?.focus();
+  });
+}
+
+function removePickerSelection(control) {
+  const picker = control.closest("[data-searchable-picker]");
+  if (!picker) return;
+  const values = toggleOrderedSelection(pickerSelectionValues(picker), control.dataset.value);
+  writeOrderedPickerSelection(picker, values);
+  updatePickerPresentation(picker);
+  requestAnimationFrame(() => picker.querySelector("[data-action='toggle-picker']")?.focus());
+}
+
+function handlePickerKeydown(event) {
+  const picker = event.target.closest?.("[data-searchable-picker]");
+  if (!picker) return false;
+  const trigger = event.target.closest("[data-action='toggle-picker']");
+  if (trigger && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+    event.preventDefault();
+    openPicker(picker);
+    requestAnimationFrame(() => {
+      const options = [...picker.querySelectorAll("[data-picker-option]")].filter((entry) => !entry.hidden);
+      (event.key === "ArrowUp" ? options.at(-1) : options[0])?.focus();
+    });
+    return true;
+  }
+  const search = event.target.closest("[data-picker-search]");
+  const option = event.target.closest("[data-picker-option]");
+  const visible = [...picker.querySelectorAll("[data-picker-option]")].filter((entry) => !entry.hidden);
+  if (search && event.key === "ArrowDown" && visible.length) {
+    event.preventDefault();
+    visible[0].focus();
+    return true;
+  }
+  if (search && event.key === "ArrowUp" && visible.length) {
+    event.preventDefault();
+    visible.at(-1).focus();
+    return true;
+  }
+  if (search && event.key === "Enter" && visible.length) {
+    event.preventDefault();
+    choosePickerOption(visible[0]);
+    return true;
+  }
+  if (option && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    event.preventDefault();
+    const current = visible.indexOf(option);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 : event.key === "ArrowDown" ? Math.min(current + 1, visible.length - 1) : Math.max(current - 1, 0);
+    visible[next]?.focus();
+    return true;
+  }
+  if (event.key === "Escape" && !picker.querySelector("[data-picker-popover]")?.hidden) {
+    event.preventDefault();
+    closePicker(picker, { restoreFocus: true });
+    return true;
+  }
+  return false;
+}
+
 function modalHeader(title, body = "") {
   return `<header class="modal-header"><div><p class="eyebrow">Governed operation</p><h2>${escapeHtml(title)}</h2>${body ? `<p>${escapeHtml(body)}</p>` : ""}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">×</button></header>`;
 }
 
 function formField(label, control, hint = "") {
+  if (control.includes("data-searchable-picker")) return `<fieldset class="form-field picker-form-field"><legend>${escapeHtml(label)}</legend>${control}${hint ? `<small>${escapeHtml(hint)}</small>` : ""}</fieldset>`;
   return `<label class="form-field"><span>${escapeHtml(label)}</span>${control}${hint ? `<small>${escapeHtml(hint)}</small>` : ""}</label>`;
 }
 
-function selectOptions(items, selected = "", blank = "None") {
-  return `<option value="">${escapeHtml(blank)}</option>${items.map((entry) => `<option value="${escapeAttr(entry.value ?? entry.id)}"${String(entry.value ?? entry.id) === String(selected) ? " selected" : ""}>${escapeHtml(entry.label ?? entry.name)}</option>`).join("")}`;
+function searchablePicker({ name, items, selected = "", blankLabel = "None", required = false, multiple = false, dataAttributes = "", searchLabel = "Search options" }) {
+  const id = `picker-${++pickerSequence}`;
+  const normalized = items.map((entry) => ({
+    value: String(entry.value ?? entry.id),
+    label: String(entry.label ?? entry.name),
+    detail: String(entry.detail ?? ""),
+  }));
+  const orderedSelectedValues = [...new Set((multiple ? (Array.isArray(selected) ? selected : []) : [selected]).map(String).filter((value) => multiple ? Boolean(value) : true))];
+  const selectedValues = new Set(orderedSelectedValues);
+  const options = blankLabel !== null && !multiple ? [{ value: "", label: blankLabel, detail: "" }, ...normalized] : normalized;
+  const selectedLabels = orderedSelectedValues.map((value) => normalized.find((entry) => entry.value === value)?.label ?? `Unavailable · ${value}`);
+  const display = multiple
+    ? selectedLabels.length ? selectedLabels.length === 1 ? selectedLabels[0] : `${selectedLabels.length} selected` : "Choose one or more"
+    : options.find((entry) => selectedValues.has(entry.value))?.label ?? blankLabel ?? "Choose an option";
+  const hiddenControls = multiple
+    ? orderedSelectedValues.map((value) => `<input type="hidden" name="${escapeAttr(name)}" value="${escapeAttr(value)}" data-picker-value>`).join("")
+    : `<input type="hidden" name="${escapeAttr(name)}" value="${escapeAttr(String(selected ?? ""))}" data-picker-value ${dataAttributes}>`;
+  return `<div class="searchable-picker" data-searchable-picker data-picker-name="${escapeAttr(name)}" data-multiple="${multiple}" data-required="${required}">
+    <span data-picker-hidden>${hiddenControls}</span>
+    <button class="picker-trigger" type="button" data-action="toggle-picker" aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}-list"><span data-picker-label>${escapeHtml(display)}</span><span class="picker-chevron" aria-hidden="true">⌄</span></button>
+    <div class="picker-popover" data-picker-popover hidden>
+      <label class="picker-search"><span aria-hidden="true">⌕</span><span class="visually-hidden">${escapeHtml(searchLabel)}</span><input type="search" data-picker-search role="combobox" aria-label="${escapeAttr(searchLabel)}" aria-autocomplete="list" aria-expanded="true" aria-controls="${id}-list" autocomplete="off" placeholder="${escapeAttr(searchLabel)}…"></label>
+      ${multiple ? orderedPickerSelectionMarkup(orderedSelectedValues, (value) => normalized.find((entry) => entry.value === value)?.label ?? `Unavailable · ${value}`) : ""}
+      <div class="picker-options" id="${id}-list" role="listbox"${multiple ? ' aria-multiselectable="true"' : ""}>
+        ${options.map((entry) => `<button class="picker-option" type="button" role="option" tabindex="-1" data-action="select-picker-option" data-picker-option data-value="${escapeAttr(entry.value)}" data-label="${escapeAttr(entry.label)}" data-search-text="${escapeAttr(`${entry.label} ${entry.detail}`.toLocaleLowerCase())}" aria-selected="${selectedValues.has(entry.value)}"><span class="picker-check" aria-hidden="true">✓</span><span><strong>${escapeHtml(entry.label)}</strong>${entry.detail ? `<small>${escapeHtml(entry.detail)}</small>` : ""}</span></button>`).join("")}
+      </div>
+      <p class="picker-empty" data-picker-empty hidden>No matching options</p>
+    </div>
+  </div>`;
 }
 
 function updateChrome() {
   document.querySelector("#workspace-name").textContent = state.workspace.name;
   document.querySelector("#template-count").textContent = state.templates.length;
+  document.querySelector("#base-count").textContent = state.templates.length;
   document.querySelector("#field-count").textContent = state.fields.length;
   document.querySelector("#instance-count").textContent = state.instances.length;
   document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? "Local SQLite workspace" : "Browser preview";
@@ -241,6 +478,7 @@ function renderOverview() {
   contentPanel.innerHTML = `${pageHeader(semanticName("workspace", state.workspace, { className: "heading-link" }), { subtitle: "Your live metadata workspace", actions: button("Create Template", "create-template", { primary: true, icon: "+" }) })}
     <section class="stat-grid">
       <a href="#/templates" data-route class="stat-card"><span>Templates</span><strong>${state.templates.length}</strong><small>Structure and inheritance</small></a>
+      <a href="#/bases" data-route class="stat-card"><span>Bases</span><strong>${state.templates.length}</strong><small>Live views across branches</small></a>
       <a href="#/fields" data-route class="stat-card"><span>Fields</span><strong>${state.fields.length}</strong><small>Canonical definitions</small></a>
       <a href="#/instances" data-route class="stat-card"><span>Instances</span><strong>${state.instances.length}</strong><small>Structured records</small></a>
     </section>
@@ -278,7 +516,7 @@ function renderTemplateDetail(template) {
   contentPanel.innerHTML = `${pageHeader(semanticName("template", template, { className: "heading-link" }), {
     breadcrumb,
     subtitle: template.definition || "No definition yet.",
-    actions: `${button("Edit Template", "edit-template", { id: template.id })}${button("Open Base", "open-base", { id: template.id, primary: true, icon: "▦" })}`,
+    actions: `${button("Edit Template", "edit-template", { id: template.id })}${button("Define Child Template", "create-child-template", { id: template.id, icon: "+" })}${button("Open Base", "open-base", { id: template.id, primary: true, icon: "▦" })}`,
   })}
     <section class="detail-facts">
       <div><span>Parent</span><strong>${template.parentId ? semanticName("template", indexes.templates.get(template.parentId)) : "None · root Template"}</strong></div>
@@ -290,7 +528,7 @@ function renderTemplateDetail(template) {
       <div class="section-heading"><div><p class="eyebrow">Effective contract</p><h2>Fields in exact order</h2><p>${contract.length ? `${direct.length} defined here · ${contract.length - direct.length} inherited` : "No Fields have been added yet."}</p></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
       ${contract.length ? `<div class="contract-list">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id), direct.length)).join("")}</div>` : emptyState({ compact: true, glyph: "≡", eyebrow: "Empty contract", title: "Add the first Field", body: "Choose an existing canonical Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
     </section>
-    ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Create child", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
+    ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Define Child Template", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
     <section class="danger-zone"><div><h2>Delete this Template</h2><p>Deletion is blocked while child Templates or Instances depend on it.</p></div>${button("Delete Template", "delete-template", { id: template.id, danger: true })}</section>`;
   contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Lineage</p><h3>${collectionLabel(lineage.length, "level")}</h3><div class="lineage-list">${lineage.map((entry, index) => `<div><span>${index + 1}</span>${semanticName("template", entry)}</div>`).join("")}</div></section><section class="context-card subtle"><h3>Canonical contract</h3><p>Every label here points to one Field record. Rename any Field and this contract, every Instance editor, and every Base header refresh together.</p></section>`;
 }
@@ -342,6 +580,16 @@ function renderInstances() {
   contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Instance editing</p><h3>Structure remains live</h3><p>Values belong to stable Field IDs. Renaming a Field changes its label here without moving or rewriting the stored value.</p></section>`;
 }
 
+function renderBases() {
+  const cards = state.templates.map((template) => {
+    const scope = baseScope(state, template.id);
+    return `<article class="object-card base-card"><div class="card-top"><div><p class="eyebrow">Live Base</p><h2>${semanticName("template", template)}</h2></div><span class="base-card-icon" aria-hidden="true">▦</span></div><p>${escapeHtml(template.definition || "A live view of this Template branch.")}</p><div class="card-meta"><span>${collectionLabel(scope.instances.length, "row")}</span><span>${collectionLabel(scope.fields.length, "Field")}</span><span>${collectionLabel(scope.templates.length - 1, "descendant")}</span></div><a class="card-action" href="${escapeAttr(routeHash("base", template.id))}" data-route>Open ${escapeHtml(template.name)} Base <span>→</span></a></article>`;
+  }).join("");
+  contentPanel.innerHTML = `${pageHeader("Bases", { subtitle: "Live tabular views of every Template branch", actions: state.templates.length ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}
+    ${state.templates.length ? `<section class="card-grid base-grid">${cards}</section>` : emptyState({ glyph: "▦", eyebrow: "No Bases yet", title: "Every Template creates a Base", body: "Define your first Template and its live Base will appear here automatically.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Independent workspace</p><h3>Every branch at a glance</h3><p>Bases are first-class live views. Open them here, from a Template, or from any matching Instance.</p></section><section class="context-card subtle"><h3>Always synchronized</h3><p>Rows follow descendant Instances. Columns follow the selected Template’s effective Field contract.</p></section>`;
+}
+
 function renderInstanceDetail(instance) {
   const indexes = indexWorkspace(state);
   const template = indexes.templates.get(instance.templateId);
@@ -390,7 +638,7 @@ function renderBase(template) {
   const indexes = indexWorkspace(state);
   const columns = scope.fields;
   contentPanel.innerHTML = `${pageHeader(`${semanticName("template", template, { className: "heading-link" })}<a class="base-suffix" href="${escapeAttr(routeHash("base", template.id))}" data-route>Base</a>`, {
-    breadcrumb: `<a href="#/templates" data-route>Templates</a><span>›</span>${semanticName("template", template, { editable: false })}`,
+    breadcrumb: `<a href="#/bases" data-route>Bases</a><span>›</span>${semanticName("template", template, { editable: false })}`,
     subtitle: `${collectionLabel(scope.instances.length, "matching Instance")} across ${collectionLabel(scope.templates.length, "Template")}`,
     actions: `${button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" })}`,
   })}
@@ -437,11 +685,115 @@ function renderNotFound() {
   contextPanel.innerHTML = "";
 }
 
+function normalizedWorkspaceCatalog(value = workspaceCatalog) {
+  const workspaces = Array.isArray(value?.workspaces) ? value.workspaces : [];
+  if (workspaces.length) {
+    const activeWorkspaceId = value.activeWorkspaceId ?? state.workspace.id;
+    return {
+      activeWorkspaceId,
+      workspaces: workspaces.map((entry) => entry.id === activeWorkspaceId ? {
+        ...entry,
+        name: state.workspace.name,
+        active: true,
+        revision: state.workspace.revision,
+        summary: { templates: state.templates.length, fields: state.fields.length, instances: state.instances.length },
+      } : { ...entry, active: false }),
+    };
+  }
+  return {
+    activeWorkspaceId: state.workspace.id,
+    workspaces: [{
+      id: state.workspace.id,
+      name: state.workspace.name,
+      active: true,
+      revision: state.workspace.revision,
+      summary: { templates: state.templates.length, fields: state.fields.length, instances: state.instances.length },
+    }],
+  };
+}
+
+function workspaceSummary(descriptor) {
+  const summary = descriptor.summary ?? {};
+  return `${Number(summary.templates ?? 0)} Templates · ${Number(summary.fields ?? 0)} Fields · ${Number(summary.instances ?? 0)} Instances`;
+}
+
+function openWorkspaceManager() {
+  const catalog = normalizedWorkspaceCatalog();
+  const options = catalog.workspaces.map((entry) => ({ id: entry.id, name: entry.name, detail: `${workspaceSummary(entry)}${entry.id === catalog.activeWorkspaceId ? " · Active" : ""}` }));
+  const cards = catalog.workspaces.map((entry) => {
+    const active = entry.id === catalog.activeWorkspaceId;
+    return `<article class="workspace-card ${active ? "active" : ""}"><div class="workspace-card-mark" aria-hidden="true">${active ? "✓" : "◇"}</div><div><div class="workspace-card-title"><strong>${escapeHtml(entry.name)}</strong>${active ? '<span class="badge complete">Active</span>' : ""}</div><small>${escapeHtml(workspaceSummary(entry))} · Revision ${Number(entry.revision ?? 0)}</small></div><div class="workspace-card-actions">${button("Rename", "rename-catalog-workspace", { id: entry.id, quiet: true })}${button("Delete", "delete-catalog-workspace", { id: entry.id, danger: true, quiet: true, extra: active ? ' disabled title="Switch to another workspace before deleting this one."' : "" })}</div></article>`;
+  }).join("");
+  showModal(`${modalHeader("Workspaces", "Each workspace is a discrete local system with its own Templates, Fields, Instances, history, and database.")}
+    <div class="workspace-manager">
+      <form class="workspace-open-form" data-form="open-workspace">
+        ${formField("Open workspace", searchablePicker({ name: "workspaceId", items: options, selected: catalog.activeWorkspaceId, blankLabel: null, required: true, searchLabel: "Search workspaces" }), "Selecting a workspace never merges or shares its data.")}
+        <button class="button primary" type="submit">Open</button>
+      </form>
+      <div class="workspace-manager-heading"><div><p class="eyebrow">Local systems</p><h3>${collectionLabel(catalog.workspaces.length, "workspace")}</h3></div>${button("New Workspace", "create-catalog-workspace", { icon: "+" })}</div>
+      <div class="workspace-card-list">${cards}</div>
+    </div>`, { label: "Manage workspaces", wide: true });
+}
+
+function openCreateWorkspaceForm() {
+  showModal(`${modalHeader("New Workspace", "Create a completely empty system that shares no data with any other workspace.")}<form class="modal-form" data-form="create-workspace">${formField("Workspace name", '<input name="name" required autocomplete="off" autofocus placeholder="Name this workspace">', "The new workspace starts with 0 Templates, 0 Fields, and 0 Instances.")}<div class="isolation-note"><span aria-hidden="true">◇</span><p><strong>Discrete by design</strong><small>Its database, schema, records, and history remain separate.</small></p></div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Create Empty Workspace</button></div></form>`, { label: "Create workspace" });
+}
+
+function openRenameWorkspaceForm(workspaceId) {
+  const descriptor = normalizedWorkspaceCatalog().workspaces.find((entry) => entry.id === workspaceId);
+  if (!descriptor) return;
+  showModal(`${modalHeader("Rename Workspace", "The display name changes everywhere within this workspace without moving or merging its data.")}<form class="modal-form" data-form="rename-catalog-workspace" data-workspace-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor.revision ?? 0)}">${formField("Workspace name", `<input name="name" required autocomplete="off" autofocus value="${escapeAttr(descriptor.name)}">`)}<div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Rename Workspace</button></div></form>`, { label: "Rename workspace" });
+}
+
+async function applyWorkspaceLifecycle(action, success) {
+  if (busy) return;
+  busy = true;
+  try {
+    const result = await action();
+    state = normalizeWorkspaceState(result.state);
+    workspaceCatalog = normalizedWorkspaceCatalog(result.catalog);
+    auditReport = null;
+    closeModal({ restoreFocus: false });
+    window.history.replaceState({}, "", "#/home");
+    route = parseRouteHash(window.location.hash);
+    render();
+    toast(success);
+    for (const warning of result.warnings ?? []) {
+      toast(typeof warning === "string" ? warning : warning.message ?? String(warning), "warning");
+    }
+  } catch (error) {
+    toast(error.message ?? String(error), "error");
+  } finally {
+    busy = false;
+  }
+}
+
+async function openCatalogWorkspace(workspaceId) {
+  if (!runtime.desktop) throw new WorkspaceError("Multiple persistent workspaces are available in the installed desktop application.");
+  if (workspaceId === normalizedWorkspaceCatalog().activeWorkspaceId) return closeModal();
+  return applyWorkspaceLifecycle(() => openWorkspace(workspaceId), "Workspace opened. Its data remains isolated from every other workspace.");
+}
+
+async function reviewWorkspaceDeletion(workspaceId) {
+  if (!runtime.desktop || busy) return;
+  busy = true;
+  try {
+    const preview = await previewDeleteWorkspace(workspaceId);
+    const descriptor = preview.workspace ?? normalizedWorkspaceCatalog().workspaces.find((entry) => entry.id === workspaceId);
+    const counts = preview.counts ?? {};
+    showModal(`${modalHeader(`Delete ${descriptor?.name ?? "Workspace"}`, "Deleting a workspace removes its separate database and cannot be undone.")}<div class="impact-review"><p class="eyebrow">Entire isolated workspace</p><div class="impact-grid workspace-impact"><div><strong>${Number(counts.templates ?? 0)}</strong><span>Templates</span></div><div><strong>${Number(counts.fields ?? 0)}</strong><span>Fields</span></div><div><strong>${Number(counts.instances ?? 0)}</strong><span>Instances</span></div><div><strong>${Number(counts.auditEntries ?? 0)}</strong><span>History</span></div></div>${(preview.warnings ?? []).map((warning) => `<div class="warning-list"><p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? String(warning))}</p></div>`).join("")}${(preview.blockers ?? []).length ? `<div class="blocker-list"><strong>This workspace cannot be deleted</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? String(blocker))}</p>`).join("")}</div>` : `<label class="confirmation-field"><span>Type the workspace ID to confirm</span><input data-workspace-delete-confirmation autocomplete="off" placeholder="${escapeAttr(workspaceId)}"><small>${escapeHtml(workspaceId)}</small></label>`}</div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Cancel</button>${preview.allowed !== false ? `<button class="button danger" type="button" data-action="confirm-delete-catalog-workspace" data-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor?.revision ?? 0)}" disabled>Delete Workspace</button>` : ""}</div>`, { label: "Delete workspace" });
+  } catch (error) {
+    toast(error.message ?? String(error), "error");
+  } finally {
+    busy = false;
+  }
+}
+
 function render() {
   if (!routeExists(state, route)) route = { kind: OBJECT_KINDS.WORKSPACE, id: "home" };
   updateChrome();
   if (route.kind === OBJECT_KINDS.WORKSPACE) {
-    ({ home: renderOverview, templates: renderTemplates, fields: renderFields, instances: renderInstances, history: renderHistory }[route.id] ?? renderOverview)();
+    ({ home: renderOverview, templates: renderTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, history: renderHistory }[route.id] ?? renderOverview)();
   } else if (route.kind === OBJECT_KINDS.TEMPLATE) {
     const object = objectByKind(state, "template", route.id); object ? renderTemplateDetail(object) : renderNotFound();
   } else if (route.kind === OBJECT_KINDS.BASE) {
@@ -466,8 +818,8 @@ function openTemplateForm(template = null, parentId = "") {
     <form class="modal-form" data-form="template" data-id="${escapeAttr(template?.id ?? "")}">
       ${formField("Name", `<input name="name" value="${escapeAttr(template?.name ?? "")}" required autocomplete="off" autofocus>`, "The visible name may be changed from any Template link later.")}
       ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(template?.definition ?? "")}</textarea>`, "State what this datatype represents.")}
-      ${formField("Parent Template", `<select name="parentTemplateId" data-template-parent>${selectOptions(state.templates.filter((entry) => entry.id !== template?.id).map((entry) => ({ id: entry.id, name: entry.name })), selectedParent, "None · create a root Template")}</select>`, "A child inherits its parent’s Field contract.")}
-      <div data-naming-field ${showNaming ? "" : "hidden"}>${formField("Root naming convention", `<select name="namingConvention" required>${selectOptions(NAMING_CONVENTIONS, root?.namingConvention ?? template?.namingConvention ?? "unique", "Choose a convention")}</select>`, "Descendants inherit this convention.")}</div>
+      ${formField("Parent Template", searchablePicker({ name: "parentTemplateId", items: state.templates.filter((entry) => entry.id !== template?.id), selected: selectedParent, blankLabel: "None · create a root Template", dataAttributes: "data-template-parent", searchLabel: "Search Templates" }), "A child inherits its parent’s Field contract.")}
+      <div data-naming-field ${showNaming ? "" : "hidden"}>${formField("Root naming convention", searchablePicker({ name: "namingConvention", items: NAMING_CONVENTIONS, selected: root?.namingConvention ?? template?.namingConvention ?? "unique", blankLabel: null, required: true, searchLabel: "Search naming conventions" }), "Descendants inherit this convention.")}</div>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Template" : "Create Template" });
 }
@@ -477,7 +829,7 @@ function openFieldForm(field = null, attachTemplateId = "") {
   showModal(`${modalHeader(editing ? "Edit Field" : "Create Field", editing ? "One canonical edit will appear everywhere this Field is used." : "Define one reusable property for the Registry.")}
     <form class="modal-form" data-form="field" data-id="${escapeAttr(field?.id ?? "")}" data-attach-template-id="${escapeAttr(attachTemplateId)}">
       ${formField("Name", `<input name="name" value="${escapeAttr(field?.name ?? "")}" required autocomplete="off" autofocus>`, "Names remain globally synchronized by stable Field ID.")}
-      <div class="form-grid">${formField("Field type", `<select name="fieldType" required>${selectOptions(FIELD_TYPES, field?.type ?? "text", "Choose type")}</select>`)}${formField("Role", `<select name="role" required>${selectOptions(FIELD_ROLES, field?.role ?? "ordinary", "Choose role")}</select>`)}</div>
+      <div class="form-grid">${formField("Field type", searchablePicker({ name: "fieldType", items: FIELD_TYPES, selected: field?.type ?? "text", blankLabel: null, required: true, searchLabel: "Search Field Types" }))}${formField("Role", searchablePicker({ name: "role", items: FIELD_ROLES, selected: field?.role ?? "ordinary", blankLabel: null, required: true, searchLabel: "Search Field Roles" }))}</div>
       ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(field?.definition ?? "")}</textarea>`, "The definition governs meaning wherever the Field appears.")}
       <label class="check-field"><input type="checkbox" name="required" ${field?.required ? "checked" : ""}><span><strong>Required value</strong><small>Instances must supply a value before completion.</small></span></label>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
@@ -493,7 +845,7 @@ function openInstanceForm(instance = null, templateId = "") {
   showModal(`${modalHeader(editing ? "Edit Instance" : "Create Instance", editing ? "Rename, reclassify, or update its notes." : "Choose the Template contract this record will follow.")}
     <form class="modal-form" data-form="instance" data-id="${escapeAttr(instance?.id ?? "")}">
       <div data-instance-name-field>${formField("Name", `<input name="name" value="${escapeAttr(instance?.name ?? "")}" ${generated ? "disabled" : "required"} autocomplete="off" autofocus placeholder="${generated ? "Generated when committed" : "Enter a unique name"}">`, generated ? "This Template branch generates names. You can rename the committed Instance later." : "The name can be edited from any Instance link later.")}</div>
-      ${formField("Template", `<select name="templateId" data-instance-template required>${selectOptions(state.templates, selectedTemplateId, "Choose a Template")}</select>`, editing ? "Changing this reclassifies the Instance after impact review." : "Fields are inherited from this Template.")}
+      ${formField("Template", searchablePicker({ name: "templateId", items: state.templates, selected: selectedTemplateId, blankLabel: "Choose a Template", required: true, dataAttributes: "data-instance-template", searchLabel: "Search Templates" }), editing ? "Changing this reclassifies the Instance after impact review." : "Fields are inherited from this Template.")}
       ${formField("Notes", `<textarea name="notes" rows="5">${escapeHtml(instance?.notes ?? "")}</textarea>`, "Narrative context that does not belong in a structured Field.")}
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Instance" : "Create Instance" });
@@ -506,7 +858,7 @@ function openAddFieldForm(templateId) {
     openFieldForm(null, templateId);
     return;
   }
-  showModal(`${modalHeader("Add Field to Template", "Reuse a canonical Field without duplicating its identity.")}<form class="modal-form" data-form="add-field" data-template-id="${escapeAttr(templateId)}">${formField("Field", `<select name="fieldId" required>${selectOptions(available, "", "Choose a Field")}</select>`, "Inherited Fields are already part of the effective contract.")}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review addition</button></div></form>`, { label: "Add Field" });
+  showModal(`${modalHeader("Add Field to Template", "Reuse a canonical Field without duplicating its identity.")}<form class="modal-form" data-form="add-field" data-template-id="${escapeAttr(templateId)}">${formField("Field", searchablePicker({ name: "fieldId", items: available.map((entry) => ({ ...entry, detail: entry.definition })), selected: "", blankLabel: "Choose a Field", required: true, searchLabel: "Search Fields" }), "Inherited Fields are already part of the effective contract.")}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review addition</button></div></form>`, { label: "Add Field" });
 }
 
 function updateInstanceNaming(form, templateId) {
@@ -529,12 +881,12 @@ function openValueForm(instanceId, fieldId) {
   if (!field) return;
   let control = "";
   if (field.type === "checkbox") {
-    control = `<select name="value"><option value="false" ${!value ? "selected" : ""}>No</option><option value="true" ${value ? "selected" : ""}>Yes</option></select>`;
+    control = searchablePicker({ name: "value", items: [{ value: "false", label: "No" }, { value: "true", label: "Yes" }], selected: String(Boolean(value)), blankLabel: null, required: true, searchLabel: "Search choices" });
   } else if (field.type === "link") {
-    control = `<select name="value">${selectOptions(state.instances.filter((entry) => entry.id !== instanceId), value, "No link")}</select>`;
+    control = searchablePicker({ name: "value", items: state.instances.filter((entry) => entry.id !== instanceId), selected: value ?? "", blankLabel: "No link", searchLabel: "Search Instances" });
   } else if (field.type === "linkList") {
-    const selected = new Set(Array.isArray(value) ? value : []);
-    control = state.instances.filter((entry) => entry.id !== instanceId).length ? `<div class="choice-list">${state.instances.filter((entry) => entry.id !== instanceId).map((entry) => `<label><input type="checkbox" name="links" value="${escapeAttr(entry.id)}" ${selected.has(entry.id) ? "checked" : ""}><span>${escapeHtml(entry.name)}</span></label>`).join("")}</div>` : '<p class="quiet-copy">No other Instances are available to link.</p>';
+    const availableInstances = state.instances.filter((entry) => entry.id !== instanceId);
+    control = availableInstances.length ? searchablePicker({ name: "links", items: availableInstances, selected: Array.isArray(value) ? value : [], blankLabel: null, multiple: true, searchLabel: "Search Instances" }) : '<p class="quiet-copy">No other Instances are available to link.</p>';
   } else if (["textList", "numberList"].includes(field.type)) {
     control = `<textarea name="value" rows="5" placeholder="One item per line">${escapeHtml(Array.isArray(value) ? value.join("\n") : "")}</textarea>`;
   } else if (field.type === "number") {
@@ -550,14 +902,16 @@ function openValueForm(instanceId, fieldId) {
 }
 
 function openSearch() {
-  showModal(`${modalHeader("Find anything", "Templates, Fields, and Instances share one navigable search.")}<div class="search-dialog"><label class="search-input"><span aria-hidden="true">⌕</span><input id="search-query" autocomplete="off" placeholder="Type a name or definition…" autofocus></label><div id="search-results" class="search-results"><p class="quiet-copy">Begin typing to search this workspace.</p></div></div>`, { label: "Search workspace", wide: true });
+  showModal(`${modalHeader("Find anything", "Templates, Fields, and Instances share one navigable search.")}<div class="search-dialog"><label class="search-input"><span aria-hidden="true">⌕</span><span class="visually-hidden">Search Templates, Fields, and Instances</span><input id="search-query" autocomplete="off" placeholder="Type a name or definition…" autofocus></label><div id="search-results" class="search-results"><p class="quiet-copy" role="status" aria-live="polite">Begin typing to search this workspace.</p><div role="list" aria-label="Search results"></div></div></div>`, { label: "Search workspace", wide: true });
 }
 
 function renderSearchResults(query) {
   const container = document.querySelector("#search-results");
   if (!container) return;
   const results = searchWorkspace(state, query);
-  container.innerHTML = !query.trim() ? '<p class="quiet-copy">Begin typing to search this workspace.</p>' : results.length ? results.map((entry) => `<div class="search-result"><span class="search-result-icon">${objectIcon(entry.kind)}</span><span>${semanticName(entry.kind, entry)}<small>${escapeHtml(entry.kind)}${entry.definition ? ` · ${escapeHtml(entry.definition)}` : ""}</small></span><span aria-hidden="true">→</span></div>`).join("") : '<p class="quiet-copy">No matching objects.</p>';
+  const list = results.map((entry) => `<div class="search-result" role="listitem"><span class="search-result-icon">${objectIcon(entry.kind)}</span><span>${semanticName(entry.kind, entry)}<small>${escapeHtml(entry.kind)}${entry.definition ? ` · ${escapeHtml(entry.definition)}` : ""}</small></span><span aria-hidden="true">→</span></div>`).join("");
+  const status = !query.trim() ? "Begin typing to search this workspace." : results.length ? `${collectionLabel(results.length, "result")}.` : "No matching objects.";
+  container.innerHTML = `<p class="${results.length ? "visually-hidden" : "quiet-copy"}" role="status" aria-live="polite">${escapeHtml(status)}</p><div role="list" aria-label="Search results">${list}</div>`;
 }
 
 function inlineRename(link) {
@@ -634,6 +988,7 @@ async function commitOperation(operation, options = {}) {
   try {
     const result = runtime.desktop ? await commitWorkspaceOperation(operation, state.workspace.revision) : applyLocalOperation(state, operation);
     state = normalizeWorkspaceState(result);
+    if (runtime.desktop) workspaceCatalog = normalizedWorkspaceCatalog(await listWorkspaces());
     runtime.persistent = runtime.desktop;
     closeModal({ restoreFocus: false });
     render();
@@ -650,6 +1005,7 @@ async function commitOperation(operation, options = {}) {
 async function refreshFromRepository() {
   if (!runtime.desktop) return;
   state = normalizeWorkspaceState(await loadWorkspace());
+  workspaceCatalog = normalizedWorkspaceCatalog(await listWorkspaces());
   render();
 }
 
@@ -717,6 +1073,24 @@ function operationFromForm(form) {
 
 async function handleForm(form) {
   if (form.classList.contains("inline-name-editor")) return submitInlineRename(form);
+  const missingPicker = [...form.querySelectorAll("[data-searchable-picker][data-required='true']")].find((picker) => ![...picker.querySelectorAll("[data-picker-value]")].some((input) => input.value !== ""));
+  if (missingPicker) {
+    missingPicker.querySelector("[data-action='toggle-picker']")?.focus();
+    throw new WorkspaceError("Choose an option before continuing.");
+  }
+  if (form.dataset.form === "open-workspace") return openCatalogWorkspace(String(new FormData(form).get("workspaceId") ?? ""));
+  if (form.dataset.form === "create-workspace") {
+    const name = String(new FormData(form).get("name") ?? "").trim();
+    if (!name) throw new WorkspaceError("A workspace name is required.");
+    if (!runtime.desktop) throw new WorkspaceError("Multiple persistent workspaces are available in the installed desktop application.");
+    return applyWorkspaceLifecycle(() => createWorkspace(name), `Created the empty workspace “${name}”.`);
+  }
+  if (form.dataset.form === "rename-catalog-workspace") {
+    const name = String(new FormData(form).get("name") ?? "").trim();
+    if (!name) throw new WorkspaceError("A workspace name is required.");
+    if (!runtime.desktop) throw new WorkspaceError("Workspace catalogue changes require the installed desktop application.");
+    return applyWorkspaceLifecycle(() => renameWorkspace(form.dataset.workspaceId, name, Number(form.dataset.revision)), `Renamed the workspace to “${name}”.`);
+  }
   const operation = operationFromForm(form);
   if (!operation.name && ["createTemplate", "updateTemplate", "createField", "updateField"].includes(operation.kind)) throw new WorkspaceError("A name is required.");
   if (!operation.name && operation.kind === "createInstance") {
@@ -747,6 +1121,24 @@ async function handleForm(form) {
 async function handleAction(target) {
   const action = target.dataset.action;
   const id = target.dataset.id;
+  if (action === "toggle-picker") {
+    const picker = target.closest("[data-searchable-picker]");
+    const open = target.getAttribute("aria-expanded") === "true";
+    open ? closePicker(picker, { restoreFocus: true }) : openPicker(picker);
+    return;
+  }
+  if (action === "select-picker-option") return choosePickerOption(target);
+  if (action === "move-picker-selection") return movePickerSelection(target);
+  if (action === "remove-picker-selection") return removePickerSelection(target);
+  if (action === "manage-workspaces") return openWorkspaceManager();
+  if (action === "create-catalog-workspace") return openCreateWorkspaceForm();
+  if (action === "rename-catalog-workspace") return openRenameWorkspaceForm(id);
+  if (action === "delete-catalog-workspace") return reviewWorkspaceDeletion(id);
+  if (action === "confirm-delete-catalog-workspace") {
+    const confirmation = modalLayer.querySelector("[data-workspace-delete-confirmation]")?.value ?? "";
+    if (confirmation !== id) return;
+    return applyWorkspaceLifecycle(() => deleteWorkspace(id, Number(target.dataset.revision), confirmation), "Workspace deleted. Other workspaces were not changed.");
+  }
   if (action === "close-modal") return closeModal();
   if (action === "cancel-inline-rename") return render();
   if (action === "create-template") return openTemplateForm();
@@ -784,6 +1176,7 @@ async function handleAction(target) {
 }
 
 document.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-searchable-picker]")) closeAllPickers();
   const renameHint = event.target.closest(".rename-hint");
   if (renameHint) { event.preventDefault(); event.stopPropagation(); inlineRename(renameHint.closest("[data-inline-rename]")); return; }
   const action = event.target.closest("[data-action]");
@@ -803,6 +1196,7 @@ document.addEventListener("dblclick", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (handlePickerKeydown(event)) return;
   if (trapModalFocus(event)) return;
   if (event.ctrlKey && event.key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
   if (event.key === "Escape" && document.activeElement?.closest?.(".inline-name-editor")) { event.preventDefault(); render(); return; }
@@ -815,6 +1209,11 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("input", (event) => {
   if (event.target.id === "search-query") renderSearchResults(event.target.value);
+  if (event.target.matches("[data-picker-search]")) filterPicker(event.target.closest("[data-searchable-picker]"), event.target.value);
+  if (event.target.matches("[data-workspace-delete-confirmation]")) {
+    const confirm = modalLayer.querySelector("[data-action='confirm-delete-catalog-workspace']");
+    if (confirm) confirm.disabled = event.target.value !== confirm.dataset.id;
+  }
 });
 
 document.addEventListener("change", (event) => {
@@ -826,9 +1225,19 @@ document.addEventListener("change", (event) => {
 });
 
 document.querySelector("#global-search").addEventListener("click", openSearch);
+document.querySelector("#workspace-switcher").addEventListener("click", openWorkspaceManager);
 document.querySelector("#new-root-template").addEventListener("click", () => openTemplateForm());
 document.querySelector("#navigate-back").addEventListener("click", () => window.history.back());
 document.querySelector("#navigate-forward").addEventListener("click", () => window.history.forward());
+sidebarResizer?.addEventListener("pointerdown", beginSidebarResize);
+sidebarResizer?.addEventListener("keydown", (event) => {
+  const current = Number(sidebarResizer.getAttribute("aria-valuenow")) || 268;
+  const step = event.shiftKey ? 32 : 12;
+  const width = event.key === "Home" ? SIDEBAR_MIN : event.key === "End" ? SIDEBAR_MAX : event.key === "ArrowLeft" ? current - step : event.key === "ArrowRight" ? current + step : null;
+  if (width === null) return;
+  event.preventDefault();
+  setSidebarWidth(width);
+});
 document.querySelector("#theme-toggle").addEventListener("click", () => {
   const current = document.documentElement.dataset.theme;
   document.documentElement.dataset.theme = current === "light" ? "dark" : "light";
@@ -838,13 +1247,16 @@ document.querySelector("#theme-toggle").addEventListener("click", () => {
 window.addEventListener("hashchange", () => { route = parseRouteHash(window.location.hash); render(); });
 
 async function bootstrap() {
+  setSidebarWidth(localStorage.getItem(SIDEBAR_STORAGE_KEY) || 268, { persist: false });
   document.documentElement.dataset.theme = localStorage.getItem("mks-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
   try {
     if (runtime.desktop) {
       state = normalizeWorkspaceState(await loadWorkspace());
+      workspaceCatalog = normalizedWorkspaceCatalog(await listWorkspaces());
       runtime.persistent = true;
     } else {
       state = emptyWorkspaceState();
+      workspaceCatalog = normalizedWorkspaceCatalog();
     }
     runtime.ready = true;
   } catch (error) {

@@ -21,6 +21,29 @@ export const NAMING_CONVENTIONS = Object.freeze([
   { value: "generated", label: "Generated names" },
 ]);
 
+/** Toggle one value while preserving the established order of every other selection. */
+export function toggleOrderedSelection(values, value) {
+  const ordered = [...new Set((Array.isArray(values) ? values : []).map(String).filter(Boolean))];
+  const target = String(value ?? "");
+  if (!target) return ordered;
+  const index = ordered.indexOf(target);
+  if (index >= 0) ordered.splice(index, 1);
+  else ordered.push(target);
+  return ordered;
+}
+
+/** Move an existing selection by one position without sorting or changing its identity. */
+export function moveOrderedSelection(values, value, direction) {
+  const ordered = [...new Set((Array.isArray(values) ? values : []).map(String).filter(Boolean))];
+  const index = ordered.indexOf(String(value ?? ""));
+  if (index < 0) return ordered;
+  const offset = direction === "up" || Number(direction) < 0 ? -1 : 1;
+  const destination = Math.min(ordered.length - 1, Math.max(0, index + offset));
+  if (destination === index) return ordered;
+  [ordered[index], ordered[destination]] = [ordered[destination], ordered[index]];
+  return ordered;
+}
+
 export class WorkspaceError extends Error {
   constructor(message) {
     super(message);

@@ -1,0 +1,1712 @@
+use crate::repository::{
+    AuditReport, ImpactPreview, Operation, OperationResult, Repository, RepositoryError,
+    WorkspaceState, WorkspaceSummary,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+
+const CATALOG_VERSION: i64 = 1;
+const CATALOG_FILE: &str = "workspace-catalog.json";
+const LEGACY_V3_DATABASE: &str = "metadata-knowledge-system-v3.sqlite3";
+const WORKSPACES_DIRECTORY: &str = "workspaces";
+
+#[derive(Debug, Error)]
+pub enum WorkspaceManagerError {
+    #[error("Workspace repository error: {0}")]
+    Repository(#[from] RepositoryError),
+    #[error("Workspace storage error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Workspace catalog is invalid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Governance(String),
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDescriptor {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub revision: i64,
+    pub summary: WorkspaceSummary,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceCatalog {
+    pub active_workspace_id: String,
+    pub workspaces: Vec<WorkspaceDescriptor>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLifecycleResult {
+    pub catalog: WorkspaceCatalog,
+    pub state: WorkspaceState,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDeleteCounts {
+    pub templates: i64,
+    pub fields: i64,
+    pub instances: i64,
+    pub audit_entries: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDeletePreview {
+    pub allowed: bool,
+    pub destructive: bool,
+    pub workspace: WorkspaceDescriptor,
+    pub counts: WorkspaceDeleteCounts,
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredCatalog {
+    version: i64,
+    active_workspace_id: String,
+    workspace_ids: Vec<String>,
+}
+
+pub struct WorkspaceManager {
+    workspaces_directory: PathBuf,
+    catalog_path: PathBuf,
+    catalog: StoredCatalog,
+    repository: Repository,
+    #[cfg(test)]
+    fail_next_delete_cleanup: bool,
+}
+
+impl WorkspaceManager {
+    pub fn open(app_data_directory: PathBuf) -> Result<Self, WorkspaceManagerError> {
+        fs::create_dir_all(&app_data_directory)?;
+        let workspaces_directory = app_data_directory.join(WORKSPACES_DIRECTORY);
+        reject_symlink_if_present(&workspaces_directory, "Managed workspaces directory")?;
+        fs::create_dir_all(&workspaces_directory)?;
+        let canonical_app_data = fs::canonicalize(&app_data_directory)?;
+        let canonical_workspaces = fs::canonicalize(&workspaces_directory)?;
+        if !canonical_workspaces.starts_with(&canonical_app_data) {
+            return Err(WorkspaceManagerError::Governance(
+                "Managed workspaces directory resolves outside application data."
+                    .to_string(),
+            ));
+        }
+        let catalog_path = app_data_directory.join(CATALOG_FILE);
+
+        recover_catalog_backup(&catalog_path)?;
+        let mut catalog = if catalog_path.exists() {
+            let catalog: StoredCatalog = serde_json::from_slice(&fs::read(&catalog_path)?)?;
+            validate_catalog(&catalog)?;
+            catalog
+        } else {
+            // With no catalog, preservation wins: an interrupted staged
+            // deletion cannot be proven committed, so restore it before
+            // discovering workspace databases.
+            restore_unindexed_staging(&workspaces_directory)?;
+            let mut workspace_ids = recover_workspace_ids(&workspaces_directory)?;
+            let legacy_path = app_data_directory.join(LEGACY_V3_DATABASE);
+            reject_symlink_if_present(&legacy_path, "Legacy v3 workspace database")?;
+            let legacy_workspace_id = if legacy_path.exists() {
+                // The root v3 family is a rollback artifact. It is copied as
+                // bytes and is never opened, migrated, checkpointed, or
+                // otherwise written by the multi-workspace application.
+                let legacy_id =
+                    copy_legacy_workspace(&legacy_path, &workspaces_directory)?;
+                if !workspace_ids.iter().any(|workspace_id| workspace_id == &legacy_id) {
+                    workspace_ids.push(legacy_id.clone());
+                }
+                Some(legacy_id)
+            } else {
+                None
+            };
+            if workspace_ids.is_empty() {
+                let (_, workspace_id) =
+                    create_blank_database(&workspaces_directory, "Untitled Workspace")?;
+                workspace_ids.push(workspace_id);
+            }
+            // On the first multi-workspace launch, the v3 workspace the user
+            // was already working in remains active. Recovered additional
+            // workspace files are kept as separate, selectable entries.
+            let active_workspace_id =
+                legacy_workspace_id.unwrap_or_else(|| workspace_ids[0].clone());
+            let catalog = StoredCatalog {
+                version: CATALOG_VERSION,
+                active_workspace_id,
+                workspace_ids,
+            };
+            persist_catalog(&catalog_path, &catalog)?;
+            catalog
+        };
+
+        reconcile_deletion_staging(&workspaces_directory, &catalog)?;
+        recover_missing_legacy_catalog_entry(
+            &app_data_directory,
+            &workspaces_directory,
+            &catalog,
+        )?;
+        if recover_unindexed_catalog_entries(&workspaces_directory, &mut catalog)? {
+            persist_catalog(&catalog_path, &catalog)?;
+        }
+        validate_catalog_databases(&workspaces_directory, &catalog)?;
+        let active_path = database_path_for(&workspaces_directory, &catalog.active_workspace_id)?;
+        let repository = Repository::open(active_path)?;
+        Ok(Self {
+            workspaces_directory,
+            catalog_path,
+            catalog,
+            repository,
+            #[cfg(test)]
+            fail_next_delete_cleanup: false,
+        })
+    }
+
+    pub fn get_workspace_state(&self) -> Result<WorkspaceState, WorkspaceManagerError> {
+        Ok(self.repository.get_workspace_state()?)
+    }
+
+    pub fn list_workspaces(&self) -> Result<WorkspaceCatalog, WorkspaceManagerError> {
+        let mut workspaces = Vec::with_capacity(self.catalog.workspace_ids.len());
+        for workspace_id in &self.catalog.workspace_ids {
+            workspaces.push(self.descriptor(workspace_id)?);
+        }
+        Ok(WorkspaceCatalog {
+            active_workspace_id: self.catalog.active_workspace_id.clone(),
+            workspaces,
+        })
+    }
+
+    pub fn create_workspace(
+        &mut self,
+        name: &str,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        let name = validate_workspace_name(name)?;
+        self.ensure_unique_name(&name, None)?;
+        let (repository, workspace_id) = create_blank_database(&self.workspaces_directory, &name)?;
+
+        let mut next_catalog = self.catalog.clone();
+        next_catalog.workspace_ids.push(workspace_id.clone());
+        next_catalog.active_workspace_id = workspace_id.clone();
+        if let Err(error) = persist_catalog(&self.catalog_path, &next_catalog) {
+            drop(repository);
+            let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
+            let _ = remove_database_family(&database_path);
+            return Err(error);
+        }
+
+        self.catalog = next_catalog;
+        self.repository = repository;
+        self.lifecycle_result()
+    }
+
+    pub fn open_workspace(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        self.require_catalog_workspace(workspace_id)?;
+        if workspace_id == self.catalog.active_workspace_id {
+            return self.lifecycle_result();
+        }
+
+        let path = database_path_for(&self.workspaces_directory, workspace_id)?;
+        ensure_contained_database_file(&self.workspaces_directory, &path)?;
+        let repository = Repository::open(path)?;
+        let state = repository.get_workspace_state()?;
+        if state.workspace.id != workspace_id {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Workspace file identity mismatch for {workspace_id}. No switch was performed."
+            )));
+        }
+
+        let mut next_catalog = self.catalog.clone();
+        next_catalog.active_workspace_id = workspace_id.to_string();
+        persist_catalog(&self.catalog_path, &next_catalog)?;
+        self.catalog = next_catalog;
+        // Assignment drops the previous SQLite connection. Nothing from the
+        // former workspace remains attached to the active Repository.
+        self.repository = repository;
+        self.lifecycle_result()
+    }
+
+    pub fn rename_workspace(
+        &mut self,
+        workspace_id: &str,
+        name: &str,
+        expected_revision: i64,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        self.require_catalog_workspace(workspace_id)?;
+        let name = validate_workspace_name(name)?;
+        self.ensure_unique_name(&name, Some(workspace_id))?;
+        let operation = Operation::RenameWorkspace { name };
+
+        if workspace_id == self.catalog.active_workspace_id {
+            self.repository
+                .commit_operation(operation, expected_revision)?;
+        } else {
+            let path = database_path_for(&self.workspaces_directory, workspace_id)?;
+            ensure_contained_database_file(&self.workspaces_directory, &path)?;
+            let mut repository = Repository::open(path)?;
+            let state = repository.get_workspace_state()?;
+            if state.workspace.id != workspace_id {
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "Workspace file identity mismatch for {workspace_id}. No rename was performed."
+                )));
+            }
+            repository.commit_operation(operation, expected_revision)?;
+        }
+        self.lifecycle_result()
+    }
+
+    pub fn preview_delete_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceDeletePreview, WorkspaceManagerError> {
+        self.require_catalog_workspace(workspace_id)?;
+        let workspace = self.descriptor(workspace_id)?;
+        let path = database_path_for(&self.workspaces_directory, workspace_id)?;
+        ensure_contained_database_file(&self.workspaces_directory, &path)?;
+        let repository = Repository::open(path)?;
+        let audit_entries = repository.audit_entry_count()?;
+        let mut blockers = Vec::new();
+        if workspace_id == self.catalog.active_workspace_id {
+            blockers.push(
+                "The active workspace cannot be deleted. Open a different workspace first."
+                    .to_string(),
+            );
+        }
+        if self.catalog.workspace_ids.len() == 1 {
+            blockers.push(
+                "The final workspace cannot be deleted. Create another workspace first."
+                    .to_string(),
+            );
+        }
+        let warnings = if blockers.is_empty() {
+            vec![format!(
+                "Deleting “{}” permanently removes its separate database and audit history.",
+                workspace.name
+            )]
+        } else {
+            Vec::new()
+        };
+        Ok(WorkspaceDeletePreview {
+            allowed: blockers.is_empty(),
+            destructive: true,
+            counts: WorkspaceDeleteCounts {
+                templates: workspace.summary.templates,
+                fields: workspace.summary.fields,
+                instances: workspace.summary.instances,
+                audit_entries,
+            },
+            workspace,
+            blockers,
+            warnings,
+        })
+    }
+
+    pub fn delete_workspace(
+        &mut self,
+        workspace_id: &str,
+        expected_revision: i64,
+        confirmation_workspace_id: &str,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        if confirmation_workspace_id != workspace_id {
+            return Err(WorkspaceManagerError::Governance(
+                "Workspace deletion confirmation did not match the selected workspace."
+                    .to_string(),
+            ));
+        }
+        let preview = self.preview_delete_workspace(workspace_id)?;
+        if !preview.allowed {
+            return Err(WorkspaceManagerError::Governance(
+                preview.blockers.join(" "),
+            ));
+        }
+        if preview.workspace.revision != expected_revision {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "The workspace changed from revision {expected_revision} to {}. Preview deletion again.",
+                preview.workspace.revision
+            )));
+        }
+
+        let database_path = database_path_for(&self.workspaces_directory, workspace_id)?;
+        ensure_contained_database_file(&self.workspaces_directory, &database_path)?;
+        let staged_path = deletion_staging_path(&database_path)?;
+        move_database_family(&database_path, &staged_path)?;
+
+        let mut next_catalog = self.catalog.clone();
+        next_catalog.workspace_ids.retain(|id| id != workspace_id);
+        if let Err(error) = persist_catalog(&self.catalog_path, &next_catalog) {
+            let _ = move_database_family(&staged_path, &database_path);
+            return Err(error);
+        }
+        self.catalog = next_catalog;
+        #[cfg(test)]
+        let cleanup_result = if self.fail_next_delete_cleanup {
+            self.fail_next_delete_cleanup = false;
+            Err(WorkspaceManagerError::Governance(
+                "Injected post-commit cleanup failure.".to_string(),
+            ))
+        } else {
+            remove_database_family(&staged_path)
+        };
+        #[cfg(not(test))]
+        let cleanup_result = remove_database_family(&staged_path);
+        let warnings = cleanup_result
+            .err()
+            .map(|error| {
+                vec![format!(
+                    "Workspace deletion committed, but staged file cleanup could not finish ({error}). Cleanup will be retried at next launch."
+                )]
+            })
+            .unwrap_or_default();
+        self.lifecycle_result_with_warnings(warnings)
+    }
+
+    pub fn preview_operation(
+        &self,
+        operation: &Operation,
+    ) -> Result<ImpactPreview, WorkspaceManagerError> {
+        if let Operation::RenameWorkspace { name } = operation {
+            let name = validate_workspace_name(name)?;
+            self.ensure_unique_name(
+                &name,
+                Some(self.catalog.active_workspace_id.as_str()),
+            )?;
+        }
+        Ok(self.repository.preview_operation(operation)?)
+    }
+
+    pub fn commit_operation(
+        &mut self,
+        operation: Operation,
+        expected_revision: i64,
+    ) -> Result<OperationResult, WorkspaceManagerError> {
+        if let Operation::RenameWorkspace { name } = &operation {
+            let name = validate_workspace_name(name)?;
+            self.ensure_unique_name(
+                &name,
+                Some(self.catalog.active_workspace_id.as_str()),
+            )?;
+        }
+        Ok(self
+            .repository
+            .commit_operation(operation, expected_revision)?)
+    }
+
+    pub fn integrity_audit(&self) -> Result<AuditReport, WorkspaceManagerError> {
+        Ok(self.repository.integrity_audit()?)
+    }
+
+    pub fn export_workspace_json(&self) -> Result<String, WorkspaceManagerError> {
+        Ok(self.repository.export_workspace_json()?)
+    }
+
+    fn lifecycle_result(&self) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        self.lifecycle_result_with_warnings(Vec::new())
+    }
+
+    fn lifecycle_result_with_warnings(
+        &self,
+        warnings: Vec<String>,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        Ok(WorkspaceLifecycleResult {
+            catalog: self.list_workspaces()?,
+            state: self.get_workspace_state()?,
+            warnings,
+        })
+    }
+
+    fn descriptor(
+        &self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceDescriptor, WorkspaceManagerError> {
+        let state = if workspace_id == self.catalog.active_workspace_id {
+            self.repository.get_workspace_state()?
+        } else {
+            let path = database_path_for(&self.workspaces_directory, workspace_id)?;
+            ensure_contained_database_file(&self.workspaces_directory, &path)?;
+            let repository = Repository::open(path)?;
+            repository.get_workspace_state()?
+        };
+        if state.workspace.id != workspace_id {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Workspace file identity mismatch for {workspace_id}."
+            )));
+        }
+        Ok(WorkspaceDescriptor {
+            id: state.workspace.id,
+            name: state.workspace.name,
+            active: workspace_id == self.catalog.active_workspace_id,
+            revision: state.workspace.revision,
+            summary: state.summary,
+            created_at: state.workspace.created_at,
+            updated_at: state.workspace.updated_at,
+        })
+    }
+
+    fn require_catalog_workspace(&self, workspace_id: &str) -> Result<(), WorkspaceManagerError> {
+        validate_workspace_id(workspace_id)?;
+        if !self.catalog.workspace_ids.iter().any(|id| id == workspace_id) {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Workspace {workspace_id} is not registered in this application."
+            )));
+        }
+        Ok(())
+    }
+
+    fn ensure_unique_name(
+        &self,
+        name: &str,
+        excluded_workspace_id: Option<&str>,
+    ) -> Result<(), WorkspaceManagerError> {
+        let duplicate = self.list_workspaces()?.workspaces.into_iter().any(|workspace| {
+            Some(workspace.id.as_str()) != excluded_workspace_id
+                && workspace.name.eq_ignore_ascii_case(name)
+        });
+        if duplicate {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "A workspace named “{name}” already exists."
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn active_database_path(&self) -> Result<PathBuf, WorkspaceManagerError> {
+        database_path_for(
+            &self.workspaces_directory,
+            &self.catalog.active_workspace_id,
+        )
+    }
+}
+
+fn validate_workspace_name(name: &str) -> Result<String, WorkspaceManagerError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace name cannot be blank.".to_string(),
+        ));
+    }
+    if name.chars().count() > 120 {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace name cannot exceed 120 characters.".to_string(),
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace name cannot contain control characters.".to_string(),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn validate_workspace_id(workspace_id: &str) -> Result<(), WorkspaceManagerError> {
+    let Some(token) = workspace_id.strip_prefix("workspace_") else {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace identity is malformed.".to_string(),
+        ));
+    };
+    if token.len() != 32 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace identity is malformed.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn database_path_for(
+    workspaces_directory: &Path,
+    workspace_id: &str,
+) -> Result<PathBuf, WorkspaceManagerError> {
+    validate_workspace_id(workspace_id)?;
+    // The display name is never used in this path. Exact ID validation above
+    // makes separators and traversal components impossible.
+    Ok(workspaces_directory.join(format!("{workspace_id}.sqlite3")))
+}
+
+fn ensure_contained_database_file(
+    containing_directory: &Path,
+    database_path: &Path,
+) -> Result<(), WorkspaceManagerError> {
+    let canonical_directory = fs::canonicalize(containing_directory)?;
+    for (index, candidate) in database_family(database_path).into_iter().enumerate() {
+        let metadata = match fs::symlink_metadata(&candidate) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && index > 0 => {
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(WorkspaceManagerError::Governance(
+                    "Workspace database file is missing.".to_string(),
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(WorkspaceManagerError::Governance(
+                "Workspace database files must be regular files, never symbolic links."
+                    .to_string(),
+            ));
+        }
+        let canonical_candidate = fs::canonicalize(&candidate)?;
+        if !canonical_candidate.starts_with(&canonical_directory) {
+            return Err(WorkspaceManagerError::Governance(
+                "Workspace database files resolve outside their managed directory."
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_catalog(catalog: &StoredCatalog) -> Result<(), WorkspaceManagerError> {
+    if catalog.version != CATALOG_VERSION {
+        return Err(WorkspaceManagerError::Governance(format!(
+            "Unsupported workspace catalog version {}. Expected {CATALOG_VERSION}.",
+            catalog.version
+        )));
+    }
+    if catalog.workspace_ids.is_empty() {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace catalog cannot be empty.".to_string(),
+        ));
+    }
+    let mut unique = HashSet::new();
+    for workspace_id in &catalog.workspace_ids {
+        validate_workspace_id(workspace_id)?;
+        if !unique.insert(workspace_id.as_str()) {
+            return Err(WorkspaceManagerError::Governance(
+                "Workspace catalog contains a duplicate identity.".to_string(),
+            ));
+        }
+    }
+    if !unique.contains(catalog.active_workspace_id.as_str()) {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace catalog does not contain its active workspace.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_catalog_databases(
+    workspaces_directory: &Path,
+    catalog: &StoredCatalog,
+) -> Result<(), WorkspaceManagerError> {
+    for workspace_id in &catalog.workspace_ids {
+        let path = database_path_for(workspaces_directory, workspace_id)?;
+        if !path.is_file() {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Workspace database {workspace_id} is missing. The catalog was not changed."
+            )));
+        }
+        ensure_contained_database_file(workspaces_directory, &path)?;
+        let repository = Repository::open(path)?;
+        if repository
+            .get_workspace_state()?
+            .workspace
+            .id
+            .as_str()
+            != workspace_id.as_str()
+        {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Workspace database identity mismatch for {workspace_id}."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn recover_catalog_backup(catalog_path: &Path) -> Result<(), WorkspaceManagerError> {
+    let backup = catalog_path.with_extension("json.bak");
+    reject_symlink_if_present(catalog_path, "Workspace catalog")?;
+    reject_symlink_if_present(&backup, "Workspace catalog backup")?;
+    if !catalog_path.exists() && backup.exists() {
+        fs::rename(backup, catalog_path)?;
+    }
+    Ok(())
+}
+
+fn persist_catalog(
+    catalog_path: &Path,
+    catalog: &StoredCatalog,
+) -> Result<(), WorkspaceManagerError> {
+    validate_catalog(catalog)?;
+    let temporary = catalog_path.with_extension("json.tmp");
+    let backup = catalog_path.with_extension("json.bak");
+    reject_symlink_if_present(catalog_path, "Workspace catalog")?;
+    reject_symlink_if_present(&temporary, "Workspace catalog temporary file")?;
+    reject_symlink_if_present(&backup, "Workspace catalog backup")?;
+    if temporary.exists() {
+        fs::remove_file(&temporary)?;
+    }
+    let bytes = serde_json::to_vec_pretty(catalog)?;
+    let mut file = File::create(&temporary)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+
+    if backup.exists() {
+        fs::remove_file(&backup)?;
+    }
+    if catalog_path.exists() {
+        fs::rename(catalog_path, &backup)?;
+    }
+    if let Err(error) = fs::rename(&temporary, catalog_path) {
+        if backup.exists() {
+            let _ = fs::rename(&backup, catalog_path);
+        }
+        return Err(error.into());
+    }
+    if backup.exists() {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(())
+}
+
+fn reject_symlink_if_present(
+    path: &Path,
+    label: &str,
+) -> Result<(), WorkspaceManagerError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(WorkspaceManagerError::Governance(format!(
+                "{label} cannot be a symbolic link."
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn recover_workspace_ids(
+    workspaces_directory: &Path,
+) -> Result<Vec<String>, WorkspaceManagerError> {
+    let mut recovered = Vec::new();
+    for entry in fs::read_dir(workspaces_directory)? {
+        let path = entry?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("sqlite3") {
+            continue;
+        }
+        let Some(workspace_id) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if validate_workspace_id(workspace_id).is_err() {
+            continue;
+        }
+        ensure_contained_database_file(workspaces_directory, &path)?;
+        let repository = Repository::open(path)?;
+        if repository.get_workspace_state()?.workspace.id == workspace_id {
+            recovered.push(workspace_id.to_string());
+        }
+    }
+    recovered.sort();
+    recovered.dedup();
+    Ok(recovered)
+}
+
+fn recover_unindexed_catalog_entries(
+    workspaces_directory: &Path,
+    catalog: &mut StoredCatalog,
+) -> Result<bool, WorkspaceManagerError> {
+    let mut changed = false;
+    for workspace_id in recover_workspace_ids(workspaces_directory)? {
+        if !catalog.workspace_ids.iter().any(|known| known == &workspace_id) {
+            // Creation writes and validates the independent database before
+            // catalog publication. If the process stops at that boundary,
+            // preserving the valid stable-ID database as an inactive entry is
+            // safer than leaking or deleting it.
+            catalog.workspace_ids.push(workspace_id);
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+fn recover_missing_legacy_catalog_entry(
+    app_data_directory: &Path,
+    workspaces_directory: &Path,
+    catalog: &StoredCatalog,
+) -> Result<(), WorkspaceManagerError> {
+    let missing_ids: HashSet<_> = catalog
+        .workspace_ids
+        .iter()
+        .filter(|workspace_id| {
+            database_path_for(workspaces_directory, workspace_id)
+                .map(|path| !path.exists())
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    if missing_ids.is_empty() {
+        return Ok(());
+    }
+    let legacy_path = app_data_directory.join(LEGACY_V3_DATABASE);
+    reject_symlink_if_present(&legacy_path, "Legacy v3 workspace database")?;
+    if !legacy_path.exists() {
+        return Ok(());
+    }
+    let copied_id = copy_legacy_workspace(&legacy_path, workspaces_directory)?;
+    // If this was the missing catalog entry, copy_legacy_workspace has now
+    // restored it. If it was not, validation below will still report the
+    // unrelated missing database without mutating the rollback source.
+    let _restored_catalog_entry = missing_ids.contains(&copied_id);
+    Ok(())
+}
+
+fn staged_workspace_ids(
+    workspaces_directory: &Path,
+) -> Result<Vec<String>, WorkspaceManagerError> {
+    let mut workspace_ids = HashSet::new();
+    for entry in fs::read_dir(workspaces_directory)? {
+        let path = entry?.path();
+        let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let Some((workspace_id, remainder)) = file_name.split_once(".sqlite3.deleting") else {
+            continue;
+        };
+        if !matches!(remainder, "" | "-wal" | "-shm") {
+            continue;
+        }
+        if validate_workspace_id(workspace_id).is_ok() {
+            workspace_ids.insert(workspace_id.to_string());
+        }
+    }
+    let mut workspace_ids: Vec<_> = workspace_ids.into_iter().collect();
+    workspace_ids.sort();
+    Ok(workspace_ids)
+}
+
+fn restore_unindexed_staging(
+    workspaces_directory: &Path,
+) -> Result<(), WorkspaceManagerError> {
+    for workspace_id in staged_workspace_ids(workspaces_directory)? {
+        let database_path = database_path_for(workspaces_directory, &workspace_id)?;
+        let staged_path = deletion_staging_path(&database_path)?;
+        if database_path.exists() {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Both live and staged database files exist for {workspace_id}; neither was changed."
+            )));
+        }
+        if !staged_path.exists() {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "The staged database for {workspace_id} is incomplete; no recovery was attempted."
+            )));
+        }
+        move_database_family(&staged_path, &database_path)?;
+    }
+    Ok(())
+}
+
+fn reconcile_deletion_staging(
+    workspaces_directory: &Path,
+    catalog: &StoredCatalog,
+) -> Result<(), WorkspaceManagerError> {
+    for workspace_id in staged_workspace_ids(workspaces_directory)? {
+        let database_path = database_path_for(workspaces_directory, &workspace_id)?;
+        let staged_path = deletion_staging_path(&database_path)?;
+        if catalog.workspace_ids.iter().any(|id| id == &workspace_id) {
+            // The catalog still references this ID, so deletion was never
+            // committed. Restore the complete staged family; never discard it.
+            if database_path.exists() {
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "Both live and staged database files exist for {workspace_id}; neither was changed."
+                )));
+            }
+            if !staged_path.exists() {
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "The staged database for {workspace_id} is incomplete; no recovery was attempted."
+                )));
+            }
+            move_database_family(&staged_path, &database_path)?;
+        } else {
+            // The catalog no longer references the ID, proving the confirmed
+            // deletion committed before a crash interrupted file cleanup.
+            remove_database_family(&staged_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn create_blank_database(
+    workspaces_directory: &Path,
+    name: &str,
+) -> Result<(Repository, String), WorkspaceManagerError> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| {
+            WorkspaceManagerError::Governance(
+                "System clock cannot generate a temporary workspace path.".to_string(),
+            )
+        })?
+        .as_nanos();
+    let temporary = workspaces_directory.join(format!(
+        ".workspace-creating-{}-{stamp}.sqlite3",
+        std::process::id()
+    ));
+    let repository = match Repository::create_blank(temporary.clone(), name) {
+        Ok(repository) => repository,
+        Err(error) => {
+            let _ = remove_database_family(&temporary);
+            return Err(error.into());
+        }
+    };
+    let state = match repository.get_workspace_state() {
+        Ok(state) => state,
+        Err(error) => {
+            drop(repository);
+            let _ = remove_database_family(&temporary);
+            return Err(error.into());
+        }
+    };
+    let workspace_id = state.workspace.id;
+    if let Err(error) = validate_workspace_id(&workspace_id) {
+        drop(repository);
+        let _ = remove_database_family(&temporary);
+        return Err(error);
+    }
+    let final_path = match database_path_for(workspaces_directory, &workspace_id) {
+        Ok(path) => path,
+        Err(error) => {
+            drop(repository);
+            let _ = remove_database_family(&temporary);
+            return Err(error);
+        }
+    };
+    drop(repository);
+    if final_path.exists() {
+        remove_database_family(&temporary)?;
+        return Err(WorkspaceManagerError::Governance(
+            "Generated workspace identity already exists. No workspace was created.".to_string(),
+        ));
+    }
+    if let Err(error) = move_database_family(&temporary, &final_path) {
+        let _ = remove_database_family(&temporary);
+        return Err(error);
+    }
+    match Repository::open(final_path.clone()) {
+        Ok(repository) => Ok((repository, workspace_id)),
+        Err(error) => {
+            let _ = remove_database_family(&final_path);
+            Err(error.into())
+        }
+    }
+}
+
+fn copy_legacy_workspace(
+    legacy_path: &Path,
+    workspaces_directory: &Path,
+) -> Result<String, WorkspaceManagerError> {
+    let app_data_directory = workspaces_directory.parent().ok_or_else(|| {
+        WorkspaceManagerError::Governance(
+            "Managed workspaces directory has no application-data parent.".to_string(),
+        )
+    })?;
+    ensure_contained_database_file(app_data_directory, legacy_path)?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| {
+            WorkspaceManagerError::Governance(
+                "System clock cannot generate a temporary legacy-copy path."
+                    .to_string(),
+            )
+        })?
+        .as_nanos();
+    let copying_path = workspaces_directory.join(format!(
+        ".legacy-v3-{}-{stamp}.sqlite3.copying",
+        std::process::id()
+    ));
+    remove_database_family(&copying_path)?;
+    // Copy the closed source family strictly as bytes. Repository::open is
+    // intentionally called only on this managed staging copy, so migrations,
+    // journal-mode PRAGMAs, and checkpoints can never touch the root backup.
+    copy_database_family(legacy_path, &copying_path)?;
+    let managed_copy = match Repository::open(copying_path.clone()) {
+        Ok(repository) => repository,
+        Err(error) => {
+            let _ = remove_database_family(&copying_path);
+            return Err(error.into());
+        }
+    };
+    let copied_state = match managed_copy.get_workspace_state() {
+        Ok(state) => state,
+        Err(error) => {
+            drop(managed_copy);
+            let _ = remove_database_family(&copying_path);
+            return Err(error.into());
+        }
+    };
+    let workspace_id = copied_state.workspace.id;
+    if let Err(error) = validate_workspace_id(&workspace_id) {
+        drop(managed_copy);
+        let _ = remove_database_family(&copying_path);
+        return Err(error);
+    }
+    if let Err(error) = managed_copy.checkpoint_for_copy() {
+        drop(managed_copy);
+        let _ = remove_database_family(&copying_path);
+        return Err(error.into());
+    }
+    drop(managed_copy);
+
+    let destination = database_path_for(workspaces_directory, &workspace_id)?;
+    if destination.exists() {
+        if let Err(error) = ensure_contained_database_file(workspaces_directory, &destination) {
+            let _ = remove_database_family(&copying_path);
+            return Err(error);
+        }
+        let existing = match Repository::open(destination) {
+            Ok(repository) => repository,
+            Err(error) => {
+                let _ = remove_database_family(&copying_path);
+                return Err(error.into());
+            }
+        };
+        let existing_state = match existing.get_workspace_state() {
+            Ok(state) => state,
+            Err(error) => {
+                drop(existing);
+                let _ = remove_database_family(&copying_path);
+                return Err(error.into());
+            }
+        };
+        if existing_state.workspace.id != workspace_id {
+            drop(existing);
+            let _ = remove_database_family(&copying_path);
+            return Err(WorkspaceManagerError::Governance(format!(
+                "Managed workspace identity mismatch for legacy workspace {workspace_id}."
+            )));
+        }
+        drop(existing);
+        remove_database_family(&copying_path)?;
+        return Ok(workspace_id);
+    }
+
+    // A missing main file makes same-name WAL/SHM remnants unusable. The
+    // byte-preserved legacy family is the authoritative recovery source.
+    remove_database_family(&destination)?;
+    if let Err(error) = move_database_family(&copying_path, &destination) {
+        let _ = remove_database_family(&copying_path);
+        return Err(error);
+    }
+    let installed = match Repository::open(destination.clone()) {
+        Ok(repository) => repository,
+        Err(error) => {
+            let _ = remove_database_family(&destination);
+            return Err(error.into());
+        }
+    };
+    let installed_state = match installed.get_workspace_state() {
+        Ok(state) => state,
+        Err(error) => {
+            drop(installed);
+            let _ = remove_database_family(&destination);
+            return Err(error.into());
+        }
+    };
+    if installed_state.workspace.id != workspace_id {
+        drop(installed);
+        let _ = remove_database_family(&destination);
+        return Err(WorkspaceManagerError::Governance(
+            "Installed legacy workspace failed its stable identity check; the root backup remains unchanged."
+                .to_string(),
+        ));
+    }
+    Ok(workspace_id)
+}
+
+fn database_family(path: &Path) -> Vec<PathBuf> {
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let mut shm = path.as_os_str().to_os_string();
+    shm.push("-shm");
+    vec![path.to_path_buf(), PathBuf::from(wal), PathBuf::from(shm)]
+}
+
+fn reject_database_family_symlinks(path: &Path) -> Result<(), WorkspaceManagerError> {
+    for candidate in database_family(path) {
+        reject_symlink_if_present(&candidate, "Workspace database file")?;
+    }
+    Ok(())
+}
+
+fn move_database_family(source: &Path, destination: &Path) -> Result<(), WorkspaceManagerError> {
+    reject_database_family_symlinks(source)?;
+    reject_database_family_symlinks(destination)?;
+    if !source.is_file() {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace database file is missing or incomplete.".to_string(),
+        ));
+    }
+    let source_family = database_family(source);
+    let destination_family = database_family(destination);
+    let pairs: Vec<_> = source_family
+        .into_iter()
+        .zip(destination_family)
+        .filter(|(source, _)| source.exists())
+        .collect();
+    if pairs.is_empty() {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace database file is missing.".to_string(),
+        ));
+    }
+    if pairs.iter().any(|(_, destination)| destination.exists()) {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace destination is already occupied.".to_string(),
+        ));
+    }
+
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (source, destination) in pairs {
+        if let Err(error) = fs::rename(&source, &destination) {
+            for (original, staged) in moved.into_iter().rev() {
+                let _ = fs::rename(staged, original);
+            }
+            return Err(error.into());
+        }
+        moved.push((source, destination));
+    }
+    Ok(())
+}
+
+fn copy_database_family(source: &Path, destination: &Path) -> Result<(), WorkspaceManagerError> {
+    reject_database_family_symlinks(source)?;
+    reject_database_family_symlinks(destination)?;
+    if !source.is_file() {
+        return Err(WorkspaceManagerError::Governance(
+            "Legacy workspace database file is missing or incomplete.".to_string(),
+        ));
+    }
+    let source_family = database_family(source);
+    let destination_family = database_family(destination);
+    let pairs: Vec<_> = source_family
+        .into_iter()
+        .zip(destination_family)
+        .filter(|(source, _)| source.exists())
+        .collect();
+    if pairs.is_empty() {
+        return Err(WorkspaceManagerError::Governance(
+            "Legacy workspace database file is missing.".to_string(),
+        ));
+    }
+    if pairs.iter().any(|(_, destination)| destination.exists()) {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace copy destination is already occupied.".to_string(),
+        ));
+    }
+
+    let mut copied = Vec::new();
+    for (source, destination) in pairs {
+        if let Err(error) = fs::copy(&source, &destination) {
+            for candidate in copied {
+                let _ = fs::remove_file(candidate);
+            }
+            return Err(error.into());
+        }
+        copied.push(destination);
+    }
+    Ok(())
+}
+
+fn remove_database_family(path: &Path) -> Result<(), WorkspaceManagerError> {
+    for candidate in database_family(path) {
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => fs::remove_file(candidate)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn deletion_staging_path(database_path: &Path) -> Result<PathBuf, WorkspaceManagerError> {
+    let Some(file_name) = database_path.file_name() else {
+        return Err(WorkspaceManagerError::Governance(
+            "Workspace database path has no filename.".to_string(),
+        ));
+    };
+    let mut staged_name = file_name.to_os_string();
+    staged_name.push(".deleting");
+    Ok(database_path.with_file_name(staged_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::{Operation, CURRENT_SCHEMA_VERSION};
+    use std::hash::{Hash, Hasher};
+
+    fn temporary_app_data(label: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "mks-workspace-manager-{label}-{}-{stamp}",
+            std::process::id()
+        ))
+    }
+
+    fn create_template(manager: &mut WorkspaceManager, name: &str) -> String {
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let result = manager
+            .commit_operation(
+                Operation::CreateTemplate {
+                    name: name.to_string(),
+                    definition: String::new(),
+                    parent_template_id: None,
+                    naming_convention: "unique".to_string(),
+                },
+                revision,
+            )
+            .unwrap();
+        result
+            .state
+            .templates
+            .into_iter()
+            .find(|template| template.name == name)
+            .unwrap()
+            .id
+    }
+
+    fn create_legacy_v1_database(path: &Path) -> String {
+        let workspace_id = "workspace_11111111111111111111111111111111".to_string();
+        let connection = rusqlite::Connection::open(path).unwrap();
+        connection
+            .execute_batch(&format!(
+                "CREATE TABLE schema_migrations (
+                   version INTEGER PRIMARY KEY,
+                   name TEXT NOT NULL UNIQUE,
+                   applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 INSERT INTO schema_migrations(version,name) VALUES(1,'canonical-workspace');
+                 CREATE TABLE workspace_meta (
+                   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                   id TEXT NOT NULL UNIQUE,
+                   name TEXT NOT NULL,
+                   revision INTEGER NOT NULL DEFAULT 0,
+                   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 INSERT INTO workspace_meta(singleton,id,name) VALUES(1,'{workspace_id}','Legacy v1');
+                 CREATE TABLE templates (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                   definition TEXT NOT NULL DEFAULT '',
+                   parent_template_id TEXT REFERENCES templates(id) ON DELETE RESTRICT,
+                   naming_convention TEXT,
+                   version INTEGER NOT NULL DEFAULT 1,
+                   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 INSERT INTO templates(id,name,definition,parent_template_id,naming_convention)
+                 VALUES('template_legacy','Legacy Template','v1 record',NULL,'Unique');
+                 CREATE TABLE naming_sequences (
+                   root_template_id TEXT PRIMARY KEY REFERENCES templates(id) ON DELETE CASCADE,
+                   next_value INTEGER NOT NULL DEFAULT 1
+                 );
+                 CREATE TABLE fields (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                   field_type TEXT NOT NULL,
+                   role TEXT NOT NULL DEFAULT 'Ordinary Field',
+                   definition TEXT NOT NULL DEFAULT '',
+                   required INTEGER NOT NULL DEFAULT 0,
+                   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 CREATE TABLE template_fields (
+                   template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+                   field_id TEXT NOT NULL REFERENCES fields(id) ON DELETE CASCADE,
+                   position INTEGER NOT NULL,
+                   PRIMARY KEY (template_id, field_id)
+                 );
+                 CREATE TABLE instances (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                   template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+                   notes TEXT NOT NULL DEFAULT '',
+                   completed INTEGER NOT NULL DEFAULT 0,
+                   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 CREATE TABLE instance_values (
+                   instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+                   field_id TEXT NOT NULL REFERENCES fields(id) ON DELETE CASCADE,
+                   value_json TEXT NOT NULL,
+                   PRIMARY KEY (instance_id, field_id)
+                 );
+                 CREATE TABLE instance_links (
+                   instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+                   field_id TEXT NOT NULL REFERENCES fields(id) ON DELETE CASCADE,
+                   ordinal INTEGER NOT NULL,
+                   target_instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE RESTRICT,
+                   PRIMARY KEY (instance_id, field_id, ordinal),
+                   UNIQUE (instance_id, field_id, target_instance_id)
+                 );
+                 CREATE TABLE audit_log (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   revision INTEGER NOT NULL,
+                   operation TEXT NOT NULL,
+                   entity_kind TEXT NOT NULL,
+                   entity_id TEXT,
+                   summary TEXT NOT NULL,
+                   payload_json TEXT NOT NULL DEFAULT '{{}}',
+                   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );"
+            ))
+            .unwrap();
+        drop(connection);
+        workspace_id
+    }
+
+    fn family_fingerprint(path: &Path) -> Vec<(String, Vec<u8>, u64, SystemTime)> {
+        database_family(path)
+            .into_iter()
+            .filter(|candidate| candidate.exists())
+            .map(|candidate| {
+                let bytes = fs::read(&candidate).unwrap();
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                bytes.hash(&mut hasher);
+                let metadata = fs::metadata(&candidate).unwrap();
+                (
+                    candidate.file_name().unwrap().to_string_lossy().into_owned(),
+                    bytes,
+                    hasher.finish(),
+                    metadata.modified().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn first_catalog_workspace_is_blank_and_active_persists() {
+        let directory = temporary_app_data("first-run");
+        let first_id;
+        {
+            let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let first = manager.get_workspace_state().unwrap();
+            first_id = first.workspace.id.clone();
+            assert_eq!(
+                (
+                    first.summary.templates,
+                    first.summary.fields,
+                    first.summary.instances
+                ),
+                (0, 0, 0)
+            );
+            assert!(first.audit_entries.is_empty());
+            let second = manager.create_workspace("Second Workspace").unwrap();
+            assert_eq!(second.state.workspace.name, "Second Workspace");
+            assert_eq!(second.catalog.workspaces.len(), 2);
+            assert_ne!(second.state.workspace.id, first_id);
+        }
+        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        assert_eq!(reopened.get_workspace_state().unwrap().workspace.name, "Second Workspace");
+        assert_eq!(reopened.list_workspaces().unwrap().workspaces.len(), 2);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn interrupted_create_is_recovered_as_an_inactive_blank_workspace() {
+        let directory = temporary_app_data("create-recovery");
+        let original_id;
+        let recovered_id;
+        {
+            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            original_id = manager.get_workspace_state().unwrap().workspace.id;
+            let (repository, workspace_id) =
+                create_blank_database(&manager.workspaces_directory, "Recovered Create")
+                    .unwrap();
+            recovered_id = workspace_id;
+            assert_eq!(repository.get_workspace_state().unwrap().workspace.revision, 0);
+            drop(repository);
+            // Simulate process termination before catalog publication.
+        }
+
+        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        let catalog = reopened.list_workspaces().unwrap();
+        assert_eq!(catalog.active_workspace_id, original_id);
+        assert_eq!(catalog.workspaces.len(), 2);
+        let recovered = catalog
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == recovered_id)
+            .unwrap();
+        assert!(!recovered.active);
+        assert_eq!(
+            (
+                recovered.summary.templates,
+                recovered.summary.fields,
+                recovered.summary.instances
+            ),
+            (0, 0, 0)
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn workspaces_have_separate_databases_domain_records_links_and_audits() {
+        let directory = temporary_app_data("isolation");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let first_id = manager.get_workspace_state().unwrap().workspace.id;
+        let first_template = create_template(&mut manager, "First Only");
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let field_result = manager
+            .commit_operation(
+                Operation::CreateField {
+                    name: "First Workspace Link".to_string(),
+                    field_type: "link".to_string(),
+                    role: "ordinary".to_string(),
+                    definition: String::new(),
+                    required: false,
+                    template_id: Some(first_template.clone()),
+                    position: None,
+                },
+                revision,
+            )
+            .unwrap();
+        let link_field = field_result
+            .state
+            .fields
+            .iter()
+            .find(|field| field.name == "First Workspace Link")
+            .unwrap()
+            .id
+            .clone();
+        let revision = field_result.state.workspace.revision;
+        let source_result = manager
+            .commit_operation(
+                Operation::CreateInstance {
+                    template_id: first_template.clone(),
+                    name: "First Source".to_string(),
+                    notes: String::new(),
+                },
+                revision,
+            )
+            .unwrap();
+        let source_id = source_result
+            .state
+            .instances
+            .iter()
+            .find(|instance| instance.name == "First Source")
+            .unwrap()
+            .id
+            .clone();
+        let target_result = manager
+            .commit_operation(
+                Operation::CreateInstance {
+                    template_id: first_template,
+                    name: "First Target".to_string(),
+                    notes: String::new(),
+                },
+                source_result.state.workspace.revision,
+            )
+            .unwrap();
+        let target_id = target_result
+            .state
+            .instances
+            .iter()
+            .find(|instance| instance.name == "First Target")
+            .unwrap()
+            .id
+            .clone();
+        manager
+            .commit_operation(
+                Operation::SetInstanceValue {
+                    instance_id: source_id.clone(),
+                    field_id: link_field.clone(),
+                    value: serde_json::json!(target_id.clone()),
+                },
+                target_result.state.workspace.revision,
+            )
+            .unwrap();
+        let first_revision = manager.get_workspace_state().unwrap().workspace.revision;
+
+        let created = manager.create_workspace("Second").unwrap();
+        let second_id = created.state.workspace.id.clone();
+        assert_eq!(
+            (
+                created.state.summary.templates,
+                created.state.summary.fields,
+                created.state.summary.instances
+            ),
+            (0, 0, 0)
+        );
+        assert!(created.state.audit_entries.is_empty());
+        create_template(&mut manager, "Second Only");
+        assert_eq!(manager.get_workspace_state().unwrap().templates[0].name, "Second Only");
+
+        let first = manager.open_workspace(&first_id).unwrap();
+        assert_eq!(first.state.templates[0].name, "First Only");
+        assert_eq!(first.state.workspace.revision, first_revision);
+        assert_eq!((first.state.summary.fields, first.state.summary.instances), (1, 2));
+        let source = first
+            .state
+            .instances
+            .iter()
+            .find(|instance| instance.id == source_id)
+            .unwrap();
+        assert_eq!(
+            source
+                .values
+                .iter()
+                .find(|value| value.field_id == link_field)
+                .unwrap()
+                .value,
+            serde_json::json!(target_id)
+        );
+        assert!(first.state.templates.iter().all(|item| item.name != "Second Only"));
+        assert_ne!(
+            database_path_for(&manager.workspaces_directory, &first_id).unwrap(),
+            database_path_for(&manager.workspaces_directory, &second_id).unwrap()
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn display_names_never_control_paths_and_traversal_ids_are_rejected() {
+        let directory = temporary_app_data("safe-paths");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let created = manager.create_workspace("Projects / 2026 .. \\ West").unwrap();
+        let id = created.state.workspace.id;
+        let path = manager.active_database_path().unwrap();
+        let expected_file_name = format!("{id}.sqlite3");
+        assert_eq!(path.parent(), Some(manager.workspaces_directory.as_path()));
+        assert_eq!(
+            path.file_name().and_then(|value| value.to_str()),
+            Some(expected_file_name.as_str())
+        );
+        assert!(!path.to_string_lossy().contains("Projects"));
+        assert!(database_path_for(&manager.workspaces_directory, "../../outside").is_err());
+        assert!(manager.open_workspace("workspace_../../outside").is_err());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn deletion_is_previewed_confirmed_revision_checked_and_never_removes_active_or_last() {
+        let directory = temporary_app_data("delete");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let first_id = manager.get_workspace_state().unwrap().workspace.id;
+        let only = manager.preview_delete_workspace(&first_id).unwrap();
+        assert!(!only.allowed);
+        assert!(only.blockers.iter().any(|item| item.contains("active")));
+        assert!(only.blockers.iter().any(|item| item.contains("final")));
+
+        create_template(&mut manager, "Disposable Template");
+        let first_revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let second_id = manager.create_workspace("Keeper").unwrap().state.workspace.id;
+        let preview = manager.preview_delete_workspace(&first_id).unwrap();
+        assert!(preview.allowed && preview.destructive);
+        assert_eq!(preview.counts.templates, 1);
+        assert!(manager
+            .delete_workspace(&first_id, first_revision, &second_id)
+            .is_err());
+        assert!(manager
+            .delete_workspace(&first_id, first_revision - 1, &first_id)
+            .is_err());
+        let deleted = manager
+            .delete_workspace(&first_id, first_revision, &first_id)
+            .unwrap();
+        assert_eq!(deleted.catalog.workspaces.len(), 1);
+        assert_eq!(deleted.state.workspace.id, second_id);
+        assert!(database_path_for(&manager.workspaces_directory, &first_id)
+            .unwrap()
+            .exists()
+            == false);
+        assert!(!manager.preview_delete_workspace(&second_id).unwrap().allowed);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn post_commit_delete_cleanup_failure_returns_success_with_warning_and_retries() {
+        let directory = temporary_app_data("delete-cleanup-warning");
+        let first_id;
+        let staged_path;
+        {
+            let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+            first_id = manager.get_workspace_state().unwrap().workspace.id;
+            create_template(&mut manager, "To Be Deleted");
+            let revision = manager.get_workspace_state().unwrap().workspace.revision;
+            manager.create_workspace("Keeper").unwrap();
+            let database_path =
+                database_path_for(&manager.workspaces_directory, &first_id).unwrap();
+            staged_path = deletion_staging_path(&database_path).unwrap();
+            manager.fail_next_delete_cleanup = true;
+            let result = manager
+                .delete_workspace(&first_id, revision, &first_id)
+                .unwrap();
+            assert_eq!(result.catalog.workspaces.len(), 1);
+            assert_eq!(result.warnings.len(), 1);
+            assert!(result.warnings[0].contains("deletion committed"));
+            assert!(staged_path.exists());
+            assert!(manager.preview_delete_workspace(&first_id).is_err());
+        }
+        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        assert_eq!(reopened.list_workspaces().unwrap().workspaces.len(), 1);
+        assert!(!staged_path.exists());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn legacy_v3_workspace_is_copied_intact_and_retained_as_a_rollback_backup() {
+        let directory = temporary_app_data("legacy");
+        fs::create_dir_all(&directory).unwrap();
+        let legacy_path = directory.join(LEGACY_V3_DATABASE);
+        let legacy_id = create_legacy_v1_database(&legacy_path);
+        let source_before = family_fingerprint(&legacy_path);
+
+        let managed_path;
+        {
+            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let state = manager.get_workspace_state().unwrap();
+            assert_eq!(state.workspace.id, legacy_id);
+            assert_eq!(state.templates[0].name, "Legacy Template");
+            assert_eq!(manager.list_workspaces().unwrap().workspaces.len(), 1);
+            assert!(legacy_path.exists());
+            managed_path =
+                database_path_for(&manager.workspaces_directory, &legacy_id).unwrap();
+            assert!(managed_path.exists());
+            let managed_read_only = rusqlite::Connection::open_with_flags(
+                &managed_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let migrated_version: i64 = managed_read_only
+                .query_row(
+                    "SELECT MAX(version) FROM schema_migrations",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(migrated_version, CURRENT_SCHEMA_VERSION);
+        }
+        assert_eq!(family_fingerprint(&legacy_path), source_before);
+        remove_database_family(&managed_path).unwrap();
+        let restored = WorkspaceManager::open(directory.clone()).unwrap();
+        assert_eq!(
+            restored.get_workspace_state().unwrap().templates[0].name,
+            "Legacy Template"
+        );
+        assert!(managed_path.exists());
+        assert!(legacy_path.exists());
+        assert_eq!(family_fingerprint(&legacy_path), source_before);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn startup_reconciles_both_sides_of_the_staged_deletion_boundary() {
+        let directory = temporary_app_data("delete-recovery");
+        let first_id;
+        let second_id;
+        let first_path;
+        let first_staged;
+        {
+            let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+            first_id = manager.get_workspace_state().unwrap().workspace.id;
+            second_id = manager.create_workspace("Keeper").unwrap().state.workspace.id;
+            first_path = database_path_for(&manager.workspaces_directory, &first_id).unwrap();
+            first_staged = deletion_staging_path(&first_path).unwrap();
+            move_database_family(&first_path, &first_staged).unwrap();
+        }
+
+        // Catalog still references the staged ID: reopening restores it.
+        {
+            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            assert!(first_path.exists());
+            assert!(!first_staged.exists());
+            assert!(manager
+                .list_workspaces()
+                .unwrap()
+                .workspaces
+                .iter()
+                .any(|workspace| workspace.id == first_id));
+        }
+
+        // Catalog no longer references the staged ID: reopening completes
+        // file cleanup instead of resurrecting a confirmed deletion.
+        {
+            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            move_database_family(&first_path, &first_staged).unwrap();
+            let committed_catalog = StoredCatalog {
+                version: CATALOG_VERSION,
+                active_workspace_id: second_id.clone(),
+                workspace_ids: vec![second_id.clone()],
+            };
+            persist_catalog(&manager.catalog_path, &committed_catalog).unwrap();
+        }
+        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        assert_eq!(reopened.list_workspaces().unwrap().workspaces.len(), 1);
+        assert_eq!(reopened.get_workspace_state().unwrap().workspace.id, second_id);
+        assert!(!first_staged.exists());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn inactive_workspace_can_be_renamed_without_switching_or_cross_contamination() {
+        let directory = temporary_app_data("rename");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let first_id = manager.get_workspace_state().unwrap().workspace.id;
+        let first_revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let second_id = manager.create_workspace("Second").unwrap().state.workspace.id;
+        let result = manager
+            .rename_workspace(&first_id, "Renamed First", first_revision)
+            .unwrap();
+        assert_eq!(result.state.workspace.id, second_id);
+        assert_eq!(result.state.workspace.name, "Second");
+        assert!(result
+            .catalog
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == first_id && workspace.name == "Renamed First"));
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn active_inline_rename_is_immediately_reflected_in_the_live_catalog() {
+        let directory = temporary_app_data("inline-rename");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let first_name = manager.get_workspace_state().unwrap().workspace.name;
+        manager.create_workspace("Second").unwrap();
+        let active_id = manager.get_workspace_state().unwrap().workspace.id;
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        manager
+            .commit_operation(
+                Operation::RenameWorkspace {
+                    name: "Renamed Inline".to_string(),
+                },
+                revision,
+            )
+            .unwrap();
+        let catalog = manager.list_workspaces().unwrap();
+        assert!(catalog.workspaces.iter().any(|workspace| {
+            workspace.id == active_id && workspace.active && workspace.name == "Renamed Inline"
+        }));
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        assert!(manager
+            .commit_operation(
+                Operation::RenameWorkspace { name: first_name },
+                revision,
+            )
+            .is_err());
+        assert_eq!(
+            manager.get_workspace_state().unwrap().workspace.name,
+            "Renamed Inline"
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+}
