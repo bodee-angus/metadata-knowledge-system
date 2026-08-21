@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -20,6 +21,7 @@ pub enum RepositoryError {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldDefinition {
+    pub id: String,
     pub key: String,
     pub name: String,
     #[serde(rename = "type")]
@@ -185,6 +187,11 @@ impl Repository {
                old_value_json TEXT,
                new_value_json TEXT,
                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             CREATE TABLE IF NOT EXISTS schema_migrations (
+               version INTEGER PRIMARY KEY,
+               name TEXT NOT NULL UNIQUE,
+               applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );",
         )?;
 
@@ -194,7 +201,7 @@ impl Repository {
         if template_count == 0 {
             seed_demo_workspace(&mut connection)?;
         }
-        synchronise_alpha_field_registry(&connection)?;
+        apply_alpha_migrations(&mut connection)?;
 
         Ok(Self {
             connection,
@@ -249,8 +256,7 @@ impl Repository {
                 "{field_name} is governed by the Template and cannot be edited from an Instance."
             )));
         }
-        validate_field_value(&field_type, &value).map_err(RepositoryError::Governance)?;
-
+        let value = canonicalise_field_value(&field_type, value).map_err(RepositoryError::Governance)?;
         let next_json = serde_json::to_string(&value)?;
         let transaction = self.connection.transaction()?;
         let previous_json: String = transaction.query_row(
@@ -320,10 +326,11 @@ impl Repository {
         instance_id: &str,
         completed: bool,
     ) -> Result<WorkspaceBootstrap, RepositoryError> {
-        let bootstrap = self.bootstrap()?;
-        if completed && !bootstrap.validation.valid {
-            let missing = bootstrap
-                .validation
+        let instance = self.load_instance(instance_id)?;
+        let template = self.load_template(&instance.template_id)?;
+        let validation = validate_instance(&template.fields, &instance.values);
+        if completed && !validation.valid {
+            let missing = validation
                 .missing
                 .iter()
                 .map(|field| field.name.as_str())
@@ -360,20 +367,33 @@ impl Repository {
     }
 
     pub fn integrity_audit(&self) -> Result<AuditReport, RepositoryError> {
-        let bootstrap = self.bootstrap()?;
         let foreign_key_errors: i64 = self.connection.query_row(
             "SELECT COUNT(*) FROM pragma_foreign_key_check",
             [],
             |row| row.get(0),
         )?;
-        let ordered_fields: i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM template_fields WHERE template_id = ?1",
-            [DEMO_TEMPLATE_ID],
+        let missing_contract_values: i64 = self.connection.query_row(
+            "SELECT COUNT(*)
+             FROM instances i
+             JOIN template_fields tf ON tf.template_id = i.template_id
+             LEFT JOIN instance_values iv ON iv.instance_id = i.id AND iv.field_id = tf.field_id
+             WHERE iv.instance_id IS NULL",
+            [],
             |row| row.get(0),
         )?;
-        let value_count: i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM instance_values WHERE instance_id = ?1",
-            [DEMO_INSTANCE_ID],
+        let extraneous_contract_values: i64 = self.connection.query_row(
+            "SELECT COUNT(*)
+             FROM instance_values iv
+             JOIN instances i ON i.id = iv.instance_id
+             LEFT JOIN template_fields tf ON tf.template_id = i.template_id AND tf.field_id = iv.field_id
+             WHERE tf.field_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        let edit_boundary_errors: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM fields
+             WHERE role IN ('System Field', 'Subtype Generating Field') AND read_only = 0",
+            [],
             |row| row.get(0),
         )?;
         let incomplete_field_metadata: i64 = self.connection.query_row(
@@ -382,30 +402,46 @@ impl Repository {
             [],
             |row| row.get(0),
         )?;
-        let contract_valid = ordered_fields == value_count && ordered_fields == bootstrap.template.fields.len() as i64;
+        let instance_ids = {
+            let mut statement = self.connection.prepare("SELECT id FROM instances ORDER BY id")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut invalid_completed_instances = 0;
+        for instance_id in instance_ids {
+            let instance = self.load_instance(&instance_id)?;
+            let completed = instance.values.get("completedNote").and_then(Value::as_bool) == Some(true);
+            if completed {
+                let template = self.load_template(&instance.template_id)?;
+                if !validate_instance(&template.fields, &instance.values).valid {
+                    invalid_completed_instances += 1;
+                }
+            }
+        }
+        let contract_errors = missing_contract_values + extraneous_contract_values;
         let checks = vec![
             AuditCheck {
-                name: "Relational integrity".to_string(),
+                name: "Storage foreign keys".to_string(),
                 valid: foreign_key_errors == 0,
-                detail: format!("{foreign_key_errors} foreign-key violations"),
+                detail: format!("{foreign_key_errors} SQLite foreign-key violations"),
             },
             AuditCheck {
-                name: "Instance Field contract".to_string(),
-                valid: contract_valid,
-                detail: format!("{value_count} values for {ordered_fields} ordered Fields"),
+                name: "Instance Field contracts".to_string(),
+                valid: contract_errors == 0,
+                detail: format!("{missing_contract_values} missing and {extraneous_contract_values} extraneous values"),
             },
             AuditCheck {
                 name: "Governed edit boundary".to_string(),
-                valid: true,
-                detail: "Only Ordinary Field values and Notes are exposed to Instance commands".to_string(),
+                valid: edit_boundary_errors == 0,
+                detail: format!("{edit_boundary_errors} governed Fields are incorrectly writable"),
             },
             AuditCheck {
-                name: "Completion validation".to_string(),
-                valid: true,
-                detail: format!("{} unresolved required Fields reported", bootstrap.validation.missing.len()),
+                name: "Completion consistency".to_string(),
+                valid: invalid_completed_instances == 0,
+                detail: format!("{invalid_completed_instances} completed Instances contain blank required values"),
             },
             AuditCheck {
-                name: "Navigable Field metadata".to_string(),
+                name: "Field metadata completeness".to_string(),
                 valid: incomplete_field_metadata == 0,
                 detail: format!("{incomplete_field_metadata} Fields lack a Type, Role, introducer, or definition"),
             },
@@ -433,7 +469,7 @@ impl Repository {
             },
         )?;
         let mut statement = self.connection.prepare(
-            "SELECT f.field_key, f.name, f.field_type, f.role, f.origin, f.read_only, f.required, f.field_group, f.definition
+            "SELECT f.id, f.field_key, f.name, f.field_type, f.role, f.origin, f.read_only, f.required, f.field_group, f.definition
              FROM template_fields tf
              JOIN fields f ON f.id = tf.field_id
              WHERE tf.template_id = ?1
@@ -442,15 +478,16 @@ impl Repository {
         template.fields = statement
             .query_map([template_id], |row| {
                 Ok(FieldDefinition {
-                    key: row.get(0)?,
-                    name: row.get(1)?,
-                    field_type: row.get(2)?,
-                    role: row.get(3)?,
-                    origin: row.get(4)?,
-                    read_only: row.get(5)?,
-                    required: row.get(6)?,
-                    group: row.get(7)?,
-                    definition: row.get(8)?,
+                    id: row.get(0)?,
+                    key: row.get(1)?,
+                    name: row.get(2)?,
+                    field_type: row.get(3)?,
+                    role: row.get(4)?,
+                    origin: row.get(5)?,
+                    read_only: row.get(6)?,
+                    required: row.get(7)?,
+                    group: row.get(8)?,
+                    definition: row.get(9)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -557,6 +594,30 @@ fn ensure_field_definition_column(connection: &Connection) -> Result<(), Reposit
     Ok(())
 }
 
+fn apply_alpha_migrations(connection: &mut Connection) -> Result<(), RepositoryError> {
+    const FIELD_NAVIGATION_METADATA: i64 = 1;
+    let applied = connection
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = ?1",
+            [FIELD_NAVIGATION_METADATA],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some();
+    if applied {
+        return Ok(());
+    }
+
+    let transaction = connection.transaction()?;
+    synchronise_alpha_field_registry(&transaction)?;
+    transaction.execute(
+        "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+        params![FIELD_NAVIGATION_METADATA, "field-navigation-metadata"],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
 fn synchronise_alpha_field_registry(connection: &Connection) -> Result<(), RepositoryError> {
     for field in seed_fields() {
         connection.execute(
@@ -588,10 +649,10 @@ fn alpha_field_definition(field_key: &str) -> &'static str {
         "element" => "Records the Prime Type of the Note. This Field determines the top-level classification branch of the Note.",
         "createdBy" => "Records who created the Note.",
         "completedNote" => "Indicates whether the Note has been completed according to its intended structure.",
-        "documentDate" => "Links the Date associated with a Document.",
+        "documentDate" => "Links the date associated with a Document.",
         "documentIssuer" => "Identifies the Entity that formally produced or released a Document as an authoritative record, communication, or instruction.",
-        "acquisitionMethod" => "Explicitly connects a Document to the Acquisition Channel Instance through which it entered the system.",
-        "documentType" => "Defines the type of Document and determines the applicable Document subtype.",
+        "acquisitionMethod" => "A field that explicitly connects to instances of the Acquisition Method Controlled Term.",
+        "documentType" => "Defines the type of document.",
         "project" => "Identifies the Project to which a record pertains.",
         "freightDocumentType" => "Classifies a Freight Document according to the operational or commercial function it performs in the transportation of freight.",
         "permitNumber" => "Records the identifier assigned by an issuing authority to a permit.",
@@ -720,6 +781,23 @@ fn validate_field_value(field_type: &str, value: &Value) -> Result<(), String> {
     }
 }
 
+fn canonicalise_field_value(field_type: &str, value: Value) -> Result<Value, String> {
+    validate_field_value(field_type, &value)?;
+    if !matches!(field_type, "linkList" | "textList") || is_blank(&value) {
+        return Ok(value);
+    }
+    let mut seen = HashSet::new();
+    let values = value
+        .as_array()
+        .expect("list Field validation guarantees an array")
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|item| seen.insert((*item).to_string()))
+        .map(|item| Value::String(item.to_string()))
+        .collect::<Vec<_>>();
+    Ok(Value::Array(values))
+}
+
 fn validate_instance(fields: &[FieldDefinition], values: &Map<String, Value>) -> CompletionValidation {
     let missing = fields
         .iter()
@@ -836,6 +914,7 @@ mod tests {
         let repository = Repository::open_in_memory().unwrap();
         let fields = repository.bootstrap().unwrap().template.fields;
         assert!(fields.iter().all(|field| !field.definition.is_empty()));
+        assert!(fields.iter().all(|field| field.id.starts_with("field-")));
         assert_eq!(
             fields.iter().find(|field| field.key == "project").unwrap().origin,
             "Hypothetical Load Template"
@@ -848,9 +927,111 @@ mod tests {
         assert!(audit
             .checks
             .iter()
-            .find(|check| check.name == "Navigable Field metadata")
+            .find(|check| check.name == "Field metadata completeness")
             .unwrap()
             .valid);
+    }
+
+    #[test]
+    fn completion_validates_the_requested_instance() {
+        let mut repository = Repository::open_in_memory().unwrap();
+        repository
+            .update_instance_value(DEMO_INSTANCE_ID, "project", json!("Known Project"))
+            .unwrap();
+        repository
+            .update_instance_value(DEMO_INSTANCE_ID, "transactions", json!(["Known Transaction"]))
+            .unwrap();
+        repository
+            .connection
+            .execute(
+                "INSERT INTO instances (id, name, template_id, notes, source_name, source_kind, source_size)
+                 SELECT 'ins-demo-second', 'Second Permit', template_id, '', '', '', ''
+                 FROM instances WHERE id = ?1",
+                [DEMO_INSTANCE_ID],
+            )
+            .unwrap();
+        repository
+            .connection
+            .execute(
+                "INSERT INTO instance_values (instance_id, field_id, value_json)
+                 SELECT 'ins-demo-second', field_id, value_json FROM instance_values WHERE instance_id = ?1",
+                [DEMO_INSTANCE_ID],
+            )
+            .unwrap();
+        repository
+            .connection
+            .execute(
+                "UPDATE instance_values SET value_json = '\"\"'
+                 WHERE instance_id = 'ins-demo-second'
+                   AND field_id = (SELECT id FROM fields WHERE field_key = 'project')",
+                [],
+            )
+            .unwrap();
+
+        let error = repository
+            .set_instance_completion("ins-demo-second", true)
+            .unwrap_err();
+        assert!(error.to_string().contains("Project"));
+    }
+
+    #[test]
+    fn list_values_remove_exact_duplicates_without_reordering() {
+        let mut repository = Repository::open_in_memory().unwrap();
+        repository
+            .update_instance_value(
+                DEMO_INSTANCE_ID,
+                "transactions",
+                json!(["Expense A", "Expense A", "Expense B"]),
+            )
+            .unwrap();
+        assert_eq!(
+            repository.bootstrap().unwrap().instance.values["transactions"],
+            json!(["Expense A", "Expense B"])
+        );
+    }
+
+    #[test]
+    fn integrity_audit_detects_an_exact_contract_gap() {
+        let repository = Repository::open_in_memory().unwrap();
+        repository
+            .connection
+            .execute(
+                "DELETE FROM instance_values
+                 WHERE instance_id = ?1
+                   AND field_id = (SELECT id FROM fields WHERE field_key = 'permitNumber')",
+                [DEMO_INSTANCE_ID],
+            )
+            .unwrap();
+        let audit = repository.integrity_audit().unwrap();
+        let contract = audit
+            .checks
+            .iter()
+            .find(|check| check.name == "Instance Field contracts")
+            .unwrap();
+        assert!(!contract.valid);
+        assert!(!audit.valid);
+    }
+
+    #[test]
+    fn alpha_registry_migration_does_not_overwrite_later_edits() {
+        let mut repository = Repository::open_in_memory().unwrap();
+        repository
+            .connection
+            .execute(
+                "UPDATE fields SET definition = 'Reviewed definition' WHERE field_key = 'permitNumber'",
+                [],
+            )
+            .unwrap();
+        apply_alpha_migrations(&mut repository.connection).unwrap();
+        let definition: String = repository
+            .connection
+            .query_row(
+                "SELECT definition FROM fields WHERE field_key = 'permitNumber'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(definition, "Reviewed definition");
     }
 
     #[test]

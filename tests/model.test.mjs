@@ -45,6 +45,14 @@ test("completion validation reports unresolved required relationships", () => {
   const result = store.validate();
   assert.equal(result.valid, false);
   assert.deepEqual(result.missing.map((item) => item.name), ["Project", "Transactions"]);
+  assert.equal(result.required, 12);
+  assert.equal(result.populated, 10);
+});
+
+test("list values preserve order while removing exact duplicates", () => {
+  const store = createRecordStore();
+  store.updateValue("transactions", ["Expense A", "Expense A", "Expense B"]);
+  assert.deepEqual(store.read().values.transactions, ["Expense A", "Expense B"]);
 });
 
 test("completion cannot bypass unresolved required Fields", () => {

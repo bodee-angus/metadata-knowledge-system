@@ -11,8 +11,20 @@ export const OBJECT_KINDS = Object.freeze({
 const slug = (value) => String(value ?? "")
   .trim()
   .toLowerCase()
-  .replace(/[^a-z0-9]+/g, "-")
+  .normalize("NFKC")
+  .replace(/[^\p{L}\p{N}]+/gu, "-")
   .replace(/^-|-$/g, "");
+
+const shortHash = (value) => {
+  let hash = 0x811c9dc5;
+  for (const character of String(value ?? "").normalize("NFKC")) {
+    hash ^= character.codePointAt(0);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+};
+
+const provisionalId = (kind, name) => `${kind}-provisional-${slug(name) || "object"}-${shortHash(name)}`;
 
 const templateSummary = (name, parent, definition) => Object.freeze({
   kind: OBJECT_KINDS.TEMPLATE,
@@ -27,7 +39,7 @@ export const templateCatalogSeed = Object.freeze([
   templateSummary(
     "Base Template",
     "",
-    "Defines the universal application-managed identity, ancestry, classification, authorship, versioning, and completion state inherited by every Template and Instance.",
+    "Defines the universal System Fields and metadata structure inherited by every Template and Instance in the system.",
   ),
   templateSummary(
     "Acquisition Channel Template",
@@ -270,16 +282,16 @@ const concept = (id, name, category, definition) => Object.freeze({
 });
 
 export const schemaConcepts = Object.freeze([
-  concept("field-type-link", "Link", "Field Type", "A Field Type used when a Field stores a single internal link to another Instance."),
+  concept("field-type-link", "Link", "Field Type", "A Field Type used when a Field stores a single internal link to another Note."),
   concept("field-type-date", "Date", "Field Type", "A Field Type used when a Field stores a calendar date only."),
   concept("field-type-datetime", "Date & Time", "Field Type", "A Field Type used when a Field stores both a calendar date and a time."),
   concept("field-type-number", "Number", "Field Type", "A Field Type used when a Field stores a numeric value."),
   concept("field-type-text", "Text", "Field Type", "A Field Type used when a Field stores ordinary text."),
   concept("field-type-checkbox", "Checkbox", "Field Type", "A Field Type used when a Field stores a boolean value of true or false."),
   concept("field-type-text-list", "List of Text", "Field Type", "A Field Type used when a Field stores multiple text values."),
-  concept("field-type-link-list", "List of Links", "Field Type", "A Field Type used when a Field stores multiple internal links to other Instances."),
+  concept("field-type-link-list", "List of Links", "Field Type", "A Field Type used when a Field stores multiple internal links to other Notes."),
   concept("field-role-system", "System Field", "Field Role", "A Field Role used for Fields that govern the structure and operation of the system itself."),
-  concept("field-role-ordinary", "Ordinary Field", "Field Role", "A Field Role used for Fields that describe the content of an Instance without controlling Template branching."),
+  concept("field-role-ordinary", "Ordinary Field", "Field Role", "A Field Role used for Fields that describe the content of a Note or Instance without controlling Template branching."),
   concept("field-role-subtype", "Subtype Generating Field", "Field Role", "A Field Role used for the terminal Field on a Template. It defines future child Template branches and is the only Field Role that stores a Base reference."),
 ]);
 
@@ -304,16 +316,6 @@ const displayValue = (value) => {
   if (value && typeof value === "object" && !Array.isArray(value)) return String(value.name ?? "");
   return String(value ?? "");
 };
-
-const alphaReferenceTargets = Object.freeze({
-  acquisitionMethod: { templateName: "Acquisition Channel Template", element: "Controlled Term" },
-  documentDate: { templateName: "Date Template", element: "Date" },
-  effectiveDate: { templateName: "Date Template", element: "Date" },
-  expirationDate: { templateName: "Date Template", element: "Date" },
-  permittedRoute: { templateName: "Border Crossing Template", element: "Location" },
-  project: { templateName: "Project Template", element: "Project" },
-  transactions: { templateName: "Transaction Template", element: "Transaction" },
-});
 
 export function fieldTypeConceptId(fieldType) {
   return typeConceptIds[fieldType] ?? "";
@@ -370,10 +372,10 @@ export function baseScope(catalog, baseIdentifier) {
   const templates = template ? templatesInBranch(catalog, template.id) : [];
   const templateNames = new Set(templates.map((entry) => entry.name));
   const instances = catalog.instances.filter((entry) => templateNames.has(entry.templateName));
-  const hasLoadedContract = instances.some((entry) => entry.status === "loaded");
-  const fields = hasLoadedContract
+  const applicableOrigins = new Set(template ? templateLineage(catalog, template.id).map((entry) => entry.name) : []);
+  const fields = template?.status === "loaded"
     ? catalog.fields
-    : catalog.fields.filter((entry) => templateNames.has(entry.origin));
+    : catalog.fields.filter((entry) => applicableOrigins.has(entry.origin));
   return { base, template, templates, instances, fields };
 }
 
@@ -395,24 +397,33 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
     }
   }
 
-  const internalFields = template.fields.filter(isSystemField).map((definition, position) => ({
+  const systemFields = template.fields.filter(isSystemField).map((definition, position) => ({
     ...definition,
     kind: OBJECT_KINDS.FIELD,
-    id: definition.key,
+    id: definition.id ?? `field-${definition.key}`,
     position: position + 1,
+    storagePosition: template.fields.indexOf(definition) + 1,
     name: definition.name,
   }));
   const fields = template.fields.filter((definition) => !isSystemField(definition)).map((definition, position) => ({
     ...definition,
     kind: OBJECT_KINDS.FIELD,
-    id: definition.key,
+    id: definition.id ?? `field-${definition.key}`,
     position: position + 1,
     storagePosition: template.fields.indexOf(definition) + 1,
     name: definition.name,
   }));
 
   const instances = new Map();
-  instances.set(instance.name.toLowerCase(), {
+  const instancesByName = new Map();
+  const indexInstance = (entry) => {
+    instances.set(entry.id, entry);
+    const key = entry.name.normalize("NFKC").toLowerCase();
+    const matches = instancesByName.get(key) ?? [];
+    matches.push(entry);
+    instancesByName.set(key, matches);
+  };
+  indexInstance({
     kind: OBJECT_KINDS.INSTANCE,
     id: instance.id,
     name: instance.name,
@@ -430,7 +441,7 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
     if (templateName && !templates.has(templateName.toLowerCase())) {
       templates.set(templateName.toLowerCase(), templateSummary(templateName, "", "Definition is not included in the Alpha catalog."));
     }
-    instances.set(known.name.toLowerCase(), {
+    indexInstance({
       kind: OBJECT_KINDS.INSTANCE,
       id: known.id,
       name: known.name,
@@ -470,27 +481,35 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
 
   const registerInstanceReference = (name, definition) => {
     if (!name) return;
-    const key = name.toLowerCase();
-    const existing = instances.get(key);
+    const key = name.normalize("NFKC").toLowerCase();
+    const referenceKey = `${definition.id}\u0000${key}`;
+    const registeredTargetId = referenceTargets.get(referenceKey);
+    if (registeredTargetId) return instances.get(registeredTargetId) ?? null;
+    const matches = instancesByName.get(key) ?? [];
+    const resolvedMatches = matches.filter((entry) => ["loaded", "summary"].includes(entry.status));
+    const existing = resolvedMatches.length === 1 ? resolvedMatches[0] : null;
     if (existing) {
       if (!existing.referencedBy.some((item) => item.key === definition.key)) existing.referencedBy.push({ key: definition.key, name: definition.name });
-      return;
+      referenceTargets.set(referenceKey, existing.id);
+      return existing;
     }
-    const target = alphaReferenceTargets[definition.key];
-    const targetTemplate = target ? templates.get(target.templateName.toLowerCase()) : null;
-    instances.set(key, {
+    const provisional = {
       kind: OBJECT_KINDS.INSTANCE,
-      id: `referenced-${slug(name)}`,
+      id: provisionalId(OBJECT_KINDS.INSTANCE, `${definition.id}:${name}`),
       name,
-      templateId: targetTemplate?.id ?? "",
-      templateName: target?.templateName ?? "Referenced Instance",
-      element: target?.element ?? "",
-      status: "referenced",
+      templateId: "",
+      templateName: "Unresolved reference",
+      element: "",
+      status: resolvedMatches.length > 1 ? "ambiguous" : "unresolved",
       referencedBy: [{ key: definition.key, name: definition.name }],
-    });
+    };
+    indexInstance(provisional);
+    referenceTargets.set(referenceKey, provisional.id);
+    return provisional;
   };
 
-  for (const definition of fields) {
+  const referenceTargets = new Map();
+  for (const definition of [...systemFields, ...fields]) {
     if (!["link", "linkList"].includes(definition.type)) continue;
     const values = Array.isArray(instance.values[definition.key]) ? instance.values[definition.key] : [instance.values[definition.key]];
     const kind = referenceKindForField(definition);
@@ -517,26 +536,35 @@ export function createNavigationCatalog(template, instance, knownInstances = [])
   return {
     templates: [...templates.values()],
     fields,
-    internalFields,
+    systemFields,
+    internalFields: systemFields,
     instances: [...instances.values()],
     bases: [...bases.values()],
     sources: [source],
-    concepts: schemaConcepts.filter((entry) => entry.id !== "field-role-system"),
+    concepts: [...schemaConcepts],
+    referenceTargets,
   };
 }
 
 export function findCatalogObject(catalog, kind, identifier) {
-  const collection = catalog[`${kind}s`] ?? [];
-  const sought = decodeURIComponent(String(identifier ?? "")).toLowerCase();
-  return collection.find((entry) => entry.id.toLowerCase() === sought || entry.name.toLowerCase() === sought) ?? null;
+  const collection = kind === OBJECT_KINDS.FIELD
+    ? [...(catalog.fields ?? []), ...(catalog.systemFields ?? [])]
+    : catalog[`${kind}s`] ?? [];
+  const sought = String(identifier ?? "").normalize("NFKC").toLowerCase();
+  return collection.find((entry) => entry.id.toLowerCase() === sought || entry.key?.toLowerCase() === sought || entry.name.normalize("NFKC").toLowerCase() === sought) ?? null;
 }
 
 export function resolveFieldValueReference(catalog, definition, value) {
   const name = displayValue(value);
   if (!name) return null;
   const kind = referenceKindForField(definition);
+  if (kind === OBJECT_KINDS.INSTANCE) {
+    const referenceKey = `${definition.id ?? `field-${definition.key}`}\u0000${name.normalize("NFKC").toLowerCase()}`;
+    const targetId = catalog.referenceTargets?.get(referenceKey);
+    if (targetId) return findCatalogObject(catalog, kind, targetId);
+  }
   const target = findCatalogObject(catalog, kind, name);
-  return target ?? { kind, id: `${kind}-${slug(name)}`, name, status: "unresolved" };
+  return target ?? { kind, id: provisionalId(kind, name), name, status: "unresolved" };
 }
 
 export function routeHash(kind, id) {
@@ -545,7 +573,10 @@ export function routeHash(kind, id) {
 }
 
 export function parseRouteHash(hash) {
-  const parts = String(hash ?? "").replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const safeDecode = (value) => {
+    try { return decodeURIComponent(value); } catch { return value; }
+  };
+  const parts = String(hash ?? "").replace(/^#\/?/, "").split("/").filter(Boolean).map(safeDecode);
   if (parts.length >= 2 && Object.values(OBJECT_KINDS).includes(parts[0])) return { kind: parts[0], id: parts.slice(1).join("/") };
   return { kind: OBJECT_KINDS.WORKSPACE, id: parts[0] || "instances" };
 }

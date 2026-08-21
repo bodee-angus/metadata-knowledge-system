@@ -20,6 +20,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install pinned renderer dependencies
+        run: npm ci
+
       - name: Build browser preview
         run: npm run build:preview
 

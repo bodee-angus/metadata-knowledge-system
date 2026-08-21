@@ -22,8 +22,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install the Tauri CLI
-        run: npm install --ignore-scripts
+      - name: Install pinned renderer dependencies
+        run: npm ci --ignore-scripts
 
       - name: Run renderer domain tests
         run: npm test
@@ -46,10 +46,34 @@ jobs:
           }
           Write-Host "Installer: $($installers[0].FullName)"
 
+      - name: Stage a self-describing product-test bundle
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe")
+          $stage = "release/Metadata-Knowledge-System-Windows-Alpha-$version"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $installers[0].FullName $stage
+          Copy-Item "docs/PRODUCT-TEST.md" $stage
+          if (Test-Path "src-tauri/Cargo.lock") {
+            Copy-Item "src-tauri/Cargo.lock" $stage
+          }
+          $hash = (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($installers[0].Name)" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+          @(
+            "Product: Metadata Knowledge System"
+            "Version: $version"
+            "Commit: $env:GITHUB_SHA"
+            "Repository: https://github.com/$env:GITHUB_REPOSITORY"
+            "Workflow run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "Run attempt: $env:GITHUB_RUN_ATTEMPT"
+            "Unsigned: true"
+          ) | Set-Content "$stage/BUILD-PROVENANCE.txt" -Encoding utf8
+
       - name: Upload product-test installer
         uses: actions/upload-artifact@v4
         with:
-          name: Metadata-Knowledge-System-Windows-Alpha
-          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          name: Metadata-Knowledge-System-Windows-Alpha-0.2.1
+          path: release/Metadata-Knowledge-System-Windows-Alpha-0.2.1/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90

@@ -37,11 +37,11 @@
           <button class="icon-button" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme">
             <span class="icon" data-icon="sun"></span>
           </button>
-          <button class="icon-button" type="button" aria-label="Notifications" title="Notifications">
+          <button class="icon-button" type="button" aria-label="Notifications" title="Notifications are not implemented in this Alpha" disabled>
             <span class="icon" data-icon="bell"></span>
             <span class="notification-dot"></span>
           </button>
-          <button class="avatar" type="button" aria-label="User profile">DU</button>
+          <button class="avatar" type="button" aria-label="User profile" title="Profile management is not implemented in this Alpha" disabled>DU</button>
         </div>
       </header>
 
@@ -59,16 +59,16 @@
         <div class="prime-navigation">
           <div class="nav-label-row">
             <p class="nav-label">Prime types</p>
-            <button class="tiny-button" type="button" aria-label="Collapse Prime types">−</button>
+            <button class="tiny-button" id="toggle-prime-types" type="button" aria-label="Collapse Prime types" aria-expanded="true">−</button>
           </div>
           <div id="prime-type-list"></div>
         </div>
 
         <div class="sidebar-footer">
-          <div class="health-row"><span class="health-pulse"></span><strong>System healthy</strong><span>All checks passed</span></div>
+          <div class="health-row"><span class="health-pulse"></span><strong>Alpha workspace</strong><span>Run Governance checks</span></div>
           <button class="snapshot-button" data-view="governance" type="button">
             <span class="icon" data-icon="refresh"></span>
-            <span><strong>Local workspace</strong><small>Persistent and audited</small></span>
+            <span><strong>Governance</strong><small>Review measured checks</small></span>
           </button>
         </div>
       </aside>

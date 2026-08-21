@@ -20,12 +20,12 @@ const catalog = createNavigationCatalog(permitTemplate, permitInstance, recentRe
 test("every Field in the active contract has a dedicated navigation target", () => {
   const contentFields = permitTemplate.fields.filter((field) => field.role !== "System Field");
   assert.equal(catalog.fields.length, contentFields.length);
-  assert.equal(catalog.internalFields.length, 6);
+  assert.equal(catalog.systemFields.length, 6);
   for (const definition of contentFields) {
     assert.equal(findCatalogObject(catalog, OBJECT_KINDS.FIELD, definition.key)?.name, definition.name);
   }
-  for (const definition of catalog.internalFields) {
-    assert.equal(findCatalogObject(catalog, OBJECT_KINDS.FIELD, definition.key), null);
+  for (const definition of catalog.systemFields) {
+    assert.equal(findCatalogObject(catalog, OBJECT_KINDS.FIELD, definition.id)?.name, definition.name);
   }
 });
 
@@ -45,6 +45,7 @@ test("every populated Link value receives a navigable target", () => {
       assert.ok(target?.kind);
       assert.ok(target?.id);
       assert.ok(target?.name);
+      assert.equal(findCatalogObject(catalog, target.kind, target.id)?.id, target.id);
     }
   }
 });
@@ -57,8 +58,8 @@ test("Field Types and Field Roles have dedicated concept pages", () => {
 });
 
 test("object routes survive hash serialisation", () => {
-  const hash = routeHash(OBJECT_KINDS.FIELD, "permitNumber");
-  assert.deepEqual(parseRouteHash(hash), { kind: OBJECT_KINDS.FIELD, id: "permitNumber" });
+  const hash = routeHash(OBJECT_KINDS.FIELD, "field-permitNumber");
+  assert.deepEqual(parseRouteHash(hash), { kind: OBJECT_KINDS.FIELD, id: "field-permitNumber" });
   assert.deepEqual(parseRouteHash("#/templates"), { kind: OBJECT_KINDS.WORKSPACE, id: "templates" });
   assert.deepEqual(parseRouteHash(""), { kind: OBJECT_KINDS.WORKSPACE, id: "instances" });
 });
@@ -69,19 +70,30 @@ test("the current schema catalogue exposes every Template definition from the Sn
   for (const template of catalog.templates.filter((entry) => entry.parent)) {
     assert.ok(findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, template.parent));
   }
+  assert.equal(
+    findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, "Base Template")?.definition,
+    "Defines the universal System Fields and metadata structure inherited by every Template and Instance in the system.",
+  );
 });
 
-test("System Fields and their role concept stay out of content navigation", () => {
+test("System Fields remain separate, governed, and navigable", () => {
   assert.equal(catalog.fields.some((field) => field.role === "System Field"), false);
-  assert.equal(catalog.concepts.some((concept) => concept.name === "System Field"), false);
-  assert.equal(catalog.internalFields.every((field) => field.role === "System Field"), true);
+  assert.equal(catalog.concepts.some((concept) => concept.name === "System Field"), true);
+  assert.equal(catalog.systemFields.every((field) => field.role === "System Field"), true);
+  assert.equal(catalog.systemFields.every((field) => findCatalogObject(catalog, OBJECT_KINDS.FIELD, field.id)), true);
 });
 
 test("Bases expose descendant Template and matching Instance scope", () => {
   const documentScope = baseScope(catalog, "Document");
   assert.ok(documentScope.templates.some((template) => template.name === "Temporary Trip Permit Template"));
   assert.ok(documentScope.instances.some((instance) => instance.id === permitInstance.id));
-  assert.equal(documentScope.fields.length, catalog.fields.length);
+  assert.deepEqual(
+    documentScope.fields.map((field) => field.name),
+    ["Document Date", "Document Issuer", "Acquisition Method", "Document Type"],
+  );
+
+  const permitScope = baseScope(catalog, "Temporary Trip Permit");
+  assert.equal(permitScope.fields.length, catalog.fields.length);
 
   const equipmentScope = baseScope(catalog, "Equipment");
   assert.ok(equipmentScope.templates.some((template) => template.name === "Tractor Template"));
@@ -94,11 +106,29 @@ test("an Instance Template resolves to its Prime Base", () => {
 });
 
 test("every catalogued domain object has a stable round-trippable route", () => {
-  for (const collection of [catalog.templates, catalog.fields, catalog.instances, catalog.bases, catalog.sources, catalog.concepts]) {
+  for (const collection of [catalog.templates, catalog.fields, catalog.systemFields, catalog.instances, catalog.bases, catalog.sources, catalog.concepts]) {
     for (const entry of collection) {
       assert.deepEqual(parseRouteHash(routeHash(entry.kind, entry.id)), { kind: entry.kind, id: entry.id });
     }
   }
+});
+
+test("unresolved names remain unclassified and receive collision-resistant provisional routes", () => {
+  const values = {
+    ...permitInstance.values,
+    project: "東京",
+    transactions: ["東京"],
+  };
+  const unresolvedCatalog = createNavigationCatalog(permitTemplate, { ...permitInstance, values }, recentRecords);
+  const project = permitTemplate.fields.find((field) => field.key === "project");
+  const transactions = permitTemplate.fields.find((field) => field.key === "transactions");
+  const projectTarget = resolveFieldValueReference(unresolvedCatalog, project, "東京");
+  const transactionTarget = resolveFieldValueReference(unresolvedCatalog, transactions, "東京");
+  assert.notEqual(projectTarget.id, transactionTarget.id);
+  assert.equal(projectTarget.templateName, "Unresolved reference");
+  assert.equal(projectTarget.element, "");
+  assert.match(projectTarget.id, /^instance-provisional-/);
+  assert.doesNotThrow(() => resolveFieldValueReference(unresolvedCatalog, project, "100% Complete"));
 });
 
 test("dashboard Instance summaries resolve to their Template and Prime Base", () => {

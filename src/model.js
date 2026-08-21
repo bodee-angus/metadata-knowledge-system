@@ -16,7 +16,7 @@ export const FIELD_TYPES = Object.freeze({
   TEXT_LIST: "textList",
 });
 
-const field = (key, options) => Object.freeze({ key, ...options });
+const field = (key, options) => Object.freeze({ id: `field-${key}`, key, ...options });
 
 export const permitTemplate = Object.freeze({
   id: "tpl-temporary-trip-permit",
@@ -32,10 +32,10 @@ export const permitTemplate = Object.freeze({
     field("element", { name: "Element", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Records the Prime Type of the Note. This Field determines the top-level classification branch of the Note." }),
     field("createdBy", { name: "Created By", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Records who created the Note." }),
     field("completedNote", { name: "Completed Note", type: FIELD_TYPES.CHECKBOX, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Indicates whether the Note has been completed according to its intended structure." }),
-    field("documentDate", { name: "Document Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", required: true, group: "Provenance", definition: "Links the Date associated with a Document." }),
+    field("documentDate", { name: "Document Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", required: true, group: "Provenance", definition: "Links the date associated with a Document." }),
     field("documentIssuer", { name: "Document Issuer", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", required: true, group: "Provenance", definition: "Identifies the Entity that formally produced or released a Document as an authoritative record, communication, or instruction." }),
-    field("acquisitionMethod", { name: "Acquisition Method", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", group: "Provenance", definition: "Explicitly connects a Document to the Acquisition Channel Instance through which it entered the system." }),
-    field("documentType", { name: "Document Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Document Template", readOnly: true, group: "Classification", definition: "Defines the type of Document and determines the applicable Document subtype." }),
+    field("acquisitionMethod", { name: "Acquisition Method", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", group: "Provenance", definition: "A field that explicitly connects to instances of the Acquisition Method Controlled Term." }),
+    field("documentType", { name: "Document Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Document Template", readOnly: true, group: "Classification", definition: "Defines the type of document." }),
     field("project", { name: "Project", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Hypothetical Load Template", required: true, group: "Relationships", definition: "Identifies the Project to which a record pertains." }),
     field("freightDocumentType", { name: "Freight Document Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Freight Document Template", readOnly: true, group: "Classification", definition: "Classifies a Freight Document according to the operational or commercial function it performs in the transportation of freight." }),
     field("permitNumber", { name: "Permit Number", type: FIELD_TYPES.TEXT, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Records the identifier assigned by an issuing authority to a permit." }),
@@ -91,8 +91,8 @@ export const workspaceSummary = Object.freeze({
   name: "Metadata Knowledge System",
   generatedAt: "January 15, 2026 at 10:30 AM",
   templates: 47,
-  instances: 10,
-  fields: 16,
+  instances: 11,
+  fields: 22,
   primeTypes: 11,
 });
 
@@ -102,6 +102,12 @@ export const recentRecords = Object.freeze([
   { id: "ins-demo-authority", name: "Northland Transport Authority", type: "Government Agency", element: "Entity", status: "Complete", modified: "24 min ago" },
   { id: "ins-demo-loadboard", name: "Example Loadboard", type: "Loadboard Vendor", element: "Entity", status: "Complete", modified: "Yesterday" },
   { id: "ins-demo-carrier", name: "Aster Freight Demonstration", type: "Business Entity", element: "Entity", status: "Complete", modified: "Yesterday" },
+  { id: "ins-demo-user", name: "Demonstration User", type: "Administrator", element: "Person", status: "Complete", modified: "Fixture" },
+  { id: "ins-demo-date-2026-03-14", name: "03-14-2026", type: "Date", element: "Date", status: "Complete", modified: "Fixture" },
+  { id: "ins-demo-date-2026-03-21", name: "03-21-2026", type: "Date", element: "Date", status: "Complete", modified: "Fixture" },
+  { id: "ins-demo-website-download", name: "Website Download", type: "Acquisition Channel", element: "Controlled Term", status: "Complete", modified: "Fixture" },
+  { id: "ins-demo-east-border-route-18", name: "East Border at Route 18", type: "Border Crossing", element: "Location", status: "Complete", modified: "Fixture" },
+  { id: "ins-demo-north-border-route-7", name: "North Border at Route 7", type: "Border Crossing", element: "Location", status: "Complete", modified: "Fixture" },
 ]);
 
 const clone = (value) => structuredClone(value);
@@ -135,7 +141,10 @@ export function createRecordStore(template = permitTemplate, instance = permitIn
       ) {
         throw new SchemaBoundaryError(`${definition.name} is governed by the Template and cannot be edited from an Instance.`);
       }
-      state.values[key] = clone(value);
+      const nextValue = [FIELD_TYPES.LINK_LIST, FIELD_TYPES.TEXT_LIST].includes(definition.type) && Array.isArray(value)
+        ? [...new Set(value)]
+        : value;
+      state.values[key] = clone(nextValue);
       return clone(state.values[key]);
     },
     updateNotes(value) {
@@ -161,13 +170,15 @@ export function createRecordStore(template = permitTemplate, instance = permitIn
       throw new SchemaBoundaryError("Field order is inherited from the Template and cannot be changed from an Instance.");
     },
     validate() {
-      const missing = template.fields.filter((definition) => {
-        if (!definition.required) return false;
+      const requiredFields = template.fields.filter((definition) => definition.required);
+      const missing = requiredFields.filter((definition) => {
         const value = state.values[definition.key];
         return value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
       });
       return {
         valid: missing.length === 0,
+        required: requiredFields.length,
+        populated: requiredFields.length - missing.length,
         missing: missing.map((definition) => ({ key: definition.key, name: definition.name })),
       };
     },
