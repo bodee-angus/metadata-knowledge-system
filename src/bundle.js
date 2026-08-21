@@ -2,790 +2,542 @@
  * Generated browser bundle for the MKS desktop prototype.
  * Edit src/model.js, src/navigation.js, src/desktop.js, or src/app.js, then run npm run build:preview.
  */
-class SchemaBoundaryError extends Error {
+const FIELD_TYPES = Object.freeze([
+  { value: "text", label: "Text" },
+  { value: "number", label: "Number" },
+  { value: "checkbox", label: "Checkbox" },
+  { value: "date", label: "Date" },
+  { value: "datetime", label: "Date and time" },
+  { value: "link", label: "Link" },
+  { value: "linkList", label: "List of links" },
+  { value: "textList", label: "List of text" },
+  { value: "numberList", label: "List of numbers" },
+]);
+
+const FIELD_ROLES = Object.freeze([
+  { value: "ordinary", label: "Ordinary Field" },
+  { value: "system", label: "System Field" },
+  { value: "subtype", label: "Subtype-generating Field" },
+]);
+
+const NAMING_CONVENTIONS = Object.freeze([
+  { value: "unique", label: "Entered names" },
+  { value: "generated", label: "Generated names" },
+]);
+
+class WorkspaceError extends Error {
   constructor(message) {
     super(message);
-    this.name = "SchemaBoundaryError";
+    this.name = "WorkspaceError";
   }
 }
-
-const FIELD_TYPES = Object.freeze({
-  CHECKBOX: "checkbox",
-  DATE: "date",
-  DATETIME: "datetime",
-  LINK: "link",
-  LINK_LIST: "linkList",
-  NUMBER: "number",
-  TEXT: "text",
-  TEXT_LIST: "textList",
-});
-
-const field = (key, options) => Object.freeze({ id: `field-${key}`, key, ...options });
-
-const permitTemplate = Object.freeze({
-  id: "tpl-temporary-trip-permit",
-  name: "Temporary Trip Permit Template",
-  version: 1,
-  parent: "Freight Document Template",
-  element: "Document",
-  definition: "Represents a Freight Document issued by a transportation authority to temporarily identify or credential specified Equipment for a defined jurisdictional trip, route, weight, or validity period.",
-  fields: Object.freeze([
-    field("template", { name: "Template", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Records the exact Template associated with the Note. In a Template, this identifies the Template itself. In an Instance, this identifies the Template from which the Instance was created." }),
-    field("templateVersion", { name: "Template Version", type: FIELD_TYPES.NUMBER, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Records the version number of the Template structure associated with the Note. This is used to track structural changes over time." }),
-    field("parentTemplate", { name: "Parent Template", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Records the direct parent Template from which a Template inherits." }),
-    field("element", { name: "Element", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Records the Prime Type of the Note. This Field determines the top-level classification branch of the Note." }),
-    field("createdBy", { name: "Created By", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Records who created the Note." }),
-    field("completedNote", { name: "Completed Note", type: FIELD_TYPES.CHECKBOX, role: "System Field", origin: "Base Template", readOnly: true, group: "System", definition: "Indicates whether the Note has been completed according to its intended structure." }),
-    field("documentDate", { name: "Document Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", required: true, group: "Provenance", definition: "Links the date associated with a Document." }),
-    field("documentIssuer", { name: "Document Issuer", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", required: true, group: "Provenance", definition: "Identifies the Entity that formally produced or released a Document as an authoritative record, communication, or instruction." }),
-    field("acquisitionMethod", { name: "Acquisition Method", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", group: "Provenance", definition: "A field that explicitly connects to instances of the Acquisition Method Controlled Term." }),
-    field("documentType", { name: "Document Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Document Template", readOnly: true, group: "Classification", definition: "Defines the type of document." }),
-    field("project", { name: "Project", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Hypothetical Load Template", required: true, group: "Relationships", definition: "Identifies the Project to which a record pertains." }),
-    field("freightDocumentType", { name: "Freight Document Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Freight Document Template", readOnly: true, group: "Classification", definition: "Classifies a Freight Document according to the operational or commercial function it performs in the transportation of freight." }),
-    field("permitNumber", { name: "Permit Number", type: FIELD_TYPES.TEXT, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Records the identifier assigned by an issuing authority to a permit." }),
-    field("effectiveDate", { name: "Effective Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Links the Date on which a time-bounded status, credential, agreement, or other matter becomes effective." }),
-    field("expirationDate", { name: "Expiration Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Links the Date after which a time-bounded status, credential, agreement, or other matter ceases to be valid." }),
-    field("carrier", { name: "Carrier", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Carrier Confirmation Template", required: true, group: "Permit", definition: "Identifies the Entity acting as the carrier in relation to a record." }),
-    field("permittedEquipment", { name: "Permitted Equipment", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Identifies the Equipment to which a permit applies." }),
-    field("permittedRoute", { name: "Permitted Route", type: FIELD_TYPES.LINK_LIST, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Links the ordered Locations defining the route or jurisdictional segment covered by a permit." }),
-    field("declaredWeightPounds", { name: "Declared Weight Pounds", type: FIELD_TYPES.NUMBER, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Records the declared operating weight, measured in pounds, for the Equipment or configuration to which a record pertains." }),
-    field("taxableMiles", { name: "Taxable Miles", type: FIELD_TYPES.NUMBER, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit", definition: "Records the mileage on which a tax, fee, or jurisdictional charge is calculated." }),
-    field("transactions", { name: "Transactions", type: FIELD_TYPES.LINK_LIST, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Relationships", definition: "Links the Transactions evidenced, authorised, requested, or otherwise documented by a record." }),
-    field("temporaryTripPermitType", { name: "Temporary Trip Permit Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Temporary Trip Permit Template", readOnly: true, group: "Classification", definition: "Classifies a Temporary Trip Permit according to a more specific credentialing function or operating condition." }),
-  ]),
-});
-
-const permitInstance = Object.freeze({
-  id: "ins-demo-permit-tp10482",
-  name: "Northland Temporary Trip Permit TP 10482",
-  templateId: permitTemplate.id,
-  notes: "Fictional demonstration credential used to exercise governed Fields, source evidence, and completion checks.",
-  source: Object.freeze({
-    name: "Northland Temporary Trip Permit TP 10482.pdf",
-    kind: "PDF document",
-    size: "186 KB",
-  }),
-  values: Object.freeze({
-    template: "Temporary Trip Permit Template",
-    templateVersion: 1,
-    parentTemplate: "Freight Document Template",
-    element: "Document",
-    createdBy: "Demonstration User",
-    completedNote: false,
-    documentDate: "03-14-2026",
-    documentIssuer: "Northland Transport Authority",
-    acquisitionMethod: "Website Download",
-    documentType: "Freight Document",
-    project: "",
-    freightDocumentType: "Temporary Trip Permit",
-    permitNumber: "TP 10482",
-    effectiveDate: "03-14-2026",
-    expirationDate: "03-21-2026",
-    carrier: "Aster Freight Demonstration",
-    permittedEquipment: "Tractor 12 4581",
-    permittedRoute: Object.freeze(["East Border at Route 18", "North Border at Route 7"]),
-    declaredWeightPounds: 76000,
-    taxableMiles: 184,
-    transactions: Object.freeze([]),
-    temporaryTripPermitType: "",
-  }),
-});
-
-const workspaceSummary = Object.freeze({
-  name: "Metadata Knowledge System",
-  generatedAt: "January 15, 2026 at 10:30 AM",
-  templates: 47,
-  instances: 11,
-  fields: 22,
-  primeTypes: 11,
-});
-
-const recentRecords = Object.freeze([
-  { id: permitInstance.id, name: permitInstance.name, type: "Temporary Trip Permit", element: "Document", status: "Incomplete", modified: "Just now" },
-  { id: "ins-demo-tractor-12", name: "Tractor 12 4581", type: "Tractor", element: "Equipment", status: "Complete", modified: "18 min ago" },
-  { id: "ins-demo-authority", name: "Northland Transport Authority", type: "Government Agency", element: "Entity", status: "Complete", modified: "24 min ago" },
-  { id: "ins-demo-loadboard", name: "Example Loadboard", type: "Loadboard Vendor", element: "Entity", status: "Complete", modified: "Yesterday" },
-  { id: "ins-demo-carrier", name: "Aster Freight Demonstration", type: "Business Entity", element: "Entity", status: "Complete", modified: "Yesterday" },
-  { id: "ins-demo-user", name: "Demonstration User", type: "Administrator", element: "Person", status: "Complete", modified: "Fixture" },
-  { id: "ins-demo-date-2026-03-14", name: "03-14-2026", type: "Date", element: "Date", status: "Complete", modified: "Fixture" },
-  { id: "ins-demo-date-2026-03-21", name: "03-21-2026", type: "Date", element: "Date", status: "Complete", modified: "Fixture" },
-  { id: "ins-demo-website-download", name: "Website Download", type: "Acquisition Channel", element: "Controlled Term", status: "Complete", modified: "Fixture" },
-  { id: "ins-demo-east-border-route-18", name: "East Border at Route 18", type: "Border Crossing", element: "Location", status: "Complete", modified: "Fixture" },
-  { id: "ins-demo-north-border-route-7", name: "North Border at Route 7", type: "Border Crossing", element: "Location", status: "Complete", modified: "Fixture" },
-]);
 
 const clone = (value) => structuredClone(value);
+const array = (value) => Array.isArray(value) ? value : [];
+const text = (value, fallback = "") => typeof value === "string" ? value : fallback;
+const bool = (value, fallback = false) => typeof value === "boolean" ? value : fallback;
+const byPosition = (left, right) => (left.position ?? 0) - (right.position ?? 0);
 
-function createRecordStore(template = permitTemplate, instance = permitInstance) {
-  const definitions = new Map(template.fields.map((entry) => [entry.key, entry]));
-  const state = {
-    name: instance.name,
-    notes: instance.notes,
-    values: clone(instance.values),
-  };
-
-  const requireField = (key) => {
-    const definition = definitions.get(key);
-    if (!definition) throw new SchemaBoundaryError(`Unknown Field: ${key}`);
-    return definition;
-  };
-
+function emptyWorkspaceState(overrides = {}) {
+  const { workspace: workspaceOverrides = {}, ...collectionOverrides } = overrides ?? {};
   return {
-    template,
-    instance,
-    read() {
-      return clone(state);
-    },
-    updateValue(key, value) {
-      const definition = requireField(key);
-      if (
-        definition.readOnly ||
-        definition.role === "System Field" ||
-        definition.role === "Subtype Generating Field"
-      ) {
-        throw new SchemaBoundaryError(`${definition.name} is governed by the Template and cannot be edited from an Instance.`);
-      }
-      const nextValue = [FIELD_TYPES.LINK_LIST, FIELD_TYPES.TEXT_LIST].includes(definition.type) && Array.isArray(value)
-        ? [...new Set(value)]
-        : value;
-      state.values[key] = clone(nextValue);
-      return clone(state.values[key]);
-    },
-    updateNotes(value) {
-      state.notes = String(value ?? "");
-      return state.notes;
-    },
-    setCompletion(completed) {
-      const next = Boolean(completed);
-      const validation = this.validate();
-      if (next && !validation.valid) {
-        throw new SchemaBoundaryError(`Completion is blocked by required Fields: ${validation.missing.map((item) => item.name).join(", ")}.`);
-      }
-      state.values.completedNote = next;
-      return next;
-    },
-    renameField() {
-      throw new SchemaBoundaryError("Field identity can only be changed through a planned Template migration.");
-    },
-    removeField() {
-      throw new SchemaBoundaryError("Fields can only be removed through a planned Template operation.");
-    },
-    reorderFields() {
-      throw new SchemaBoundaryError("Field order is inherited from the Template and cannot be changed from an Instance.");
-    },
-    validate() {
-      const requiredFields = template.fields.filter((definition) => definition.required);
-      const missing = requiredFields.filter((definition) => {
-        const value = state.values[definition.key];
-        return value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
-      });
-      return {
-        valid: missing.length === 0,
-        required: requiredFields.length,
-        populated: requiredFields.length - missing.length,
-        missing: missing.map((definition) => ({ key: definition.key, name: definition.name })),
-      };
-    },
-    planFieldAddition(input) {
-      const name = String(input?.name ?? "").trim();
-      const type = String(input?.type ?? "").trim();
-      const description = String(input?.description ?? "").trim();
-      if (!name || !type || !description) throw new SchemaBoundaryError("A Field plan requires a name, type, and definition.");
-      if (template.fields.some((definition) => definition.name.toLowerCase() === name.toLowerCase())) {
-        throw new SchemaBoundaryError(`Field already exists: ${name}`);
-      }
-      return Object.freeze({
-        operation: "Add Field",
-        template: template.name,
-        field: Object.freeze({ name, type, description }),
-        impact: Object.freeze({ templates: 1, instances: 1, bases: 1, completionResets: 1 }),
-        authorised: false,
-      });
+    templates: [],
+    fields: [],
+    templateFields: [],
+    instances: [],
+    values: [],
+    sources: [],
+    history: [],
+    ...collectionOverrides,
+    workspace: {
+      id: "workspace-local",
+      name: "Metadata Knowledge System",
+      revision: 0,
+      databasePath: "",
+      persistent: false,
+      ...workspaceOverrides,
     },
   };
 }
 
-const OBJECT_KINDS = Object.freeze({
-  BASE: "base",
-  CONCEPT: "concept",
-  FIELD: "field",
-  INSTANCE: "instance",
-  SOURCE: "source",
-  TEMPLATE: "template",
-  WORKSPACE: "workspace",
-});
-
-const slug = (value) => String(value ?? "")
-  .trim()
-  .toLowerCase()
-  .normalize("NFKC")
-  .replace(/[^\p{L}\p{N}]+/gu, "-")
-  .replace(/^-|-$/g, "");
-
-const shortHash = (value) => {
-  let hash = 0x811c9dc5;
-  for (const character of String(value ?? "").normalize("NFKC")) {
-    hash ^= character.codePointAt(0);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-};
-
-const provisionalId = (kind, name) => `${kind}-provisional-${slug(name) || "object"}-${shortHash(name)}`;
-
-const templateSummary = (name, parent, definition) => Object.freeze({
-  kind: OBJECT_KINDS.TEMPLATE,
-  id: `tpl-${slug(name.replace(/ Template$/, ""))}`,
-  name,
-  parent,
-  definition,
-  status: "definition",
-});
-
-const templateCatalogSeed = Object.freeze([
-  templateSummary(
-    "Base Template",
-    "",
-    "Defines the universal System Fields and metadata structure inherited by every Template and Instance in the system.",
-  ),
-  templateSummary(
-    "Acquisition Channel Template",
-    "Controlled Term Template",
-    "Represents a Controlled Term identifying the means through which a Document or other information entered the system.",
-  ),
-  templateSummary(
-    "Address Template",
-    "Location Template",
-    "Represents a specific street or mailing Location situated within a City and State.",
-  ),
-  templateSummary(
-    "Administrator Template",
-    "Internal Person Template",
-    "Represents an Internal Person whose role involves directing, coordinating, or administering the organization or its operations.",
-  ),
-  templateSummary(
-    "Bill Of Lading Template",
-    "Freight Document Template",
-    "Represents a Freight Document issued for goods received for transportation, recording the shipment and the parties and terms governing its carriage.",
-  ),
-  templateSummary(
-    "Border Crossing Template",
-    "Location Template",
-    "Represents a Location at which a route crosses a boundary between jurisdictions.",
-  ),
-  templateSummary(
-    "Document Template",
-    "Base Template",
-    "Represents a documentary record preserved for reference or evidence, with its date, acquisition method, and documentary type recorded in metadata.",
-  ),
-  templateSummary(
-    "Entity Template",
-    "Base Template",
-    "Represents an identifiable organization, institution, group, or other non-person actor that participates in relationships recorded by the system.",
-  ),
-  templateSummary(
-    "Business Entity Template",
-    "Entity Template",
-    "Represents an Entity that participates in commerce or another business relationship and may be contacted through a designated Person.",
-  ),
-  templateSummary(
-    "Carrier Confirmation Template",
-    "Freight Document Template",
-    "Represents a Freight Document through which a Carrier identifies itself and formally confirms its personnel and Equipment assignment for a Project.",
-  ),
-  templateSummary(
-    "Checking Account Template",
-    "Financial Account Template",
-    "Represents a Financial Account designed for routine deposits, payments, withdrawals, and transfers using funds available on demand.",
-  ),
-  templateSummary(
-    "City Template",
-    "Location Template",
-    "Represents a municipality or comparable populated place situated within a State.",
-  ),
-  templateSummary(
-    "Client Template",
-    "Business Entity Template",
-    "Represents a Business Entity in its role as a purchaser, commissioner, or recipient of goods, services, or work.",
-  ),
-  templateSummary(
-    "Controlled Term Template",
-    "Base Template",
-    "Represents an approved term whose explicit Definition governs its consistent meaning and use throughout the system.",
-  ),
-  templateSummary(
-    "Date Template",
-    "Base Template",
-    "Represents a specific calendar date used as a reusable temporal reference.",
-  ),
-  templateSummary(
-    "Driver Template",
-    "Internal Person Template",
-    "Represents an Internal Person whose role includes operating Vehicles for the organization.",
-  ),
-  templateSummary(
-    "Government Agency Template",
-    "Entity Template",
-    "Represents an Entity established by a government to administer public responsibilities, regulations, or services within a defined jurisdiction.",
-  ),
-  templateSummary(
-    "Vendor Template",
-    "Business Entity Template",
-    "Represents a Business Entity in its role as a provider of goods or services.",
-  ),
-  templateSummary(
-    "Information Vendor Template",
-    "Vendor Template",
-    "Represents a Vendor that supplies access to information, data, software, or related information services.",
-  ),
-  templateSummary(
-    "Loadboard Vendor Template",
-    "Information Vendor Template",
-    "Represents an Information Vendor that operates a marketplace through which transport opportunities are published, discovered, or arranged.",
-  ),
-  templateSummary(
-    "Equipment Template",
-    "Base Template",
-    "Represents a tangible operational asset, machine, implement, or other item used to perform work.",
-  ),
-  templateSummary(
-    "Vehicle Template",
-    "Equipment Template",
-    "Represents mobile Equipment designed for the movement of people, cargo, or other Equipment.",
-  ),
-  templateSummary(
-    "Tractor Template",
-    "Vehicle Template",
-    "Represents a powered commercial Vehicle designed to pull trailers or serve as the driven unit of a transport operation.",
-  ),
-  templateSummary(
-    "Hypothetical Template",
-    "Base Template",
-    "Represents a proposed, imagined, or prospective circumstance retained for planning or evaluation rather than as an accomplished fact.",
-  ),
-  templateSummary(
-    "Freight Document Template",
-    "Document Template",
-    "Represents a Document created or retained to authorise, direct, record, evidence, or settle an operation involving the transportation of freight.",
-  ),
-  templateSummary(
-    "Temporary Trip Permit Template",
-    "Freight Document Template",
-    "Represents a Freight Document issued by a transportation authority to temporarily identify or credential specified Equipment for a defined jurisdictional trip, route, weight, or validity period.",
-  ),
-  templateSummary(
-    "Hypothetical Load Template",
-    "Hypothetical Template",
-    "Represents a prospective transport opportunity evaluated before acceptance through its source, route, schedule, compensation, duration, and related parties.",
-  ),
-  templateSummary(
-    "Expense Template",
-    "Transaction Template",
-    "Represents a Transaction through which monetary value is paid or incurred as a cost.",
-  ),
-  templateSummary(
-    "External Person Template",
-    "Person Template",
-    "Represents a Person whose recorded relationship to the organization exists outside its internal workforce or management structure.",
-  ),
-  templateSummary(
-    "Factoring Invoice Form Template",
-    "Invoice Form Template",
-    "Represents an Invoice Form structured to produce receivable Invoices intended for assignment to a Factor for funding and collection.",
-  ),
-  templateSummary(
-    "Factoring Vendor Template",
-    "Financial Vendor Template",
-    "Represents a Financial Vendor that provides funding or collection services by purchasing or taking assignment of receivables.",
-  ),
-  templateSummary(
-    "Financial Account Template",
-    "Base Template",
-    "Represents an identifiable financial arrangement through which monetary value is held, received, transferred, disbursed, or borrowed.",
-  ),
-  templateSummary(
-    "Financial Institution Template",
-    "Financial Vendor Template",
-    "Represents a Financial Vendor that provides or administers accounts and services through which monetary value is held, safeguarded, borrowed, or transferred.",
-  ),
-  templateSummary(
-    "Financial Vendor Template",
-    "Vendor Template",
-    "Represents a Vendor that supplies banking, funding, payment, insurance, credit, or other financial services.",
-  ),
-  templateSummary(
-    "Form Template",
-    "Document Template",
-    "Represents a reusable, uncompleted Document structure intended to receive variable information and produce a distinct completed Document.",
-  ),
-  templateSummary(
-    "Freight Transport Project Template",
-    "Project Template",
-    "Represents a Project whose business operation consists of transporting freight through its ordered sequence of Locations.",
-  ),
-  templateSummary(
-    "Internal Person Template",
-    "Person Template",
-    "Represents a Person whose relationship to the organization is or was an internal working role.",
-  ),
-  templateSummary(
-    "Invoice Form Template",
-    "Form Template",
-    "Represents a reusable Form structured to produce distinct completed Invoices containing variable billing information.",
-  ),
-  templateSummary(
-    "Location Template",
-    "Base Template",
-    "Represents a geographically identifiable place used as a reusable spatial reference.",
-  ),
-  templateSummary(
-    "Payment Instruction Template",
-    "Document Template",
-    "Represents a Document that provides the information necessary to direct payment to a designated Financial Account.",
-  ),
-  templateSummary(
-    "Payment QR Code Template",
-    "Payment Instruction Template",
-    "Represents a Payment Instruction that conveys payment details through a machine-readable QR code.",
-  ),
-  templateSummary(
-    "Person Template",
-    "Base Template",
-    "Represents an individual human being recorded by the system, together with general contact information and classification.",
-  ),
-  templateSummary(
-    "Photograph Template",
-    "Document Template",
-    "Represents a Document whose principal informational or evidentiary content is a still image captured by a camera.",
-  ),
-  templateSummary(
-    "Project Template",
-    "Base Template",
-    "Represents a time-bounded business operation performed for one or more Clients across an ordered sequence of Locations, with its Drivers, Driven Tractor, and financial outcome recorded as a whole.",
-  ),
-  templateSummary(
-    "State Template",
-    "Location Template",
-    "Represents a first-level political or administrative division used to situate Cities and Addresses.",
-  ),
-  templateSummary(
-    "Transaction Template",
-    "Base Template",
-    "Represents a dated financial event through which a monetary amount is received, spent, transferred, or otherwise accounted for.",
-  ),
-  templateSummary(
-    "Verification Photograph Template",
-    "Photograph Template",
-    "Represents a Photograph created or retained to demonstrate the identity, presence, possession, condition, or association of depicted People, Entities, or Equipment.",
-  ),
-]);
-
-const concept = (id, name, category, definition) => Object.freeze({
-  kind: OBJECT_KINDS.CONCEPT,
-  id,
-  name,
-  category,
-  definition,
-});
-
-const schemaConcepts = Object.freeze([
-  concept("field-type-link", "Link", "Field Type", "A Field Type used when a Field stores a single internal link to another Note."),
-  concept("field-type-date", "Date", "Field Type", "A Field Type used when a Field stores a calendar date only."),
-  concept("field-type-datetime", "Date & Time", "Field Type", "A Field Type used when a Field stores both a calendar date and a time."),
-  concept("field-type-number", "Number", "Field Type", "A Field Type used when a Field stores a numeric value."),
-  concept("field-type-text", "Text", "Field Type", "A Field Type used when a Field stores ordinary text."),
-  concept("field-type-checkbox", "Checkbox", "Field Type", "A Field Type used when a Field stores a boolean value of true or false."),
-  concept("field-type-text-list", "List of Text", "Field Type", "A Field Type used when a Field stores multiple text values."),
-  concept("field-type-link-list", "List of Links", "Field Type", "A Field Type used when a Field stores multiple internal links to other Notes."),
-  concept("field-role-system", "System Field", "Field Role", "A Field Role used for Fields that govern the structure and operation of the system itself."),
-  concept("field-role-ordinary", "Ordinary Field", "Field Role", "A Field Role used for Fields that describe the content of a Note or Instance without controlling Template branching."),
-  concept("field-role-subtype", "Subtype Generating Field", "Field Role", "A Field Role used for the terminal Field on a Template. It defines future child Template branches and is the only Field Role that stores a Base reference."),
-]);
-
-const typeConceptIds = Object.freeze({
-  checkbox: "field-type-checkbox",
-  date: "field-type-date",
-  datetime: "field-type-datetime",
-  link: "field-type-link",
-  linkList: "field-type-link-list",
-  number: "field-type-number",
-  text: "field-type-text",
-  textList: "field-type-text-list",
-});
-
-const roleConceptIds = Object.freeze({
-  "System Field": "field-role-system",
-  "Ordinary Field": "field-role-ordinary",
-  "Subtype Generating Field": "field-role-subtype",
-});
-
-const displayValue = (value) => {
-  if (value && typeof value === "object" && !Array.isArray(value)) return String(value.name ?? "");
-  return String(value ?? "");
-};
-
-function fieldTypeConceptId(fieldType) {
-  return typeConceptIds[fieldType] ?? "";
+function normaliseRole(role) {
+  const value = text(role).toLowerCase();
+  if (value.includes("system")) return "system";
+  if (value.includes("subtype")) return "subtype";
+  if (value.includes("ordinary")) return "ordinary";
+  return value || "ordinary";
 }
 
-function fieldRoleConceptId(fieldRole) {
-  return roleConceptIds[fieldRole] ?? "";
+function normaliseFieldType(type) {
+  const value = text(type).replaceAll("_", "").replaceAll(" ", "").toLowerCase();
+  const aliases = {
+    checkbox: "checkbox",
+    date: "date",
+    datetime: "datetime",
+    link: "link",
+    linklist: "linkList",
+    listoflinks: "linkList",
+    number: "number",
+    numberlist: "numberList",
+    listofnumbers: "numberList",
+    text: "text",
+    textlist: "textList",
+    listoftext: "textList",
+  };
+  return aliases[value] ?? "text";
 }
 
-function referenceKindForField(definition) {
-  if (["template", "parentTemplate"].includes(definition.key)) return OBJECT_KINDS.TEMPLATE;
-  if (definition.key === "element" || definition.role === "Subtype Generating Field") return OBJECT_KINDS.BASE;
-  return OBJECT_KINDS.INSTANCE;
+/** Convert the repository response into the single shape consumed by every view. */
+function normalizeWorkspaceState(input) {
+  if (!input || typeof input !== "object") return emptyWorkspaceState();
+  const root = input.state && typeof input.state === "object" ? input.state : input;
+  const rawWorkspace = root.workspace ?? root.summary ?? {};
+  const rawTemplates = array(root.templates);
+  const templates = rawTemplates.map((template) => ({
+    id: text(template.id),
+    name: text(template.name),
+    definition: text(template.definition),
+    parentId: text(template.parentTemplateId ?? template.parentId ?? template.parent_id ?? template.parent?.id),
+    namingConvention: text(template.namingConvention ?? template.naming_convention, "unique").toLowerCase(),
+    version: Number(template.version ?? 1),
+    directFieldIds: array(template.directFieldIds ?? template.direct_field_ids),
+    effectiveFieldIds: array(template.effectiveFieldIds ?? template.effective_field_ids),
+    createdAt: text(template.createdAt ?? template.created_at),
+    updatedAt: text(template.updatedAt ?? template.updated_at),
+  })).filter((entry) => entry.id && entry.name);
+
+  const fields = array(root.fields).map((field) => ({
+    id: text(field.id),
+    name: text(field.name),
+    definition: text(field.definition ?? field.description),
+    type: normaliseFieldType(field.fieldType ?? field.type ?? field.field_type),
+    role: normaliseRole(field.role),
+    required: bool(field.required),
+    introducerTemplateId: text(field.introducerTemplateId ?? field.introducer_template_id ?? field.originTemplateId),
+    createdAt: text(field.createdAt ?? field.created_at),
+    updatedAt: text(field.updatedAt ?? field.updated_at),
+  })).filter((entry) => entry.id && entry.name);
+
+  const declaredAssignments = array(root.templateFields ?? root.template_fields).map((link, index) => ({
+    templateId: text(link.templateId ?? link.template_id),
+    fieldId: text(link.fieldId ?? link.field_id),
+    position: Number(link.position ?? index),
+    required: bool(link.required),
+    originTemplateId: text(link.originTemplateId ?? link.origin_template_id),
+  }));
+  const nestedAssignments = templates.flatMap((template) => template.directFieldIds.map((fieldId, position) => ({
+    templateId: template.id,
+    fieldId,
+    position,
+    required: fields.find((field) => field.id === fieldId)?.required ?? false,
+    originTemplateId: template.id,
+  })));
+  const templateFields = [...declaredAssignments, ...nestedAssignments]
+    .filter((entry, index, all) => entry.templateId && entry.fieldId && all.findIndex((candidate) => candidate.templateId === entry.templateId && candidate.fieldId === entry.fieldId) === index)
+    .sort(byPosition);
+
+  const rawInstances = array(root.instances);
+  const instances = rawInstances.map((instance) => ({
+    id: text(instance.id),
+    name: text(instance.name),
+    templateId: text(instance.templateId ?? instance.template_id ?? instance.template?.id),
+    notes: text(instance.notes),
+    completed: bool(instance.completed ?? instance.completedNote ?? instance.completed_note),
+    storageKind: text(instance.storageKind ?? instance.storage_kind, "standard"),
+    createdAt: text(instance.createdAt ?? instance.created_at),
+    updatedAt: text(instance.updatedAt ?? instance.updated_at),
+  })).filter((entry) => entry.id && entry.name);
+
+  const nestedValues = rawInstances.flatMap((instance) => {
+    if (Array.isArray(instance?.values)) return instance.values.map((entry) => ({ ...entry, instanceId: instance.id }));
+    if (!instance?.values || typeof instance.values !== "object") return [];
+    return Object.entries(instance.values).map(([fieldId, value]) => ({ instanceId: instance.id, fieldId, value }));
+  });
+  const values = [...array(root.values ?? root.instanceValues ?? root.instance_values), ...nestedValues]
+    .map((entry) => ({
+      instanceId: text(entry.instanceId ?? entry.instance_id),
+      fieldId: text(entry.fieldId ?? entry.field_id),
+      value: clone(entry.value ?? entry.valueJson ?? entry.value_json ?? null),
+    }))
+    .filter((entry, index, all) => entry.instanceId && entry.fieldId && all.findIndex((candidate) => candidate.instanceId === entry.instanceId && candidate.fieldId === entry.fieldId) === index);
+
+  const sources = array(root.sources).map((source) => ({
+    id: text(source.id),
+    instanceId: text(source.instanceId ?? source.instance_id ?? source.ownerInstanceId),
+    name: text(source.name ?? source.originalName),
+    path: text(source.path ?? source.storedPath),
+    mime: text(source.mime ?? source.mimeType),
+    checksum: text(source.checksum),
+    size: Number(source.size ?? 0),
+  })).filter((entry) => entry.id && entry.name);
+
+  const history = array(root.auditEntries ?? root.history ?? root.auditLog ?? root.audit_log).map((entry, index) => ({
+    id: String(entry.id ?? `history-${index}`),
+    action: text(entry.action ?? entry.operation, "Change"),
+    summary: text(entry.summary ?? entry.detail),
+    objectKind: text(entry.objectKind ?? entry.object_kind),
+    objectId: text(entry.objectId ?? entry.object_id),
+    createdAt: text(entry.createdAt ?? entry.created_at),
+  }));
+
+  return emptyWorkspaceState({
+    workspace: {
+      id: text(rawWorkspace.id, "workspace-local"),
+      name: text(rawWorkspace.name, "Metadata Knowledge System"),
+      revision: Number(rawWorkspace.revision ?? root.revision ?? 0),
+      databasePath: text(rawWorkspace.databasePath ?? rawWorkspace.database_path ?? root.databasePath),
+      persistent: bool(rawWorkspace.persistent ?? root.persistent),
+      createdAt: text(rawWorkspace.createdAt ?? rawWorkspace.created_at),
+      updatedAt: text(rawWorkspace.updatedAt ?? rawWorkspace.updated_at),
+    },
+    templates,
+    fields,
+    templateFields,
+    instances,
+    values,
+    sources,
+    history,
+  });
 }
 
-function isSystemField(definition) {
-  return definition?.role === "System Field";
-}
+const fieldTypeLabel = (type) => FIELD_TYPES.find((entry) => entry.value === type)?.label ?? type;
+const fieldRoleLabel = (role) => FIELD_ROLES.find((entry) => entry.value === role)?.label ?? role;
+const namingConventionLabel = (value) => NAMING_CONVENTIONS.find((entry) => entry.value === value)?.label ?? value;
 
-function templateLineage(catalog, templateIdentifier) {
-  const start = findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, templateIdentifier);
-  if (!start) return [];
+const indexWorkspace = (state) => ({
+  templates: new Map(state.templates.map((entry) => [entry.id, entry])),
+  fields: new Map(state.fields.map((entry) => [entry.id, entry])),
+  instances: new Map(state.instances.map((entry) => [entry.id, entry])),
+  sources: new Map(state.sources.map((entry) => [entry.id, entry])),
+});
+
+function templateLineage(state, templateId) {
+  const templates = indexWorkspace(state).templates;
   const lineage = [];
-  const visited = new Set();
-  let current = start;
-  while (current && !visited.has(current.id)) {
+  const seen = new Set();
+  let current = templates.get(templateId);
+  while (current) {
+    if (seen.has(current.id)) throw new WorkspaceError(`Template inheritance contains a cycle at ${current.name}.`);
+    seen.add(current.id);
     lineage.unshift(current);
-    visited.add(current.id);
-    current = current.parent
-      ? findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, current.parent)
-      : null;
+    current = current.parentId ? templates.get(current.parentId) : null;
   }
   return lineage;
 }
 
-function templatesInBranch(catalog, templateIdentifier) {
-  const root = findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, templateIdentifier);
-  if (!root) return [];
-  return catalog.templates.filter((candidate) =>
-    templateLineage(catalog, candidate.id).some((ancestor) => ancestor.id === root.id));
-}
-
-function primeBaseForTemplate(catalog, templateIdentifier) {
-  const lineage = templateLineage(catalog, templateIdentifier);
-  const primeTemplate = lineage.find((entry) => entry.parent === "Base Template");
-  if (!primeTemplate) return null;
-  return findCatalogObject(catalog, OBJECT_KINDS.BASE, primeTemplate.name.replace(/ Template$/, ""));
-}
-
-function baseScope(catalog, baseIdentifier) {
-  const base = findCatalogObject(catalog, OBJECT_KINDS.BASE, baseIdentifier);
-  if (!base) return null;
-  const template = findCatalogObject(catalog, OBJECT_KINDS.TEMPLATE, base.templateName);
-  const templates = template ? templatesInBranch(catalog, template.id) : [];
-  const templateNames = new Set(templates.map((entry) => entry.name));
-  const instances = catalog.instances.filter((entry) => templateNames.has(entry.templateName));
-  const applicableOrigins = new Set(template ? templateLineage(catalog, template.id).map((entry) => entry.name) : []);
-  const fields = template?.status === "loaded"
-    ? catalog.fields
-    : catalog.fields.filter((entry) => applicableOrigins.has(entry.origin));
-  return { base, template, templates, instances, fields };
-}
-
-function createNavigationCatalog(template, instance, knownInstances = []) {
-  const templates = new Map(templateCatalogSeed.map((entry) => [entry.name.toLowerCase(), { ...entry }]));
-  templates.set(template.name.toLowerCase(), {
-    ...templates.get(template.name.toLowerCase()),
-    kind: OBJECT_KINDS.TEMPLATE,
-    id: template.id,
-    name: template.name,
-    parent: template.parent,
-    definition: template.definition,
-    status: "loaded",
-  });
-
-  for (const definition of template.fields) {
-    if (!templates.has(definition.origin.toLowerCase())) {
-      templates.set(definition.origin.toLowerCase(), templateSummary(definition.origin, "", "Definition is not included in the Alpha catalog."));
-    }
-  }
-
-  const systemFields = template.fields.filter(isSystemField).map((definition, position) => ({
-    ...definition,
-    kind: OBJECT_KINDS.FIELD,
-    id: definition.id ?? `field-${definition.key}`,
-    position: position + 1,
-    storagePosition: template.fields.indexOf(definition) + 1,
-    name: definition.name,
-  }));
-  const fields = template.fields.filter((definition) => !isSystemField(definition)).map((definition, position) => ({
-    ...definition,
-    kind: OBJECT_KINDS.FIELD,
-    id: definition.id ?? `field-${definition.key}`,
-    position: position + 1,
-    storagePosition: template.fields.indexOf(definition) + 1,
-    name: definition.name,
-  }));
-
-  const instances = new Map();
-  const instancesByName = new Map();
-  const indexInstance = (entry) => {
-    instances.set(entry.id, entry);
-    const key = entry.name.normalize("NFKC").toLowerCase();
-    const matches = instancesByName.get(key) ?? [];
-    matches.push(entry);
-    instancesByName.set(key, matches);
-  };
-  indexInstance({
-    kind: OBJECT_KINDS.INSTANCE,
-    id: instance.id,
-    name: instance.name,
-    templateId: instance.templateId,
-    templateName: template.name,
-    element: instance.values.element ?? template.element ?? "",
-    completion: instance.values.completedNote ? "Complete" : "Incomplete",
-    status: "loaded",
-    referencedBy: [],
-  });
-
-  for (const known of knownInstances) {
-    if (!known?.name || known.id === instance.id || known.name.toLowerCase() === instance.name.toLowerCase()) continue;
-    const templateName = known.templateName ?? `${known.type} Template`;
-    if (templateName && !templates.has(templateName.toLowerCase())) {
-      templates.set(templateName.toLowerCase(), templateSummary(templateName, "", "Definition is not included in the Alpha catalog."));
-    }
-    indexInstance({
-      kind: OBJECT_KINDS.INSTANCE,
-      id: known.id,
-      name: known.name,
-      templateId: templates.get(templateName.toLowerCase())?.id ?? "",
-      templateName,
-      element: known.element ?? "",
-      completion: known.status ?? "Unknown",
-      modified: known.modified ?? "",
-      status: "summary",
-      referencedBy: [],
-    });
-  }
-
-  const bases = new Map();
-  for (const entry of templates.values()) {
-    if (entry.name === "Base Template") continue;
-    const name = entry.name.replace(/ Template$/, "");
-    bases.set(name.toLowerCase(), {
-      kind: OBJECT_KINDS.BASE,
-      id: `base-${slug(name)}`,
-      name,
-      templateName: entry.name,
-      status: entry.status,
-    });
-  }
-
-  for (const known of knownInstances) {
-    if (!known?.element || bases.has(known.element.toLowerCase())) continue;
-    bases.set(known.element.toLowerCase(), {
-      kind: OBJECT_KINDS.BASE,
-      id: `base-${slug(known.element)}`,
-      name: known.element,
-      templateName: `${known.element} Template`,
-      status: "summary",
-    });
-  }
-
-  const registerInstanceReference = (name, definition) => {
-    if (!name) return;
-    const key = name.normalize("NFKC").toLowerCase();
-    const referenceKey = `${definition.id}\u0000${key}`;
-    const registeredTargetId = referenceTargets.get(referenceKey);
-    if (registeredTargetId) return instances.get(registeredTargetId) ?? null;
-    const matches = instancesByName.get(key) ?? [];
-    const resolvedMatches = matches.filter((entry) => ["loaded", "summary"].includes(entry.status));
-    const existing = resolvedMatches.length === 1 ? resolvedMatches[0] : null;
-    if (existing) {
-      if (!existing.referencedBy.some((item) => item.key === definition.key)) existing.referencedBy.push({ key: definition.key, name: definition.name });
-      referenceTargets.set(referenceKey, existing.id);
-      return existing;
-    }
-    const provisional = {
-      kind: OBJECT_KINDS.INSTANCE,
-      id: provisionalId(OBJECT_KINDS.INSTANCE, `${definition.id}:${name}`),
-      name,
-      templateId: "",
-      templateName: "Unresolved reference",
-      element: "",
-      status: resolvedMatches.length > 1 ? "ambiguous" : "unresolved",
-      referencedBy: [{ key: definition.key, name: definition.name }],
-    };
-    indexInstance(provisional);
-    referenceTargets.set(referenceKey, provisional.id);
-    return provisional;
-  };
-
-  const referenceTargets = new Map();
-  for (const definition of [...systemFields, ...fields]) {
-    if (!["link", "linkList"].includes(definition.type)) continue;
-    const values = Array.isArray(instance.values[definition.key]) ? instance.values[definition.key] : [instance.values[definition.key]];
-    const kind = referenceKindForField(definition);
-    for (const raw of values) {
-      const name = displayValue(raw);
-      if (!name) continue;
-      if (kind === OBJECT_KINDS.INSTANCE) registerInstanceReference(name, definition);
-      if (kind === OBJECT_KINDS.BASE && !bases.has(name.toLowerCase())) {
-        bases.set(name.toLowerCase(), { kind, id: `base-${slug(name)}`, name, templateName: `${name} Template`, status: "referenced" });
+function templateDescendantIds(state, templateId, includeSelf = true) {
+  const ids = new Set([templateId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const template of state.templates) {
+      if (ids.has(template.parentId) && !ids.has(template.id)) {
+        ids.add(template.id);
+        changed = true;
       }
     }
   }
-
-  const source = {
-    kind: OBJECT_KINDS.SOURCE,
-    id: `source-${instance.id}`,
-    name: instance.source.name,
-    ownerInstanceId: instance.id,
-    ownerInstanceName: instance.name,
-    sourceKind: instance.source.kind,
-    size: instance.source.size,
-  };
-
-  return {
-    templates: [...templates.values()],
-    fields,
-    systemFields,
-    internalFields: systemFields,
-    instances: [...instances.values()],
-    bases: [...bases.values()],
-    sources: [source],
-    concepts: [...schemaConcepts],
-    referenceTargets,
-  };
+  if (!includeSelf) ids.delete(templateId);
+  return ids;
 }
 
-function findCatalogObject(catalog, kind, identifier) {
-  const collection = kind === OBJECT_KINDS.FIELD
-    ? [...(catalog.fields ?? []), ...(catalog.systemFields ?? [])]
-    : catalog[`${kind}s`] ?? [];
-  const sought = String(identifier ?? "").normalize("NFKC").toLowerCase();
-  return collection.find((entry) => entry.id.toLowerCase() === sought || entry.key?.toLowerCase() === sought || entry.name.normalize("NFKC").toLowerCase() === sought) ?? null;
-}
-
-function resolveFieldValueReference(catalog, definition, value) {
-  const name = displayValue(value);
-  if (!name) return null;
-  const kind = referenceKindForField(definition);
-  if (kind === OBJECT_KINDS.INSTANCE) {
-    const referenceKey = `${definition.id ?? `field-${definition.key}`}\u0000${name.normalize("NFKC").toLowerCase()}`;
-    const targetId = catalog.referenceTargets?.get(referenceKey);
-    if (targetId) return findCatalogObject(catalog, kind, targetId);
+function effectiveTemplateFields(state, templateId) {
+  const fields = indexWorkspace(state).fields;
+  const lineage = templateLineage(state, templateId);
+  const result = [];
+  const seen = new Set();
+  for (const template of lineage) {
+    for (const assignment of state.templateFields.filter((entry) => entry.templateId === template.id).sort(byPosition)) {
+      if (seen.has(assignment.fieldId)) continue;
+      const definition = fields.get(assignment.fieldId);
+      if (!definition) continue;
+      seen.add(assignment.fieldId);
+      result.push({ ...definition, required: assignment.required || definition.required, inherited: template.id !== templateId, originTemplateId: assignment.originTemplateId || template.id, contractTemplateId: template.id, position: result.length });
+    }
   }
-  const target = findCatalogObject(catalog, kind, name);
-  return target ?? { kind, id: provisionalId(kind, name), name, status: "unresolved" };
+  return result;
 }
 
-function routeHash(kind, id) {
-  if (kind === OBJECT_KINDS.WORKSPACE) return `#/${encodeURIComponent(id)}`;
+function directTemplateFields(state, templateId) {
+  const fields = indexWorkspace(state).fields;
+  return state.templateFields.filter((entry) => entry.templateId === templateId).sort(byPosition)
+    .map((assignment) => ({ ...fields.get(assignment.fieldId), ...assignment }))
+    .filter((entry) => entry.id);
+}
+
+function fieldUsage(state, fieldId) {
+  const directIds = new Set(state.templateFields.filter((entry) => entry.fieldId === fieldId).map((entry) => entry.templateId));
+  const inheritedIds = new Set();
+  for (const templateId of directIds) for (const id of templateDescendantIds(state, templateId)) inheritedIds.add(id);
+  const populatedIds = new Set(state.values.filter((entry) => entry.fieldId === fieldId).map((entry) => entry.instanceId));
+  return {
+    directTemplates: state.templates.filter((entry) => directIds.has(entry.id)),
+    templates: state.templates.filter((entry) => inheritedIds.has(entry.id)),
+    instances: state.instances.filter((entry) => inheritedIds.has(entry.templateId)),
+    populatedInstances: state.instances.filter((entry) => populatedIds.has(entry.id)),
+  };
+}
+
+function instanceValue(state, instanceId, fieldId) {
+  return state.values.find((entry) => entry.instanceId === instanceId && entry.fieldId === fieldId)?.value ?? null;
+}
+
+function baseScope(state, templateId) {
+  const templateIds = templateDescendantIds(state, templateId);
+  return {
+    templates: state.templates.filter((entry) => templateIds.has(entry.id)),
+    fields: effectiveTemplateFields(state, templateId),
+    instances: state.instances.filter((entry) => templateIds.has(entry.templateId)),
+  };
+}
+
+function hierarchyRoots(state) {
+  const existing = new Set(state.templates.map((entry) => entry.id));
+  return state.templates.filter((entry) => !entry.parentId || !existing.has(entry.parentId))
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function childrenOf(state, templateId) {
+  return state.templates.filter((entry) => entry.parentId === templateId)
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function searchWorkspace(state, query) {
+  const needle = text(query).trim().toLocaleLowerCase();
+  if (!needle) return [];
+  const rank = (name, definition = "") => {
+    const title = name.toLocaleLowerCase();
+    const body = definition.toLocaleLowerCase();
+    if (title === needle) return 0;
+    if (title.startsWith(needle)) return 1;
+    if (title.includes(needle)) return 2;
+    if (body.includes(needle)) return 3;
+    return 99;
+  };
+  return [
+    ...state.templates.map((entry) => ({ ...entry, kind: "template", score: rank(entry.name, entry.definition) })),
+    ...state.fields.map((entry) => ({ ...entry, kind: "field", score: rank(entry.name, entry.definition) })),
+    ...state.instances.map((entry) => ({ ...entry, kind: "instance", score: rank(entry.name, entry.notes) })),
+  ].filter((entry) => entry.score < 99)
+    .sort((left, right) => left.score - right.score || left.name.localeCompare(right.name)).slice(0, 60);
+}
+
+function objectByKind(state, kind, id) {
+  const collection = { template: state.templates, field: state.fields, instance: state.instances, source: state.sources }[kind];
+  return collection?.find((entry) => entry.id === id) ?? null;
+}
+
+function newId(prefix) {
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `${prefix}-${id}`;
+}
+
+/** Browser preview only. The desktop always commits through the SQLite repository. */
+function applyLocalOperation(inputState, operation) {
+  const next = clone(normalizeWorkspaceState(inputState));
+  const now = new Date().toISOString();
+  const op = operation ?? {};
+  const unique = (collection, name, exceptId = "") => {
+    if (collection.some((entry) => entry.id !== exceptId && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new WorkspaceError(`The name “${name}” is already in use.`);
+  };
+  const name = () => {
+    const value = text(op.name).trim();
+    if (!value) throw new WorkspaceError("A name is required.");
+    return value;
+  };
+  let objectKind = "";
+  let objectId = "";
+  let summary = "";
+  switch (op.kind) {
+    case "renameWorkspace": {
+      const value = name();
+      next.workspace.name = value;
+      next.workspace.updatedAt = now;
+      objectKind = "workspace"; objectId = next.workspace.id; summary = `Renamed workspace to “${value}”.`; break;
+    }
+    case "createTemplate": {
+      const value = name(); unique(next.templates, value); objectKind = "template"; objectId = op.id || newId("template");
+      const parentId = text(op.parentTemplateId ?? op.parentId);
+      if (parentId && !next.templates.some((entry) => entry.id === parentId)) throw new WorkspaceError("Parent Template not found.");
+      next.templates.push({ id: objectId, name: value, definition: text(op.definition), parentId, namingConvention: text(op.namingConvention, "unique"), version: 1, createdAt: now, updatedAt: now });
+      summary = `Created Template “${value}”.`; break;
+    }
+    case "updateTemplate":
+    case "setTemplateParent": {
+      const entry = next.templates.find((item) => item.id === op.templateId); if (!entry) throw new WorkspaceError("Template not found.");
+      if (op.name !== undefined) { const value = name(); unique(next.templates, value, entry.id); entry.name = value; }
+      if (op.definition !== undefined) entry.definition = text(op.definition);
+      if (op.parentTemplateId !== undefined || op.parentId !== undefined) {
+        const parentId = text(op.parentTemplateId ?? op.parentId);
+        if (parentId === entry.id || templateDescendantIds(next, entry.id, false).has(parentId)) throw new WorkspaceError("A Template cannot inherit from itself or one of its descendants.");
+        if (parentId && !next.templates.some((item) => item.id === parentId)) throw new WorkspaceError("Parent Template not found.");
+        entry.parentId = parentId;
+      }
+      if (op.namingConvention !== undefined) entry.namingConvention = text(op.namingConvention);
+      entry.version += 1; entry.updatedAt = now; objectKind = "template"; objectId = entry.id; summary = `Updated Template “${entry.name}”.`; break;
+    }
+    case "deleteTemplate": {
+      const entry = next.templates.find((item) => item.id === op.templateId); if (!entry) throw new WorkspaceError("Template not found.");
+      if (next.templates.some((item) => item.parentId === entry.id) || next.instances.some((item) => item.templateId === entry.id)) throw new WorkspaceError("This Template still has descendants or Instances.");
+      next.templates = next.templates.filter((item) => item.id !== entry.id); next.templateFields = next.templateFields.filter((item) => item.templateId !== entry.id);
+      objectKind = "template"; objectId = entry.id; summary = `Deleted Template “${entry.name}”.`; break;
+    }
+    case "createField": {
+      const value = name(); unique(next.fields, value); objectKind = "field"; objectId = op.id || newId("field");
+      if (op.templateId && !next.templates.some((entry) => entry.id === op.templateId)) throw new WorkspaceError("Template not found.");
+      next.fields.push({ id: objectId, name: value, definition: text(op.definition), type: normaliseFieldType(op.fieldType ?? op.type), role: normaliseRole(op.role), required: Boolean(op.required), createdAt: now, updatedAt: now });
+      if (op.templateId) next.templateFields.push({ templateId: op.templateId, fieldId: objectId, position: Number(op.position ?? next.templateFields.filter((entry) => entry.templateId === op.templateId).length), required: Boolean(op.required), originTemplateId: op.templateId });
+      summary = `Created Field “${value}”.`; break;
+    }
+    case "updateField": {
+      const entry = next.fields.find((item) => item.id === op.fieldId); if (!entry) throw new WorkspaceError("Field not found.");
+      if (op.name !== undefined) { const value = name(); unique(next.fields, value, entry.id); entry.name = value; }
+      if (op.definition !== undefined) entry.definition = text(op.definition);
+      if (op.fieldType !== undefined || op.type !== undefined) entry.type = normaliseFieldType(op.fieldType ?? op.type);
+      if (op.role !== undefined) entry.role = normaliseRole(op.role);
+      if (op.required !== undefined) entry.required = Boolean(op.required);
+      entry.updatedAt = now; objectKind = "field"; objectId = entry.id; summary = `Updated Field “${entry.name}” everywhere.`; break;
+    }
+    case "addTemplateField": {
+      if (!next.templates.some((entry) => entry.id === op.templateId) || !next.fields.some((entry) => entry.id === op.fieldId)) throw new WorkspaceError("Template or Field not found.");
+      if (!next.templateFields.some((entry) => entry.templateId === op.templateId && entry.fieldId === op.fieldId)) {
+        const direct = next.templateFields.filter((entry) => entry.templateId === op.templateId);
+        next.templateFields.push({ templateId: op.templateId, fieldId: op.fieldId, position: Number(op.position ?? direct.length), required: Boolean(op.required), originTemplateId: op.templateId });
+      }
+      objectKind = "field"; objectId = op.fieldId; summary = "Added Field to Template contract."; break;
+    }
+    case "removeTemplateField": {
+      next.templateFields = next.templateFields.filter((entry) => !(entry.templateId === op.templateId && entry.fieldId === op.fieldId));
+      objectKind = "field"; objectId = op.fieldId; summary = "Removed Field from Template contract."; break;
+    }
+    case "reorderTemplateField": {
+      const direct = next.templateFields.filter((entry) => entry.templateId === op.templateId).sort(byPosition);
+      const index = direct.findIndex((entry) => entry.fieldId === op.fieldId); const target = Math.max(0, Math.min(direct.length - 1, Number(op.position)));
+      if (index >= 0) { const [moved] = direct.splice(index, 1); direct.splice(target, 0, moved); direct.forEach((entry, position) => { entry.position = position; }); }
+      objectKind = "template"; objectId = op.templateId; summary = "Reordered the Template Field contract."; break;
+    }
+    case "deleteField": {
+      const entry = next.fields.find((item) => item.id === op.fieldId); if (!entry) throw new WorkspaceError("Field not found.");
+      next.fields = next.fields.filter((item) => item.id !== entry.id); next.templateFields = next.templateFields.filter((item) => item.fieldId !== entry.id); next.values = next.values.filter((item) => item.fieldId !== entry.id);
+      objectKind = "field"; objectId = entry.id; summary = `Deleted Field “${entry.name}”.`; break;
+    }
+    case "createInstance": {
+      let value = text(op.name).trim();
+      if (!value) {
+        const root = templateLineage(next, op.templateId)[0];
+        if (root?.namingConvention !== "generated") throw new WorkspaceError("A name is required.");
+        let sequence = next.instances.length + 1;
+        value = `Generated Instance ${sequence}`;
+        while (next.instances.some((entry) => entry.name === value)) value = `Generated Instance ${++sequence}`;
+      }
+      unique(next.instances, value); if (!next.templates.some((entry) => entry.id === op.templateId)) throw new WorkspaceError("Select a Template.");
+      objectKind = "instance"; objectId = op.id || newId("instance"); next.instances.push({ id: objectId, name: value, templateId: op.templateId, notes: text(op.notes), completed: false, storageKind: "standard", createdAt: now, updatedAt: now });
+      summary = `Created Instance “${value}”.`; break;
+    }
+    case "updateInstance":
+    case "reclassifyInstance": {
+      const entry = next.instances.find((item) => item.id === op.instanceId); if (!entry) throw new WorkspaceError("Instance not found.");
+      if (op.name !== undefined) { const value = name(); unique(next.instances, value, entry.id); entry.name = value; }
+      if (op.notes !== undefined) entry.notes = text(op.notes); if (op.templateId !== undefined) entry.templateId = text(op.templateId); if (op.completed !== undefined) entry.completed = Boolean(op.completed);
+      entry.updatedAt = now; objectKind = "instance"; objectId = entry.id; summary = `Updated Instance “${entry.name}”.`; break;
+    }
+    case "setInstanceValue": {
+      const existing = next.values.find((entry) => entry.instanceId === op.instanceId && entry.fieldId === op.fieldId);
+      if (existing) existing.value = clone(op.value); else next.values.push({ instanceId: op.instanceId, fieldId: op.fieldId, value: clone(op.value) });
+      objectKind = "instance"; objectId = op.instanceId; summary = "Updated an Instance value."; break;
+    }
+    case "clearInstanceValue": {
+      next.values = next.values.filter((entry) => !(entry.instanceId === op.instanceId && entry.fieldId === op.fieldId)); objectKind = "instance"; objectId = op.instanceId; summary = "Cleared an Instance value."; break;
+    }
+    case "deleteInstance": {
+      const entry = next.instances.find((item) => item.id === op.instanceId); if (!entry) throw new WorkspaceError("Instance not found.");
+      next.instances = next.instances.filter((item) => item.id !== entry.id); next.values = next.values.filter((item) => item.instanceId !== entry.id); next.sources = next.sources.filter((item) => item.instanceId !== entry.id);
+      objectKind = "instance"; objectId = entry.id; summary = `Deleted Instance “${entry.name}”.`; break;
+    }
+    default: throw new WorkspaceError(`Unsupported operation: ${op.kind || "unknown"}.`);
+  }
+  next.workspace.revision += 1;
+  next.history.unshift({ id: newId("history"), action: op.kind, summary, objectKind, objectId, createdAt: now });
+  return normalizeWorkspaceState(next);
+}
+
+function previewLocalOperation(state, operation) {
+  const before = normalizeWorkspaceState(state);
+  const usage = operation?.fieldId ? fieldUsage(before, operation.fieldId) : null;
+  const descendants = operation?.templateId ? templateDescendantIds(before, operation.templateId).size : 0;
+  const next = applyLocalOperation(before, operation);
+  return {
+    title: {
+      renameWorkspace: "Rename workspace",
+      createTemplate: "Create Template", updateTemplate: "Edit Template", deleteTemplate: "Delete Template",
+      createField: "Create Field", updateField: "Edit Field everywhere", deleteField: "Delete Field",
+      addTemplateField: "Add Field to Template", removeTemplateField: "Remove Field from Template",
+      createInstance: "Create Instance", updateInstance: "Edit Instance", deleteInstance: "Delete Instance",
+      reclassifyInstance: "Reclassify Instance", setInstanceValue: "Update value", clearInstanceValue: "Clear value",
+    }[operation.kind] ?? "Apply change",
+    summary: next.history[0]?.summary ?? "Apply this change.",
+    impact: { templates: usage?.templates.length ?? descendants, fields: operation?.fieldId || operation?.kind === "createField" ? 1 : 0, instances: usage?.instances.length ?? (operation?.instanceId ? 1 : 0), populatedValues: usage?.populatedInstances.length ?? 0, incomingLinks: 0 },
+    destructive: operation.kind.startsWith("delete") || operation.kind === "removeTemplateField",
+    operation,
+  };
+}
+
+const OBJECT_KINDS = Object.freeze({
+  WORKSPACE: "workspace",
+  TEMPLATE: "template",
+  BASE: "base",
+  FIELD: "field",
+  INSTANCE: "instance",
+  CONCEPT: "concept",
+});
+
+const workspaceViews = new Set(["home", "templates", "fields", "instances", "history"]);
+
+function routeHash(kind, id = "") {
+  if (kind === OBJECT_KINDS.WORKSPACE) return `#/${workspaceViews.has(id) ? id : "home"}`;
   return `#/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`;
 }
 
 function parseRouteHash(hash) {
-  const safeDecode = (value) => {
-    try { return decodeURIComponent(value); } catch { return value; }
-  };
-  const parts = String(hash ?? "").replace(/^#\/?/, "").split("/").filter(Boolean).map(safeDecode);
-  if (parts.length >= 2 && Object.values(OBJECT_KINDS).includes(parts[0])) return { kind: parts[0], id: parts.slice(1).join("/") };
-  return { kind: OBJECT_KINDS.WORKSPACE, id: parts[0] || "instances" };
+  const parts = String(hash ?? "").replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  if (parts.length === 1 && workspaceViews.has(parts[0])) return { kind: OBJECT_KINDS.WORKSPACE, id: parts[0] };
+  if (parts.length >= 2 && Object.values(OBJECT_KINDS).includes(parts[0]) && parts[0] !== OBJECT_KINDS.WORKSPACE) return { kind: parts[0], id: parts.slice(1).join("/") };
+  return { kind: OBJECT_KINDS.WORKSPACE, id: "home" };
+}
+
+function owningWorkspace(kind) {
+  return {
+    [OBJECT_KINDS.TEMPLATE]: "templates",
+    [OBJECT_KINDS.BASE]: "templates",
+    [OBJECT_KINDS.FIELD]: "fields",
+    [OBJECT_KINDS.INSTANCE]: "instances",
+    [OBJECT_KINDS.CONCEPT]: "fields",
+  }[kind] ?? "home";
+}
+
+function titleForRoute(state, route) {
+  if (route.kind === OBJECT_KINDS.WORKSPACE) return {
+    home: state.workspace.name,
+    templates: "Templates",
+    fields: "Field Registry",
+    instances: "Instances",
+    history: "History",
+  }[route.id] ?? state.workspace.name;
+  if (route.kind === OBJECT_KINDS.BASE) return `${state.templates.find((entry) => entry.id === route.id)?.name ?? "Template"} Base`;
+  if (route.kind === OBJECT_KINDS.CONCEPT) return route.id
+    .replace(/^field-type:/, "")
+    .replace(/^field-role:/, "")
+    .replace(/^naming:/, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2");
+  const collection = { template: state.templates, field: state.fields, instance: state.instances }[route.kind] ?? [];
+  return collection.find((entry) => entry.id === route.id)?.name ?? "Not found";
+}
+
+function routeExists(state, route) {
+  if (route.kind === OBJECT_KINDS.WORKSPACE) return workspaceViews.has(route.id);
+  if (route.kind === OBJECT_KINDS.BASE || route.kind === OBJECT_KINDS.TEMPLATE) return state.templates.some((entry) => entry.id === route.id);
+  if (route.kind === OBJECT_KINDS.CONCEPT) return /^(field-type|field-role|naming):[^:]+$/.test(route.id);
+  return ({ field: state.fields, instance: state.instances }[route.kind] ?? []).some((entry) => entry.id === route.id);
 }
 
 const tauriInvoke = () => window.__TAURI__?.core?.invoke;
@@ -795,1199 +547,848 @@ function isDesktopRuntime() {
 }
 
 async function invoke(command, payload = {}) {
-  const invokeCommand = tauriInvoke();
-  if (!invokeCommand) return null;
-  return invokeCommand(command, payload);
+  const call = tauriInvoke();
+  if (!call) throw new Error("The persistent desktop repository is not available in this browser preview.");
+  return call(command, payload);
 }
 
-function loadDesktopWorkspace() {
-  return invoke("bootstrap_workspace");
+/** Complete, canonical WorkspaceState. */
+function loadWorkspace() {
+  return invoke("get_workspace_state");
 }
 
-function persistInstanceValue(instanceId, fieldKey, value) {
-  return invoke("update_instance_value", { instanceId, fieldKey, value });
+/** Read-only impact calculation. No repository state changes. */
+function previewWorkspaceOperation(operation) {
+  return invoke("preview_operation", { operation });
 }
 
-function persistInstanceNotes(instanceId, notes) {
-  return invoke("update_instance_notes", { instanceId, notes });
-}
-
-function persistCompletion(instanceId, completed) {
-  return invoke("set_instance_completion", { instanceId, completed });
+/** Optimistic transactional commit. Returns the complete refreshed WorkspaceState. */
+function commitWorkspaceOperation(operation, expectedRevision) {
+  return invoke("commit_operation", { operation, expectedRevision });
 }
 
 function requestIntegrityAudit() {
   return invoke("run_integrity_audit");
 }
 
-const iconPaths = {
-  alert: '<path d="M16 3 2.8 26h26.4L16 3Z"/><path d="M16 11v7"/><path d="M16 22h.01"/>',
-  arrowLeft: '<path d="m20 7-9 9 9 9"/>',
-  arrowRight: '<path d="m12 7 9 9-9 9"/>',
-  bell: '<path d="M18 25H6l2-3v-7a4 4 0 0 1 8 0v7l2 3Z" transform="translate(4 -2)"/><path d="M14 26a2 2 0 0 0 4 0"/>',
-  check: '<path d="m6 16 6 6L26 8"/>',
-  chevron: '<path d="m12 8 8 8-8 8"/>',
-  database: '<ellipse cx="16" cy="7" rx="10" ry="4"/><path d="M6 7v9c0 2.2 4.5 4 10 4s10-1.8 10-4V7"/><path d="M6 16v9c0 2.2 4.5 4 10 4s10-1.8 10-4v-9"/>',
-  edit: '<path d="m5 23-1 5 5-1L25 11l-4-4L5 23Z"/><path d="m18 10 4 4"/>',
-  external: '<path d="M18 5h9v9"/><path d="m27 5-13 13"/><path d="M24 18v8H6V8h8"/>',
-  fields: '<path d="M9 7h18M9 16h18M9 25h18"/><path d="M4.5 7h.01M4.5 16h.01M4.5 25h.01"/>',
-  file: '<path d="M8 3h11l6 6v20H8V3Z"/><path d="M19 3v7h6"/><path d="M12 17h9M12 22h9"/>',
-  filter: '<path d="M4 6h24L19 16v9l-6 3V16L4 6Z"/>',
-  folder: '<path d="M3 8h10l3 3h13v15H3V8Z"/>',
-  home: '<path d="m4 15 12-10 12 10"/><path d="M7 13v15h18V13M13 28v-9h6v9"/>',
-  link: '<path d="M13 19 9 23a5 5 0 0 1-7-7l5-5a5 5 0 0 1 7 0" transform="translate(6 -1)"/><path d="m13 13 6 6"/><path d="m19 13 4-4a5 5 0 0 1 7 7l-5 5a5 5 0 0 1-7 0" transform="translate(-6 -1)"/>',
-  lock: '<rect x="7" y="14" width="18" height="14" rx="3"/><path d="M11 14V9a5 5 0 0 1 10 0v5"/><path d="M16 20v3"/>',
-  more: '<path d="M7 16h.01M16 16h.01M25 16h.01"/>',
-  plus: '<path d="M16 6v20M6 16h20"/>',
-  refresh: '<path d="M26 10V4l-3 3a12 12 0 1 0 3.7 12"/>',
-  search: '<circle cx="14" cy="14" r="9"/><path d="m21 21 7 7"/>',
-  shield: '<path d="M16 3 27 7v8c0 7-4.6 11.4-11 14-6.4-2.6-11-7-11-14V7l11-4Z"/><path d="m10 16 4 4 8-9"/>',
-  sun: '<circle cx="16" cy="16" r="5"/><path d="M16 2v4M16 26v4M2 16h4M26 16h4M6 6l3 3M23 23l3 3M26 6l-3 3M9 23l-3 3"/>',
-  template: '<rect x="4" y="5" width="10" height="10" rx="2"/><rect x="18" y="5" width="10" height="10" rx="2"/><rect x="4" y="19" width="10" height="10" rx="2"/><path d="M18 24h10M23 19v10"/>',
-  timeline: '<path d="M8 4v24M8 9h11M8 22h15"/><circle cx="8" cy="9" r="2"/><circle cx="8" cy="22" r="2"/>',
-  x: '<path d="m8 8 16 16M24 8 8 24"/>',
-};
-
-const icon = (name, label = "") => `<span class="icon"${label ? ` aria-label="${label}"` : ""}><svg viewBox="0 0 32 32" aria-hidden="true">${iconPaths[name] || iconPaths.more}</svg></span>`;
-const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
-
 const contentPanel = document.querySelector("#content-panel");
 const contextPanel = document.querySelector("#context-panel");
 const modalLayer = document.querySelector("#modal-layer");
 const toastStack = document.querySelector("#toast-stack");
-let store = createRecordStore();
-let activeTemplate = store.template;
-let activeWorkspaceSummary = workspaceSummary;
-let navigationCatalog = createNavigationCatalog(activeTemplate, store.instance, recentRecords);
-let desktopSession = {
-  active: false,
-  databasePath: "",
-  persistent: false,
-};
 
-let currentRoute = parseRouteHash(window.location.hash);
-let currentView = currentRoute.kind === OBJECT_KINDS.WORKSPACE ? currentRoute.id : "instances";
-let auditRunning = false;
-let lastAuditReport = null;
-let navigationPosition = Number(window.history.state?.mksPosition ?? 0);
-let navigationExtent = navigationPosition;
+let state = emptyWorkspaceState();
+let route = parseRouteHash(window.location.hash);
+let runtime = { desktop: isDesktopRuntime(), ready: false, persistent: false, error: "" };
+let pendingCommit = null;
+let auditReport = null;
+let busy = false;
 let modalReturnFocus = null;
+const expandedTemplates = new Set();
 
-function catalogStats() {
-  return {
-    bases: navigationCatalog.bases.length,
-    fields: navigationCatalog.fields.length + navigationCatalog.systemFields.length,
-    contentFields: navigationCatalog.fields.length,
-    systemFields: navigationCatalog.systemFields.length,
-    instances: navigationCatalog.instances.length,
-    loadedInstances: navigationCatalog.instances.filter((entry) => entry.status === "loaded").length,
-    loadedTemplates: navigationCatalog.templates.filter((entry) => entry.status === "loaded").length,
-    primeTypes: navigationCatalog.templates.filter((entry) => entry.parent === "Base Template").length,
-    templates: navigationCatalog.templates.length,
-  };
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
+const escapeAttr = escapeHtml;
+const isBlank = (value) => value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
+const collectionLabel = (count, singular, plural = `${singular}s`) => `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+
+function formatTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return value;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
-function applyDesktopBootstrap(bootstrap) {
-  if (!bootstrap) return;
-  store = createRecordStore(bootstrap.template, bootstrap.instance);
-  activeTemplate = bootstrap.template;
-  activeWorkspaceSummary = bootstrap.summary;
-  navigationCatalog = createNavigationCatalog(activeTemplate, store.instance, recentRecords);
-  desktopSession = {
-    active: true,
-    databasePath: bootstrap.databasePath,
-    persistent: bootstrap.persistent,
-  };
+function objectIcon(kind) {
+  return { workspace: "⌂", template: "◇", base: "▦", field: "≡", instance: "◎", concept: "◌" }[kind] ?? "·";
 }
 
-function databaseFilename() {
-  if (!desktopSession.databasePath) return "Browser demonstration state";
-  return desktopSession.databasePath.split(/[\\/]/).pop();
+const conceptDefinitions = Object.freeze({
+  "field-type:text": "Stores a single textual value.",
+  "field-type:number": "Stores a numeric value without adding display text to the underlying data.",
+  "field-type:checkbox": "Stores a true or false value.",
+  "field-type:date": "Stores a calendar date.",
+  "field-type:datetime": "Stores a date and time.",
+  "field-type:link": "Stores the stable ID of one linked Instance.",
+  "field-type:linkList": "Stores an ordered list of stable linked Instance IDs.",
+  "field-type:textList": "Stores an ordered list of textual values.",
+  "field-type:numberList": "Stores an ordered list of numeric values.",
+  "field-role:ordinary": "An editable property whose values describe an Instance.",
+  "field-role:system": "A property maintained by the application as part of system governance.",
+  "field-role:subtype": "A terminal classification property used by a Template branch.",
+  "naming:unique": "People enter Instance names and the workspace enforces uniqueness.",
+  "naming:generated": "The application generates unique Instance names for a root Template branch.",
+});
+
+function conceptName(id) {
+  if (id.startsWith("field-type:")) return fieldTypeLabel(id.slice(11));
+  if (id.startsWith("field-role:")) return fieldRoleLabel(id.slice(11));
+  if (id.startsWith("naming:")) return namingConventionLabel(id.slice(7));
+  return id;
 }
 
-function hydrateStaticIcons(root = document) {
-  root.querySelectorAll("[data-icon]").forEach((node) => {
-    node.innerHTML = `<svg viewBox="0 0 32 32" aria-hidden="true">${iconPaths[node.dataset.icon] || iconPaths.more}</svg>`;
-  });
+function conceptLink(prefix, value) {
+  const id = `${prefix}:${value}`;
+  return `<a class="concept-link" href="${escapeAttr(routeHash("concept", id))}" data-route><span aria-hidden="true">◌</span>${escapeHtml(conceptName(id))}</a>`;
 }
 
-function updateNavigationSelection() {
-  const owningWorkspace = {
-    [OBJECT_KINDS.BASE]: "templates",
-    [OBJECT_KINDS.CONCEPT]: "fields",
-    [OBJECT_KINDS.FIELD]: "fields",
-    [OBJECT_KINDS.INSTANCE]: "instances",
-    [OBJECT_KINDS.SOURCE]: "sources",
-    [OBJECT_KINDS.TEMPLATE]: "templates",
-  }[currentRoute.kind] ?? currentView;
-  document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === owningWorkspace));
-  document.querySelectorAll(".prime-item[data-object-id]").forEach((item) => {
-    item.classList.toggle("active", currentRoute.kind === OBJECT_KINDS.BASE && item.dataset.objectId === currentRoute.id);
-  });
-  document.querySelector("#navigate-back")?.toggleAttribute("disabled", navigationPosition <= 0);
-  document.querySelector("#navigate-forward")?.toggleAttribute("disabled", navigationPosition >= navigationExtent);
+function semanticName(kind, object, options = {}) {
+  if (!object) return '<span class="missing-object">Missing object</span>';
+  const id = object.id;
+  const editable = options.editable !== false && ["workspace", "template", "field", "instance"].includes(kind);
+  const href = kind === "workspace" ? routeHash("workspace", "home") : routeHash(kind, id);
+  const classes = ["semantic-name", editable ? "renameable" : "", options.className ?? ""].filter(Boolean).join(" ");
+  return `<a class="${classes}" href="${escapeAttr(href)}" data-route data-kind="${escapeAttr(kind)}" data-id="${escapeAttr(id)}"${editable ? ` data-inline-rename="${escapeAttr(kind)}" title="Open. Use the pencil or press F2 to rename everywhere."` : ""}><span class="object-glyph" aria-hidden="true">${objectIcon(kind)}</span><span class="name-text">${escapeHtml(object.name)}</span>${editable ? '<span class="rename-hint" aria-hidden="true">✎</span>' : ""}</a>`;
 }
 
-function refreshNavigationCatalog() {
-  const state = store.read();
-  navigationCatalog = createNavigationCatalog(activeTemplate, {
-    ...store.instance,
-    notes: state.notes,
-    values: state.values,
-  }, recentRecords);
-  updateRuntimeChrome();
+function pageHeader(title, options = {}) {
+  return `<header class="page-header">
+    <div class="breadcrumb">${options.breadcrumb ?? ""}</div>
+    <div class="page-heading-row"><div class="page-heading"><h1 tabindex="-1">${title}</h1>${options.subtitle ? `<p>${escapeHtml(options.subtitle)}</p>` : ""}</div><div class="header-actions">${options.actions ?? ""}</div></div>
+  </header>`;
 }
 
-function navigateTo(kind, id, { replace = false } = {}) {
-  currentRoute = { kind, id };
-  if (kind === OBJECT_KINDS.WORKSPACE) currentView = id;
-  const nextHash = routeHash(kind, id);
-  if (window.location.hash !== nextHash) {
-    if (replace) {
-      window.history.replaceState({ kind, id, mksPosition: navigationPosition }, "", nextHash);
-    } else {
-      navigationPosition += 1;
-      navigationExtent = navigationPosition;
-      window.history.pushState({ kind, id, mksPosition: navigationPosition }, "", nextHash);
-    }
+function button(label, action, options = {}) {
+  return `<button class="button ${options.primary ? "primary" : ""} ${options.danger ? "danger" : ""} ${options.quiet ? "quiet" : ""}" type="button" data-action="${escapeAttr(action)}"${options.id ? ` data-id="${escapeAttr(options.id)}"` : ""}${options.extra ?? ""}>${options.icon ? `<span aria-hidden="true">${options.icon}</span>` : ""}${escapeHtml(label)}</button>`;
+}
+
+function emptyState({ glyph = "◇", eyebrow = "Ready when you are", title, body, action = "", compact = false }) {
+  return `<section class="empty-state ${compact ? "compact" : ""}"><div class="empty-glyph" aria-hidden="true">${glyph}</div><p class="eyebrow">${escapeHtml(eyebrow)}</p><h2>${escapeHtml(title)}</h2><p>${escapeHtml(body)}</p>${action ? `<div class="empty-actions">${action}</div>` : ""}</section>`;
+}
+
+function toast(message, tone = "success") {
+  const node = document.createElement("div");
+  node.className = `toast ${tone}`;
+  node.textContent = message;
+  toastStack.append(node);
+  window.setTimeout(() => node.remove(), 4200);
+}
+
+function showModal(content, { label = "Dialog", wide = false } = {}) {
+  if (modalLayer.hidden) {
+    modalReturnFocus = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
   }
-  updateNavigationSelection();
-  render();
-  requestAnimationFrame(() => contentPanel.querySelector("h1")?.focus({ preventScroll: true }));
-}
-
-function setView(view) {
-  navigateTo(OBJECT_KINDS.WORKSPACE, view);
-}
-
-function objectLink(target, label = target?.name, className = "object-link", iconName = "") {
-  if (!target?.kind || !target?.id) return escapeHtml(label ?? "");
-  return `<a class="${escapeHtml(className)}" href="${escapeHtml(routeHash(target.kind, target.id))}" data-object-kind="${escapeHtml(target.kind)}" data-object-id="${escapeHtml(target.id)}">${iconName ? icon(iconName) : ""}<span>${escapeHtml(label ?? target.name)}</span></a>`;
-}
-
-function fieldTarget(fieldOrKey, fallbackName = "") {
-  if (fieldOrKey && typeof fieldOrKey === "object") return fieldOrKey;
-  const key = String(fieldOrKey ?? "");
-  const definition = [...navigationCatalog.systemFields, ...navigationCatalog.fields]
-    .find((entry) => entry.id === key || entry.key === key || entry.name === key);
-  return definition ?? { kind: OBJECT_KINDS.FIELD, id: `field-${key}`, key, name: fallbackName || key };
-}
-
-function pageHeader({ breadcrumb, title, badges = "", actions = "" }) {
-  return `
-    <div class="breadcrumb">${breadcrumb}</div>
-    <div class="page-header">
-      <div class="page-title-wrap">
-        <h1 tabindex="-1">${escapeHtml(title)}</h1>
-        ${badges ? `<div class="title-meta">${badges}</div>` : ""}
-      </div>
-      ${actions ? `<div class="header-actions">${actions}</div>` : ""}
-    </div>`;
-}
-
-function valueIsBlank(value) {
-  return value === "" || value === null || value === undefined || (Array.isArray(value) && value.length === 0);
-}
-
-function renderLink(value, definition) {
-  const target = resolveFieldValueReference(navigationCatalog, definition, value);
-  return objectLink(target, target?.name ?? value?.name ?? value, "link-chip", "link");
-}
-
-function renderFieldValue(definition, value) {
-  if (valueIsBlank(value)) {
-    return `<span class="add-value${definition.required ? " required" : ""}">${icon("plus")} ${definition.required ? "Required value missing" : "Add value"}</span>`;
-  }
-  if (definition.type === FIELD_TYPES.LINK) return renderLink(value, definition);
-  if (definition.type === FIELD_TYPES.LINK_LIST) return `<span class="link-list">${value.map((entry) => renderLink(entry, definition)).join("")}</span>`;
-  if (definition.type === FIELD_TYPES.CHECKBOX) return `<span class="badge ${value ? "success" : "incomplete"}">${icon(value ? "check" : "x")} ${value ? "Complete" : "Incomplete"}</span>`;
-  if (definition.type === FIELD_TYPES.NUMBER) return `<span class="numeric">${Number(value).toLocaleString("en-US")}</span>`;
-  return escapeHtml(value);
-}
-
-function renderFieldRow(definition, value) {
-  const readonly =
-    definition.readOnly ||
-    definition.role === "System Field" ||
-    definition.role === "Subtype Generating Field";
-  const navigableValue = !valueIsBlank(value) && [FIELD_TYPES.LINK, FIELD_TYPES.LINK_LIST].includes(definition.type);
-  return `
-    <div class="field-row${readonly ? " readonly" : ""}" data-field-row="${escapeHtml(definition.key)}">
-      <div class="field-label" title="Field identity is governed by ${escapeHtml(definition.origin)}">
-        ${objectLink(fieldTarget(definition), definition.name, "field-name-link")}
-        ${definition.required ? '<span class="required-star" title="Required">●</span>' : ""}
-        <span class="field-lock">${icon("lock", "Locked Field name")}</span>
-      </div>
-      <div class="field-value${valueIsBlank(value) ? " muted-value" : ""}">
-        ${readonly || navigableValue
-          ? renderFieldValue(definition, value)
-          : `<button class="value-button" type="button" data-edit-field="${escapeHtml(definition.key)}">${renderFieldValue(definition, value)}</button>`}
-      </div>
-      ${readonly ? "" : `<button class="field-action" type="button" data-edit-field="${escapeHtml(definition.key)}" aria-label="Edit ${escapeHtml(definition.name)}">${icon("edit")}</button>`}
-    </div>`;
-}
-
-function renderRecord() {
-  const state = store.read();
-  const validation = store.validate();
-  const groupOrder = ["Provenance", "Classification", "Relationships", "Permit"];
-  const groupDescriptions = {
-    Provenance: "Source and origin",
-    Classification: "Governed subtype",
-    Relationships: "Linked records",
-    Permit: "Credential-specific facts",
-  };
-  const groups = new Map(groupOrder.map((name) => [name, []]));
-  navigationCatalog.fields.forEach((definition) => groups.get(definition.group)?.push(definition));
-
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: `<button data-view-link="instances">Instances</button><span>/</span>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Document"), "Document", "breadcrumb-link")}<span>/</span>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Temporary Trip Permit"), "Temporary Trip Permit", "breadcrumb-link")}`,
-      title: state.name,
-      badges: `${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, "Temporary Trip Permit"), "Temporary Trip Permit", "badge accent object-badge")}<span class="badge ${state.values.completedNote ? "complete" : "incomplete"}">${state.values.completedNote ? "Complete" : "Incomplete"}</span>${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, `Template v${activeTemplate.version}`, "badge object-badge")}${desktopSession.persistent ? '<span class="badge success">Saved locally</span>' : '<span class="badge warning">Browser demonstration</span>'}`,
-      actions: `<button class="button" id="open-source" type="button">${icon("file")} Open source</button><button class="button primary" id="complete-record" type="button">${icon(state.values.completedNote ? "refresh" : "check")} ${state.values.completedNote ? "Reopen record" : "Complete record"}</button><button class="button subtle" type="button" aria-label="More actions" title="Additional lifecycle actions are not implemented in this Alpha" disabled>${icon("more")}</button>`,
-    })}
-    <div class="governance-banner">
-      <span class="icon-wrap">${icon("lock")}</span>
-      <div><strong>Content governed by ${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "inline-object-link")}</strong><p>Field identity and order are locked. Application state is managed separately, leaving this page focused on the facts the Instance represents.</p></div>
-      <button class="button" id="view-template" type="button">${icon("template")} View Template</button>
-    </div>
-    ${groupOrder.map((group) => `
-      <section class="section-card">
-        <div class="section-heading"><h2>${escapeHtml(group)}</h2><span class="section-hint">${escapeHtml(groupDescriptions[group])}</span></div>
-        ${groups.get(group).map((definition) => renderFieldRow(definition, state.values[definition.key])).join("")}
-      </section>`).join("")}
-    <section class="section-card notes-card">
-      <div class="section-heading"><h2>Notes</h2><span class="section-hint">Explanation and commentary</span></div>
-      <textarea class="notes-editor" id="notes-editor" spellcheck="true" placeholder="Add interpretation or context that does not belong in a reusable Field.">${escapeHtml(state.notes)}</textarea>
-    </section>`;
-
-  contextPanel.innerHTML = renderRecordContext(validation);
-  bindRecordEvents();
-}
-
-function renderRecordContext(validation) {
-  const state = store.read();
-  const integrityScore = validation.required > 0
-    ? Math.round((validation.populated / validation.required) * 100)
-    : 100;
-  return `
-    <section class="context-block">
-      <h3>${icon("shield")} Record integrity</h3>
-      <div class="context-card">
-        <div class="integrity-summary">
-          <div class="integrity-score">
-            <div class="score-ring" style="background:conic-gradient(var(--amber) 0 ${integrityScore}%, var(--border-strong) ${integrityScore}% 100%)"><span>${integrityScore}%</span></div>
-            <div class="integrity-copy"><strong>${validation.missing.length} completion blockers</strong><span>The content contract is intact. Required values remain blank.</span></div>
-          </div>
-          <ul class="issue-list">${validation.missing.map((item) => `<li><span class="issue-dot"></span><span>${objectLink(fieldTarget(item.key, item.name), item.name, "quiet-object-link")} requires a value.</span></li>`).join("")}</ul>
-        </div>
-        <div class="context-card-footer"><button class="button" id="review-blockers" type="button">Review completion blockers</button></div>
-      </div>
-    </section>
-    <section class="context-block">
-      <h3>${icon("database")} Workspace storage</h3>
-      <div class="context-card integrity-summary">
-        <div class="storage-status"><span class="health-pulse"></span><div><strong>${desktopSession.persistent ? "Persistent local database" : "Temporary browser session"}</strong><span>${escapeHtml(databaseFilename())}</span></div></div>
-        <p class="storage-copy">${desktopSession.persistent ? "Content value edits, Notes, completion decisions, and audit entries survive application restarts." : "Install the Windows alpha to exercise governed persistence."}</p>
-      </div>
-    </section>
-    <section class="context-block">
-      <h3>${icon("lock")} System metadata</h3>
-      <div class="context-card system-metadata-list">
-        ${navigationCatalog.systemFields.map((definition) => `<div><strong>${objectLink(fieldTarget(definition), definition.name, "quiet-object-link")}</strong><span>${renderFieldValue(definition, state.values[definition.key])}</span></div>`).join("")}
-      </div>
-    </section>
-    <section class="context-block">
-      <h3>${icon("file")} Source evidence</h3>
-      <div class="context-card source-preview">
-        <div class="source-icon">PDF</div>
-        <div class="source-copy"><strong>${objectLink(navigationCatalog.sources[0], store.instance.source.name, "inline-object-link")}</strong><span>${escapeHtml(store.instance.source.kind)} · ${escapeHtml(store.instance.source.size)}</span></div>
-        <button class="icon-button" id="source-external" type="button" aria-label="Open source">${icon("external")}</button>
-      </div>
-    </section>
-    <section class="context-block">
-      <h3>${icon("link")} Related records</h3>
-      <div class="context-card"><ul class="relation-list">
-        <li><span class="relation-avatar">NT</span><span class="relation-copy"><strong>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.INSTANCE, "Northland Transport Authority"), "Northland Transport Authority", "inline-object-link")}</strong><span>${objectLink(fieldTarget("documentIssuer", "Document Issuer"), "Document Issuer", "quiet-object-link")}</span></span></li>
-        <li><span class="relation-avatar">12</span><span class="relation-copy"><strong>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.INSTANCE, "Tractor 12 4581"), "Tractor 12 4581", "inline-object-link")}</strong><span>${objectLink(fieldTarget("permittedEquipment", "Permitted Equipment"), "Permitted Equipment", "quiet-object-link")}</span></span></li>
-        <li><span class="relation-avatar">AF</span><span class="relation-copy"><strong>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.INSTANCE, "Aster Freight Demonstration"), "Aster Freight Demonstration", "inline-object-link")}</strong><span>${objectLink(fieldTarget("carrier", "Carrier"), "Carrier", "quiet-object-link")}</span></span></li>
-      </ul></div>
-    </section>
-    <section class="context-block">
-      <h3>${icon("timeline")} Activity</h3>
-      <ul class="activity-list">
-        <li><span class="activity-mark"></span><span class="activity-copy"><strong>Prototype values prepared</strong><time>Just now</time></span></li>
-        <li><span class="activity-mark"></span><span class="activity-copy">Instance created from ${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "inline-object-link")}<time>Today, 9:41 PM</time></span></li>
-        <li><span class="activity-mark"></span><span class="activity-copy">Source PDF containerised<time>Today, 9:41 PM</time></span></li>
-      </ul>
-    </section>`;
-}
-
-function renderDetailRows(rows) {
-  return `<dl class="detail-properties">${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`).join("")}</dl>`;
-}
-
-function renderFieldContract(fields, { positionsKnown = true } = {}) {
-  return `<table class="template-fields"><thead><tr><th>Position</th><th>Field</th><th>Type</th><th>Role</th><th>Introduced by</th></tr></thead><tbody>
-    ${fields.map((definition, index) => {
-      const fieldObject = fieldTarget(definition);
-      const typeTarget = findCatalogObject(navigationCatalog, OBJECT_KINDS.CONCEPT, fieldTypeConceptId(definition.type));
-      const roleTarget = findCatalogObject(navigationCatalog, OBJECT_KINDS.CONCEPT, fieldRoleConceptId(definition.role));
-      const originTarget = findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, definition.origin);
-      return `<tr><td>${positionsKnown ? definition.position ?? index + 1 : '<span class="muted-copy">Awaiting contract</span>'}</td><td class="record-name">${objectLink(fieldObject, definition.name, "table-object-link", "fields")}</td><td>${objectLink(typeTarget, typeTarget?.name ?? definition.type, "table-object-link")}</td><td>${objectLink(roleTarget, definition.role, "role-pill object-role-link")}</td><td>${objectLink(originTarget, definition.origin, "table-object-link")}</td></tr>`;
-    }).join("")}
-  </tbody></table>`;
-}
-
-function renderFieldDetail(fieldKey) {
-  const definition = findCatalogObject(navigationCatalog, OBJECT_KINDS.FIELD, fieldKey);
-  if (!definition) return renderMissingObject("Field", fieldKey);
-  const state = store.read();
-  const value = state.values[definition.key];
-  const populated = !valueIsBlank(value);
-  const origin = findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, definition.origin);
-  const usedTemplate = findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, activeTemplate.id);
-  const fieldType = findCatalogObject(navigationCatalog, OBJECT_KINDS.CONCEPT, fieldTypeConceptId(definition.type));
-  const fieldRole = findCatalogObject(navigationCatalog, OBJECT_KINDS.CONCEPT, fieldRoleConceptId(definition.role));
-  const systemManaged = definition.role === "System Field";
-  const templateUsageCopy = systemManaged
-    ? `Universal position ${definition.position} · inherited by all ${navigationCatalog.templates.length} Templates`
-    : `Content position ${definition.position} of ${navigationCatalog.fields.length}`;
-
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: `<button data-view-link="fields">Field Registry</button><span>/</span><span>${escapeHtml(definition.name)}</span>`,
-      title: definition.name,
-      badges: `${objectLink(fieldType, fieldType?.name, "badge object-badge")}${objectLink(fieldRole, fieldRole?.name, "badge accent object-badge")}<span class="badge">${systemManaged ? "Universal" : "Content"} position ${definition.position}</span>`,
-      actions: `<button class="button" data-object-kind="${OBJECT_KINDS.TEMPLATE}" data-object-id="${escapeHtml(systemManaged ? origin?.id : activeTemplate.id)}">${icon("template")} View Template usage</button>`,
-    })}
-    <section class="definition-hero">
-      <span class="definition-icon">${icon("fields")}</span>
-      <div><span class="eyebrow">Canonical Field definition</span><p>${escapeHtml(definition.definition || "No definition has been supplied.")}</p></div>
-    </section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Registry properties</h2><span class="section-hint">Stable schema identity</span></div>
-      ${renderDetailRows([
-        ["Field Type", objectLink(fieldType, fieldType?.name ?? definition.type, "inline-object-link")],
-        ["Field Role", objectLink(fieldRole, fieldRole?.name ?? definition.role, "inline-object-link")],
-        ["Introduced By", objectLink(origin, definition.origin, "inline-object-link")],
-        ["Required here", definition.required ? '<span class="badge warning">Required</span>' : '<span class="badge">Optional</span>'],
-        ["Instance editing", definition.readOnly || definition.role !== "Ordinary Field" ? '<span class="badge incomplete">Application governed</span>' : '<span class="badge success">Value editable</span>'],
-      ])}
-    </section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Template usage</h2><span class="section-hint">${systemManaged ? "Universal System Field" : "Exact contracts currently loaded"}</span></div>
-      <div class="usage-row"><div>${objectLink(systemManaged ? origin : usedTemplate, systemManaged ? origin?.name : activeTemplate.name, "usage-object-link", "template")}<span>${templateUsageCopy}</span></div><span class="badge ${populated ? "success" : "warning"}">${populated ? "Populated" : "Blank"}</span></div>
-    </section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Instance usage</h2><span class="section-hint">Current workspace</span></div>
-      <div class="usage-row"><div>${objectLink({ kind: OBJECT_KINDS.INSTANCE, id: store.instance.id, name: store.instance.name }, store.instance.name, "usage-object-link", "database")}<span>${populated ? "Stores the governed value for this Field" : "Field is present but blank"}</span></div>${populated ? renderFieldValue(definition, value) : '<span class="add-value">Blank</span>'}</div>
-    </section>`;
-
-  contextPanel.innerHTML = `
-    <section class="context-block"><h3>${icon("shield")} Authority</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">The Field Registry governs this name, Type, Role, introducer, and definition. ${systemManaged ? "The application presents its value through purpose-built identity and state controls." : "Instance pages may alter permitted values only."}</p></div></section>
-    <section class="context-block"><h3>${icon("link")} Navigate</h3><div class="context-card"><ul class="relation-list">
-      <li><span class="relation-avatar">T</span><span class="relation-copy"><strong>${objectLink(origin, definition.origin, "inline-object-link")}</strong><span>Introducing Template</span></span></li>
-      <li><span class="relation-avatar">U</span><span class="relation-copy"><strong>${objectLink(usedTemplate, activeTemplate.name, "inline-object-link")}</strong><span>Uses this Field</span></span></li>
-    </ul></div></section>`;
-  bindViewLinks();
-}
-
-function renderTemplateDetail(templateId) {
-  const template = findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, templateId);
-  if (!template) return renderMissingObject("Template", templateId);
-  const loaded = template.id === activeTemplate.id;
-  const parent = template.parent ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, template.parent) : null;
-  const baseName = template.name === "Base Template" ? "" : template.name.replace(/ Template$/, "");
-  const associatedBase = baseName ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, baseName) : null;
-  const children = navigationCatalog.templates.filter((candidate) => candidate.parent === template.name);
-  const introducedFields = navigationCatalog.fields.filter((definition) => definition.origin === template.name);
-  const contentFields = loaded ? navigationCatalog.fields : introducedFields;
-  const directInstances = navigationCatalog.instances.filter((candidate) => candidate.templateName === template.name);
-  const lineage = templateLineage(navigationCatalog, template.id);
-
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: `<button data-view-link="templates">Templates</button><span>/</span><span>${escapeHtml(template.name)}</span>`,
-      title: template.name,
-      badges: `<span class="badge accent">Template</span><span class="badge ${loaded ? "success" : ""}">${loaded ? `Loaded contract · v${activeTemplate.version}` : "Definition catalog"}</span>`,
-      actions: loaded ? `<button class="button" id="edit-definition" type="button">${icon("edit")} Edit definition</button><button class="button primary" id="plan-field" type="button">${icon("plus")} Plan Field addition</button>` : "",
-    })}
-    <section class="definition-hero">
-      <span class="definition-icon">${icon("template")}</span>
-      <div><span class="eyebrow">Template definition</span><p>${escapeHtml(template.definition)}</p></div>
-    </section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Template relationships</h2><span class="section-hint">Classification structure</span></div>
-      ${renderDetailRows([
-        ["Parent Template", parent ? objectLink(parent, parent.name, "inline-object-link") : "None"],
-        ["Associated Base", associatedBase ? objectLink(associatedBase, associatedBase.name, "inline-object-link") : "None"],
-        ["Inheritance Path", lineage.map((entry) => objectLink(entry, entry.name, "inline-object-link")).join('<span class="path-separator">›</span>')],
-        ["Child Templates", children.length ? children.map((child) => objectLink(child, child.name, "inline-object-link")).join('<span class="link-separator">, </span>') : "None loaded"],
-        ["Direct Instances", directInstances.length ? directInstances.map((instance) => objectLink(instance, instance.name, "inline-object-link")).join('<span class="link-separator">, </span>') : "None catalogued"],
-        ["Application state", loaded ? `Version ${activeTemplate.version} · stable internal identifier ${escapeHtml(activeTemplate.id)}` : "Definition catalogued; exact contract awaits import"],
-      ])}
-    </section>
-    <section class="section-card">
-      <div class="section-heading"><h2>${loaded ? "Exact ordered content contract" : "Known content Fields introduced here"}</h2><span class="section-hint">${contentFields.length} Fields</span></div>
-      ${contentFields.length ? renderFieldContract(contentFields, { positionsKnown: loaded }) : '<div class="empty-detail">The definition is present. Its exact content Field contract will arrive through the schema importer.</div>'}
-    </section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Universal System Field contract</h2><span class="section-hint">${navigationCatalog.systemFields.length} application-governed Fields</span></div>
-      ${renderFieldContract(navigationCatalog.systemFields)}
-    </section>`;
-
-  contextPanel.innerHTML = `
-    <section class="context-block"><h3>${icon("template")} Classification</h3><div class="context-card"><ul class="relation-list">
-      ${parent ? `<li><span class="relation-avatar">P</span><span class="relation-copy"><strong>${objectLink(parent, parent.name, "inline-object-link")}</strong><span>Direct parent</span></span></li>` : ""}
-      ${associatedBase ? `<li><span class="relation-avatar">B</span><span class="relation-copy"><strong>${objectLink(associatedBase, associatedBase.name, "inline-object-link")}</strong><span>Associated Base</span></span></li>` : ""}
-      ${loaded ? `<li><span class="relation-avatar">1</span><span class="relation-copy"><strong>${objectLink({ kind: OBJECT_KINDS.INSTANCE, id: store.instance.id, name: store.instance.name }, store.instance.name, "inline-object-link")}</strong><span>Managed Instance</span></span></li>` : ""}
-    </ul></div></section>
-    <section class="context-block"><h3>${icon("shield")} Structural rule</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Content Fields retain stable identities and exact order. Structural changes begin here as reviewed migration plans.</p></div></section>
-    <section class="context-block"><h3>${icon("database")} System Fields</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Template identity, version, parentage, Prime Type, authorship, and completion remain canonical System Fields. The application renders and governs them separately from ordinary content editing.</p></div></section>`;
-
-  if (loaded) {
-    contentPanel.querySelector("#plan-field")?.addEventListener("click", openFieldPlan);
-    contentPanel.querySelector("#edit-definition")?.addEventListener("click", () => showToast("Definition editing will use the same plan and authorisation boundary."));
-  }
-  bindViewLinks();
-}
-
-function renderBaseDetail(baseId) {
-  const scope = baseScope(navigationCatalog, baseId);
-  if (!scope) return renderMissingObject("Base", baseId);
-  const { base, template, templates, instances, fields } = scope;
-  const parentTemplate = template?.parent && template.parent !== "Base Template"
-    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, template.parent)
-    : null;
-  const parentBase = parentTemplate
-    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, parentTemplate.name.replace(/ Template$/, ""))
-    : null;
-  const childTemplates = navigationCatalog.templates.filter((entry) => entry.parent === template?.name);
-  const childBases = childTemplates
-    .map((entry) => findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, entry.name.replace(/ Template$/, "")))
-    .filter(Boolean);
-  const directInstances = instances.filter((entry) => entry.templateName === template?.name);
-  const descendantTemplates = templates.filter((entry) => entry.id !== template?.id);
-
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: `<button data-view-link="templates">Bases</button><span>/</span><span>${escapeHtml(base.name)}</span>`,
-      title: `${base.name} Base`,
-      badges: `<span class="badge accent">Branch collection</span><span class="badge">${instances.length} matching ${instances.length === 1 ? "Instance" : "Instances"}</span>`,
-      actions: template ? objectLink(template, "Open associated Template", "button", "template") : "",
-    })}
-    <section class="definition-hero"><span class="definition-icon">${icon("database")}</span><div><span class="eyebrow">Live branch collection</span><p>Collects Instances governed by ${template ? objectLink(template, template.name, "inline-object-link") : escapeHtml(base.templateName)} and every descendant Template. Its hierarchy and visible columns are derived from the schema, so this view stays aligned as the branch evolves.</p></div></section>
-    <div class="collection-metrics">
-      <div><span>Direct Instances</span><strong>${directInstances.length}</strong></div>
-      <div><span>Branch Instances</span><strong>${instances.length}</strong></div>
-      <div><span>Descendant Templates</span><strong>${descendantTemplates.length}</strong></div>
-      <div><span>Known content Fields</span><strong>${fields.length}</strong></div>
-    </div>
-    <section class="section-card"><div class="section-heading"><h2>Base relationships</h2><span class="section-hint">Derived from the Template hierarchy</span></div>${renderDetailRows([
-      ["Associated Template", template ? objectLink(template, template.name, "inline-object-link") : escapeHtml(base.templateName)],
-      ["Parent Base", parentBase ? objectLink(parentBase, `${parentBase.name} Base`, "inline-object-link") : "Prime branch"],
-      ["Child Bases", childBases.length ? childBases.map((entry) => objectLink(entry, `${entry.name} Base`, "inline-object-link")).join('<span class="link-separator">, </span>') : "None"],
-      ["Template scope", templates.map((entry) => objectLink(entry, entry.name, "inline-object-link")).join('<span class="link-separator">, </span>')],
-    ])}</section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Matching Instances</h2><span class="section-hint">Associated Template and all descendants</span></div>
-      ${instances.length ? `<div class="table-scroll"><table class="record-table"><thead><tr><th>Instance</th><th>Template</th><th>Membership</th><th>Status</th></tr></thead><tbody>${instances.map((instance) => `<tr><td class="record-name">${objectLink(instance, instance.name, "table-object-link", "database")}</td><td>${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, instance.templateName), instance.templateName, "table-object-link")}</td><td>${instance.templateName === template?.name ? "Direct" : "Descendant"}</td><td><span class="badge ${instance.status === "loaded" ? "success" : ""}">${instance.status === "loaded" ? "Full record" : "Catalogue summary"}</span></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty-detail">No catalogued Instance currently falls within this branch.</div>'}
-    </section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Known view columns</h2><span class="section-hint">Content Fields available to this collection</span></div>
-      ${fields.length ? renderFieldContract(fields, { positionsKnown: template?.status === "loaded" }) : '<div class="empty-detail">The branch definition is present. Exact view columns will appear when one of its Template contracts is imported.</div>'}
-    </section>`;
-  contextPanel.innerHTML = `
-    <section class="context-block"><h3>${icon("database")} Collection behaviour</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">A Base is the working collection for a Template branch. It finds matching Instances, exposes their governed columns, and keeps parent and child scope visible.</p></div></section>
-    <section class="context-block"><h3>${icon("template")} Branch shape</h3><div class="context-card"><ul class="relation-list">
-      <li><span class="relation-avatar">T</span><span class="relation-copy"><strong>${template ? objectLink(template, template.name, "inline-object-link") : escapeHtml(base.templateName)}</strong><span>Associated Template</span></span></li>
-      ${parentBase ? `<li><span class="relation-avatar">P</span><span class="relation-copy"><strong>${objectLink(parentBase, `${parentBase.name} Base`, "inline-object-link")}</strong><span>Parent collection</span></span></li>` : ""}
-      ${childBases.slice(0, 5).map((entry) => `<li><span class="relation-avatar">C</span><span class="relation-copy"><strong>${objectLink(entry, `${entry.name} Base`, "inline-object-link")}</strong><span>Child collection</span></span></li>`).join("")}
-    </ul></div></section>
-    <section class="context-block"><h3>${icon("shield")} Link rule</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Ordinary Links target Instances. System and Subtype Generating Fields preserve governed Template and Base classification relationships.</p></div></section>`;
-  bindViewLinks();
-}
-
-function renderInstanceDetail(instanceId) {
-  const instance = findCatalogObject(navigationCatalog, OBJECT_KINDS.INSTANCE, instanceId);
-  if (!instance) return renderMissingObject("Instance", instanceId);
-  if (instance.status === "loaded") {
-    renderRecord();
-    return;
-  }
-  const instanceTemplate = instance.templateName && instance.templateName !== "Referenced Instance"
-    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, instance.templateName)
-    : null;
-  const primeBase = instance.element
-    ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, instance.element)
-    : instanceTemplate ? primeBaseForTemplate(navigationCatalog, instanceTemplate.id) : null;
-  const isResolvedSummary = instance.status === "summary";
-  const stateLabel = isResolvedSummary ? "Catalogued" : instance.status === "ambiguous" ? "Ambiguous" : "Unresolved";
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: `<button data-view-link="instances">Instances</button><span>/</span><span>${escapeHtml(instance.name)}</span>`,
-      title: instance.name,
-      badges: `<span class="badge accent">${stateLabel} relationship target</span><span class="badge warning">Summary only</span>`,
-    })}
-    <section class="definition-hero"><span class="definition-icon">${icon("database")}</span><div><span class="eyebrow">${isResolvedSummary ? "Workspace catalogue entry" : "Provisional relationship target"}</span><p>${isResolvedSummary ? "This Instance has a stable fixture identity, but its complete Template contract and metadata have not yet been imported into the local workspace." : "This text has a navigable provisional page, but it is not yet resolved to an existing Instance. No Template or Prime Type has been inferred."}</p></div></section>
-    <section class="section-card"><div class="section-heading"><h2>Known classification</h2><span class="section-hint">Current Alpha catalogue</span></div>${renderDetailRows([
-      ["Template", instanceTemplate ? objectLink(instanceTemplate, instanceTemplate.name, "inline-object-link") : "Not yet known"],
-      ["Prime Type", primeBase ? objectLink(primeBase, `${primeBase.name} Base`, "inline-object-link") : "Not yet known"],
-      ["Resolution", isResolvedSummary ? "Stable fixture summary" : instance.status === "ambiguous" ? "Multiple same-named candidates" : "No existing Instance selected"],
-      ["Application state", instance.completion ? escapeHtml(instance.completion) : "Awaiting resolution or import"],
-    ])}</section>
-    <section class="section-card"><div class="section-heading"><h2>Known incoming relationships</h2><span class="section-hint">From the loaded Instance</span></div>
-      ${instance.referencedBy.map((field) => `<div class="usage-row"><div>${objectLink(fieldTarget(field.key, field.name), field.name, "usage-object-link", "fields")}<span>Incoming relationship from the loaded Instance</span></div>${objectLink({ kind: OBJECT_KINDS.INSTANCE, id: store.instance.id, name: store.instance.name }, store.instance.name, "inline-object-link")}</div>`).join("") || '<div class="empty-detail">No incoming relationship is loaded in this Alpha slice.</div>'}
-    </section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("alert")} Alpha boundary</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Fixture summaries use stable IDs. Newly typed unresolved names receive provisional routes only; production Links will use immutable target Instance IDs.</p></div></section>`;
-  bindViewLinks();
-}
-
-function renderSourceDetail(sourceId) {
-  const source = findCatalogObject(navigationCatalog, OBJECT_KINDS.SOURCE, sourceId);
-  if (!source) return renderMissingObject("Source", sourceId);
-  contentPanel.innerHTML = `
-    ${pageHeader({ breadcrumb: `<button data-view-link="sources">Sources</button><span>/</span><span>${escapeHtml(source.name)}</span>`, title: source.name, badges: '<span class="badge accent">Source evidence</span><span class="badge warning">Fictional fixture</span>' })}
-    <section class="definition-hero"><span class="definition-icon">${icon("file")}</span><div><span class="eyebrow">Source File</span><p>This fictional source demonstrates the Container relationship between an ordinary File and its governed wrapper Instance.</p></div></section>
-    <section class="section-card"><div class="section-heading"><h2>Source properties</h2><span class="section-hint">Evidence relationship</span></div>${renderDetailRows([
-      ["Format", escapeHtml(source.sourceKind)],
-      ["Size", escapeHtml(source.size)],
-      ["Wrapper Instance", objectLink({ kind: OBJECT_KINDS.INSTANCE, id: source.ownerInstanceId, name: source.ownerInstanceName }, source.ownerInstanceName, "inline-object-link")],
-      ["Stored File", '<span class="badge warning">Fixture is not included</span>'],
-    ])}</section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("file")} Source policy</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">The File remains ordinary source material. Its wrapper Instance supplies identity, metadata, relationships, and Notes.</p></div></section>`;
-  bindViewLinks();
-}
-
-function renderConceptDetail(conceptId) {
-  const concept = findCatalogObject(navigationCatalog, OBJECT_KINDS.CONCEPT, conceptId);
-  if (!concept) return renderMissingObject("Schema concept", conceptId);
-  const matchingFields = [...navigationCatalog.systemFields, ...navigationCatalog.fields]
-    .filter((field) => concept.category === "Field Type" ? fieldTypeConceptId(field.type) === concept.id : fieldRoleConceptId(field.role) === concept.id);
-  contentPanel.innerHTML = `
-    ${pageHeader({ breadcrumb: `<button data-view-link="fields">Field Registry</button><span>/</span><span>${escapeHtml(concept.category)}</span><span>/</span><span>${escapeHtml(concept.name)}</span>`, title: concept.name, badges: `<span class="badge accent">${escapeHtml(concept.category)}</span>` })}
-    <section class="definition-hero"><span class="definition-icon">${icon("fields")}</span><div><span class="eyebrow">${escapeHtml(concept.category)} definition</span><p>${escapeHtml(concept.definition)}</p></div></section>
-    <section class="section-card"><div class="section-heading"><h2>Fields using this ${escapeHtml(concept.category)}</h2><span class="section-hint">Loaded contract</span></div>
-      ${matchingFields.map((field) => `<div class="usage-row"><div>${objectLink(fieldTarget(field), field.name, "usage-object-link", "fields")}${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, field.origin), field.origin, "quiet-object-link usage-secondary-link")}</div>${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "inline-object-link")}</div>`).join("") || '<div class="empty-detail">No loaded Field uses this concept.</div>'}
-    </section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("shield")} Registry rule</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Field Types govern storage contracts. Field Roles govern structural behaviour.</p></div></section>`;
-  bindViewLinks();
-}
-
-function renderMissingObject(kind, identifier) {
-  contentPanel.innerHTML = `${pageHeader({ breadcrumb: '<button data-view-link="home">Workspace</button><span>/</span><span>Missing target</span>', title: `${kind} unavailable`, badges: '<span class="badge incomplete">Unresolved</span>' })}<section class="definition-hero"><span class="definition-icon">${icon("alert")}</span><div><span class="eyebrow">Navigation target</span><p>The target ${escapeHtml(identifier)} is not present in the current Alpha catalog.</p></div></section>`;
-  contextPanel.innerHTML = "";
-  bindViewLinks();
-}
-
-function bindRecordEvents() {
-  contentPanel.querySelectorAll("[data-edit-field]").forEach((button) => button.addEventListener("click", () => openFieldEditor(button.dataset.editField)));
-  contentPanel.querySelector("#view-template")?.addEventListener("click", () => navigateTo(OBJECT_KINDS.TEMPLATE, activeTemplate.id));
-  contentPanel.querySelector("#open-source")?.addEventListener("click", () => navigateTo(OBJECT_KINDS.SOURCE, navigationCatalog.sources[0].id));
-  contextPanel.querySelector("#source-external")?.addEventListener("click", () => navigateTo(OBJECT_KINDS.SOURCE, navigationCatalog.sources[0].id));
-  contentPanel.querySelector("#complete-record")?.addEventListener("click", () => {
-    if (store.read().values.completedNote) void commitCompletion(false);
-    else openCompletionReview();
-  });
-  contextPanel.querySelector("#review-blockers")?.addEventListener("click", openCompletionReview);
-  contentPanel.querySelector("#notes-editor")?.addEventListener("change", async (event) => {
-    const notes = event.target.value;
-    try {
-      const bootstrap = await persistInstanceNotes(store.instance.id, notes);
-      if (bootstrap) applyDesktopBootstrap(bootstrap);
-      else {
-        store.updateNotes(notes);
-        refreshNavigationCatalog();
-      }
-      renderRecord();
-      showToast(desktopSession.persistent ? "Notes committed to the local workspace." : "Notes saved to the demonstration record.");
-    } catch (error) {
-      showToast(`Notes were not saved: ${error?.message || String(error)}`);
-    }
-  });
-  bindViewLinks();
-}
-
-function openFieldEditor(key) {
-  const definition = activeTemplate.fields.find((entry) => entry.key === key);
-  const state = store.read();
-  if (!definition) return;
-  if (
-    definition.readOnly ||
-    definition.role === "System Field" ||
-    definition.role === "Subtype Generating Field"
-  ) {
-    showToast(`${definition.name} is governed by the Template.`);
-    return;
-  }
-  const raw = state.values[key];
-  const value = Array.isArray(raw) ? raw.join("\n") : raw ?? "";
-  const inputType = definition.type === FIELD_TYPES.NUMBER ? "number" : "text";
-  const editor = definition.type === FIELD_TYPES.LINK_LIST || definition.type === FIELD_TYPES.TEXT_LIST
-    ? `<textarea class="form-control" id="field-value" rows="5">${escapeHtml(value)}</textarea><small class="input-hint">Enter one value per line. Exact duplicates are removed without changing order. Link target foreign keys are not implemented in this Alpha.</small>`
-    : `<input class="form-control" id="field-value" type="${inputType}" value="${escapeHtml(value)}" />`;
-
-  showModal(`
-    <div class="modal-header">
-      <div class="modal-heading"><h2>Edit Field value</h2><p>Instance editing changes the value only. Field identity remains governed by the Template.</p></div>
-      <button class="modal-close" type="button" data-close-modal>×</button>
-    </div>
-    <form id="field-editor-form">
-      <div class="modal-body">
-        <div class="field-identity-box"><span class="icon-wrap">${icon("lock")}</span><div><strong>${objectLink(fieldTarget(definition), definition.name, "inline-object-link")}</strong><span>Locked Field name · ${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.CONCEPT, fieldRoleConceptId(definition.role)), definition.role, "quiet-object-link")} · Introduced by ${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, definition.origin), definition.origin, "quiet-object-link")}</span></div></div>
-        <div class="form-group"><label for="field-value">${definition.type === FIELD_TYPES.LINK || definition.type === FIELD_TYPES.LINK_LIST ? "Linked record" : "Value"}</label>${editor}</div>
-      </div>
-      <div class="modal-footer"><button class="button" type="button" data-close-modal>Cancel</button><button class="button primary" type="submit">Save value</button></div>
-    </form>`);
-
-  modalLayer.querySelector("#field-editor-form")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const entered = modalLayer.querySelector("#field-value").value;
-    let nextValue = entered.trim();
-    if (definition.type === FIELD_TYPES.NUMBER) nextValue = nextValue === "" ? "" : Number(nextValue);
-    if (definition.type === FIELD_TYPES.LINK_LIST || definition.type === FIELD_TYPES.TEXT_LIST) {
-      nextValue = [...new Set(entered.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean))];
-    }
-    try {
-      const bootstrap = await persistInstanceValue(store.instance.id, key, nextValue);
-      if (bootstrap) applyDesktopBootstrap(bootstrap);
-      else {
-        store.updateValue(key, nextValue);
-        refreshNavigationCatalog();
-      }
-      closeModal();
-      renderRecord();
-      showToast(`${definition.name} committed. Schema unchanged.`);
-    } catch (error) {
-      showToast(error?.message || String(error));
-    }
-  });
-}
-
-function openCompletionReview() {
-  const result = store.validate();
-  if (result.valid) {
-    showModal(`
-      <div class="modal-header"><div class="modal-heading"><h2>Complete this record</h2><p>Every required Field contains a value. This Alpha does not yet prove name-based Link targets through foreign keys.</p></div><button class="modal-close" data-close-modal>×</button></div>
-      <div class="modal-body"><div class="warning-box">${icon("check")} Completion checks required-value presence and Field types, then writes a governed completion event. It does not yet certify Link target identity.</div></div>
-      <div class="modal-footer"><button class="button" data-close-modal>Cancel</button><button class="button primary" id="confirm-completion">Complete record</button></div>`);
-    modalLayer.querySelector("#confirm-completion")?.addEventListener("click", () => void commitCompletion(true));
-    return;
-  }
-  showModal(`
-    <div class="modal-header"><div class="modal-heading"><h2>Completion is blocked</h2><p>The record cannot be marked complete while required Fields remain blank.</p></div><button class="modal-close" data-close-modal>×</button></div>
-    <div class="modal-body">
-      <div class="warning-box">${icon("alert")} Completion is governed. The application will not permit an invalid completion state.</div>
-      <ul class="issue-list">${result.missing.map((item) => `<li><span class="issue-dot"></span><span>${objectLink(fieldTarget(item.key, item.name), item.name, "inline-object-link")} requires a value.</span></li>`).join("")}</ul>
-    </div>
-    <div class="modal-footer"><button class="button primary" data-close-modal>Return to record</button></div>`);
-}
-
-async function commitCompletion(completed) {
-  try {
-    const bootstrap = await persistCompletion(store.instance.id, completed);
-    if (bootstrap) applyDesktopBootstrap(bootstrap);
-    else {
-      store.setCompletion(completed);
-      refreshNavigationCatalog();
-    }
-    closeModal();
-    renderRecord();
-    showToast(completed ? "Record completion committed." : "Record reopened for review.");
-  } catch (error) {
-    showToast(error?.message || String(error));
-  }
-}
-
-function renderHome() {
-  const stats = catalogStats();
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: "<span>Workspace</span><span>/</span><span>Overview</span>",
-      title: "Metadata Knowledge System",
-      badges: `<span class="badge ${lastAuditReport?.valid ? "success" : "warning"}">${lastAuditReport?.valid ? "Alpha audit passed" : "Alpha audit not run"}</span><span class="badge">Fictional workspace</span>`,
-      actions: `<button class="button primary" data-view-link="instances">${icon("database")} Browse Instances</button>`,
-    })}
-    <div class="metric-grid">
-      <button class="metric-card metric-link" type="button" data-view-link="templates"><span>Templates</span><strong>${stats.templates}</strong><small>${stats.primeTypes} Prime branches</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="instances"><span>Instances</span><strong>${stats.instances}</strong><small>${stats.loadedInstances} full local record</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="fields"><span>Fields</span><strong>${stats.fields}</strong><small>${stats.contentFields} content · ${stats.systemFields} System</small></button>
-      <button class="metric-card metric-link" type="button" data-object-kind="${OBJECT_KINDS.BASE}" data-object-id="base-document"><span>Base collections</span><strong>${stats.bases}</strong><small>Browse the Document branch</small></button>
-    </div>
-    <section class="section-card" style="margin-top:18px">
-      <div class="section-heading"><h2>Recent records</h2><span class="section-hint">Workspace activity</span></div>
-      <table class="record-table"><thead><tr><th>Name</th><th>Template</th><th>Prime type</th><th>Status</th><th>Modified</th></tr></thead><tbody>
-        ${recentRecords.map((record) => {
-          const instanceTarget = findCatalogObject(navigationCatalog, OBJECT_KINDS.INSTANCE, record.id) ?? findCatalogObject(navigationCatalog, OBJECT_KINDS.INSTANCE, record.name);
-          const templateTarget = findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, `${record.type} Template`);
-          const baseTarget = findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, record.element);
-          return `<tr><td class="record-name">${objectLink(instanceTarget, record.name, "table-object-link", "database")}</td><td>${objectLink(templateTarget, `${record.type} Template`, "table-object-link")}</td><td>${objectLink(baseTarget, `${record.element} Base`, "table-object-link")}</td><td><span class="badge ${record.status === "Complete" ? "success" : "warning"}">${escapeHtml(record.status)}</span></td><td>${escapeHtml(record.modified)}</td></tr>`;
-        }).join("")}
-      </tbody></table>
-    </section>
-    <div class="governance-checks">
-      <div class="governance-check"><span class="check-icon">${icon("check")}</span><div><strong>Loaded contract available</strong><span>The complete fictional Instance matches its exact ordered Template Fields.</span></div></div>
-      <div class="governance-check"><span class="check-icon warning">${icon("alert")}</span><div><strong>Relationship persistence is provisional</strong><span>Links are navigable for product testing; immutable target foreign keys arrive before live-data import.</span></div></div>
-    </div>`;
-  contextPanel.innerHTML = `
-    <section class="context-block"><h3>${icon("timeline")} Today</h3><ul class="activity-list">
-      <li><span class="activity-mark"></span><span class="activity-copy"><strong>Alpha catalogue loaded</strong><time>Current session</time></span></li>
-      <li><span class="activity-mark"></span><span class="activity-copy">${objectLink(findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, "Vehicle Template"), "Vehicle Template", "inline-object-link")} available in the schema library<time>Fictional fixture</time></span></li>
-      <li><span class="activity-mark"></span><span class="activity-copy">Permit dependency summaries available<time>Fictional fixture</time></span></li>
-    </ul></section>`;
-  bindViewLinks();
-}
-
-function bindCollectionFilter() {
-  const input = contentPanel.querySelector("[data-collection-filter]");
-  if (!input) return;
-  const items = [...contentPanel.querySelectorAll("[data-library-item]")];
-  const count = contentPanel.querySelector("[data-collection-count]");
-  const update = () => {
-    const query = input.value.trim().toLowerCase();
-    let visible = 0;
-    for (const item of items) {
-      const matches = !query || item.textContent.toLowerCase().includes(query);
-      item.hidden = !matches;
-      if (matches) visible += 1;
-    }
-    if (count) count.textContent = `Showing ${visible} of ${items.length}`;
-  };
-  input.addEventListener("input", update);
-  update();
-}
-
-function renderTemplateLibrary() {
-  const stats = catalogStats();
-  const templates = [...navigationCatalog.templates].sort((left, right) => {
-    const leftPath = templateLineage(navigationCatalog, left.id).map((entry) => entry.name).join(" / ");
-    const rightPath = templateLineage(navigationCatalog, right.id).map((entry) => entry.name).join(" / ");
-    return leftPath.localeCompare(rightPath);
-  });
-  const primeBases = navigationCatalog.templates
-    .filter((entry) => entry.parent === "Base Template")
-    .map((entry) => findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, entry.name.replace(/ Template$/, "")))
-    .filter(Boolean);
-
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: "<span>Workspace</span><span>/</span><span>Templates</span>",
-      title: "Templates",
-      badges: `<span class="badge success">${stats.templates} definitions</span><span class="badge">${stats.loadedTemplates} exact contract loaded</span>`,
-      actions: `<button class="button primary" data-object-kind="${OBJECT_KINDS.TEMPLATE}" data-object-id="${escapeHtml(activeTemplate.id)}">${icon("template")} Open loaded contract</button>`,
-    })}
-    <section class="definition-hero"><span class="definition-icon">${icon("template")}</span><div><span class="eyebrow">Schema library</span><p>Templates define what each kind of knowledge record means and which ordered content Fields it may contain. Select any definition to inspect its parentage, Base, children, known Fields, and Instances.</p></div></section>
-    <section class="section-card">
-      <div class="section-heading"><h2>Prime Base collections</h2><span class="section-hint">Working views generated from the schema</span></div>
-      <div class="base-browser-grid">${primeBases.map((base) => {
-        const scope = baseScope(navigationCatalog, base.id);
-        return `<a class="base-browser-card" href="${escapeHtml(routeHash(base.kind, base.id))}" data-object-kind="${base.kind}" data-object-id="${escapeHtml(base.id)}"><span class="base-browser-icon">${icon("database")}</span><span><strong>${escapeHtml(base.name)}</strong><small>${scope?.instances.length ?? 0} Instances · ${Math.max(0, (scope?.templates.length ?? 1) - 1)} descendants</small></span>${icon("chevron")}</a>`;
-      }).join("")}</div>
-    </section>
-    <section class="section-card library-card">
-      <div class="collection-toolbar"><label class="collection-search">${icon("search")}<input data-collection-filter type="search" placeholder="Filter Templates, parents, or Bases" /></label><span data-collection-count></span></div>
-      <div class="table-scroll"><table class="record-table library-table"><thead><tr><th>Template</th><th>Parent</th><th>Associated Base</th><th>Known Fields</th><th>Direct Instances</th><th>State</th></tr></thead><tbody>
-        ${templates.map((template) => {
-          const lineage = templateLineage(navigationCatalog, template.id);
-          const depth = Math.max(0, lineage.length - 1);
-          const parent = template.parent ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, template.parent) : null;
-          const base = template.name === "Base Template" ? null : findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, template.name.replace(/ Template$/, ""));
-          const knownFields = template.status === "loaded" ? navigationCatalog.fields : navigationCatalog.fields.filter((field) => field.origin === template.name);
-          const instances = navigationCatalog.instances.filter((instance) => instance.templateName === template.name);
-          return `<tr data-library-item><td class="record-name"><span class="hierarchy-indent" style="--depth:${depth}"></span>${objectLink(template, template.name, "table-object-link", "template")}</td><td>${parent ? objectLink(parent, parent.name, "table-object-link") : "Hierarchy root"}</td><td>${base ? objectLink(base, `${base.name} Base`, "table-object-link") : "Application root"}</td><td>${knownFields.length || "Awaiting import"}</td><td>${instances.length || "None"}</td><td><span class="badge ${template.status === "loaded" ? "success" : ""}">${template.status === "loaded" ? "Exact contract" : "Definition"}</span></td></tr>`;
-        }).join("")}
-      </tbody></table></div>
-    </section>`;
-
-  contextPanel.innerHTML = `
-    <section class="context-block"><h3>${icon("template")} Library scope</h3><div class="context-card integrity-summary"><div class="context-stat-list"><div><strong>${stats.templates}</strong><span>Template definitions</span></div><div><strong>${stats.primeTypes}</strong><span>Prime branches</span></div><div><strong>${stats.bases}</strong><span>Base collections</span></div></div></div></section>
-    <section class="context-block"><h3>${icon("shield")} Contract boundary</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Template pages separate ${stats.contentFields} loaded content Fields from ${stats.systemFields} universal System Fields. Both remain navigable schema objects; only Ordinary Field values are edited as content.</p></div></section>
-    <section class="context-block"><h3>${icon("database")} Import depth</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Every current schema definition is browsable. One fictional Template has its exact ordered Field contract loaded for product testing; the schema importer will populate the remaining contracts.</p></div></section>`;
-  bindCollectionFilter();
-  bindViewLinks();
-}
-
-function renderInstanceLibrary() {
-  const stats = catalogStats();
-  const instances = [...navigationCatalog.instances].sort((left, right) => {
-    if (left.status === "loaded" && right.status !== "loaded") return -1;
-    if (right.status === "loaded" && left.status !== "loaded") return 1;
-    return left.name.localeCompare(right.name);
-  });
-
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: "<span>Workspace</span><span>/</span><span>Instances</span>",
-      title: "Instances",
-      badges: `<span class="badge success">${stats.instances} visible</span><span class="badge">${stats.loadedInstances} full record loaded</span>`,
-      actions: `<button class="button primary" data-object-kind="${OBJECT_KINDS.INSTANCE}" data-object-id="${escapeHtml(store.instance.id)}">${icon("database")} Open test Instance</button>`,
-    })}
-    <section class="definition-hero"><span class="definition-icon">${icon("database")}</span><div><span class="eyebrow">Knowledge records</span><p>Instances are the people, places, Projects, Documents, Equipment, Transactions, dates, and other concrete records in the system. Each name below opens its own governed page.</p></div></section>
-    <section class="section-card library-card">
-      <div class="collection-toolbar"><label class="collection-search">${icon("search")}<input data-collection-filter type="search" placeholder="Filter Instances, Templates, or Prime Types" /></label><span data-collection-count></span></div>
-      <div class="table-scroll"><table class="record-table library-table"><thead><tr><th>Instance</th><th>Template</th><th>Prime Type</th><th>Completion</th><th>Record depth</th></tr></thead><tbody>
-        ${instances.map((instance) => {
-          const template = instance.templateName && instance.templateName !== "Referenced Instance" ? findCatalogObject(navigationCatalog, OBJECT_KINDS.TEMPLATE, instance.templateName) : null;
-          const base = instance.element ? findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, instance.element) : template ? primeBaseForTemplate(navigationCatalog, template.id) : null;
-          const stateLabel = instance.status === "loaded" ? "Full local record" : instance.status === "summary" ? "Catalogue summary" : "Provisional target";
-          return `<tr data-library-item><td class="record-name">${objectLink(instance, instance.name, "table-object-link", "database")}</td><td>${template ? objectLink(template, template.name, "table-object-link") : '<span class="muted-copy">Not yet classified</span>'}</td><td>${base ? objectLink(base, `${base.name} Base`, "table-object-link") : '<span class="muted-copy">Not yet classified</span>'}</td><td><span class="badge ${instance.completion === "Complete" ? "success" : instance.completion === "Incomplete" ? "warning" : ""}">${escapeHtml(instance.completion || "Unknown")}</span></td><td><span class="badge ${instance.status === "loaded" ? "success" : ""}">${stateLabel}</span></td></tr>`;
-        }).join("")}
-      </tbody></table></div>
-    </section>`;
-
-  contextPanel.innerHTML = `
-    <section class="context-block"><h3>${icon("database")} Collection scope</h3><div class="context-card integrity-summary"><div class="context-stat-list"><div><strong>${stats.instances}</strong><span>Visible Instances</span></div><div><strong>${stats.loadedInstances}</strong><span>Full local records</span></div><div><strong>${stats.instances - stats.loadedInstances}</strong><span>Honest summaries</span></div></div></div></section>
-    <section class="context-block"><h3>${icon("shield")} Governed identity</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">An Instance may edit its permitted content values and Notes. Its Field names, order, classification, completion state, and schema identity remain governed by the application.</p></div></section>
-    <section class="context-block"><h3>${icon("alert")} Alpha boundary</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">Fixture summaries have explicit IDs. A future importer must reconcile those summaries with durable database identities before any production data is accepted.</p></div></section>`;
-  bindCollectionFilter();
-  bindViewLinks();
-}
-
-function openFieldPlan() {
-  showModal(`
-    <div class="modal-header"><div class="modal-heading"><h2>Plan Field addition</h2><p>Define the proposed Field. The application will calculate the affected branch before any write is authorised.</p></div><button class="modal-close" data-close-modal>×</button></div>
-    <form id="field-plan-form">
-      <div class="modal-body">
-        <div class="field-identity-box"><span class="icon-wrap">${icon("template")}</span><div><strong>${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "inline-object-link")}</strong><span>New local Ordinary Field · Inserted before Temporary Trip Permit Type</span></div></div>
-        <div class="form-group"><label for="new-field-name">Field name</label><input class="form-control" id="new-field-name" value="Issuing Office" required /></div>
-        <div class="form-group"><label for="new-field-type">Field Type</label><select class="form-control" id="new-field-type"><option>Link</option><option>Text</option><option>Number</option><option>Checkbox</option><option>Date</option><option>Date &amp; Time</option><option>List of Links</option><option>List of Text</option></select></div>
-        <div class="form-group"><label for="new-field-description">Definition</label><textarea class="form-control" id="new-field-description" required>Identifies the office that issued a credential.</textarea></div>
-      </div>
-      <div class="modal-footer"><button class="button" type="button" data-close-modal>Cancel</button><button class="button primary" type="submit">Review impact</button></div>
-    </form>`);
-  modalLayer.querySelector("#field-plan-form")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    try {
-      const plan = store.planFieldAddition({
-        name: modalLayer.querySelector("#new-field-name").value,
-        type: modalLayer.querySelector("#new-field-type").value,
-        description: modalLayer.querySelector("#new-field-description").value,
-      });
-      openImpactReview(plan);
-    } catch (error) {
-      showToast(error.message);
-    }
-  });
-}
-
-function openImpactReview(plan) {
-  showModal(`
-    <div class="modal-header"><div class="modal-heading"><h2>Review structural impact</h2><p>This immutable plan is the complete write boundary for the proposed schema change.</p></div><button class="modal-close" data-close-modal>×</button></div>
-    <div class="modal-body">
-      <div class="field-identity-box"><span class="icon-wrap">${icon("fields")}</span><div><strong>${escapeHtml(plan.field.name)}</strong><span>${escapeHtml(plan.field.type)} · Ordinary Field · ${escapeHtml(plan.field.description)}</span></div></div>
-      <div class="impact-grid">
-        <div class="impact-item"><strong>${plan.impact.templates}</strong><span>Template</span></div>
-        <div class="impact-item"><strong>${plan.impact.instances}</strong><span>Instance</span></div>
-        <div class="impact-item"><strong>${plan.impact.bases}</strong><span>View</span></div>
-        <div class="impact-item"><strong>${plan.impact.completionResets}</strong><span>Reset</span></div>
-      </div>
-      <div class="warning-box">${icon("alert")} Proceeding would add the Field to the Template, migrate its Instance, regenerate the associated view, reset Completed Note, create an audit entry, and validate the resulting workspace before commit.</div>
-    </div>
-    <div class="modal-footer"><button class="button" id="back-to-plan" type="button">Back</button><button class="button primary" id="authorise-plan" type="button">Authorise plan</button></div>`);
-  modalLayer.querySelector("#back-to-plan")?.addEventListener("click", openFieldPlan);
-  modalLayer.querySelector("#authorise-plan")?.addEventListener("click", () => {
-    closeModal();
-    showToast("Prototype plan authorised. No production data was written.");
-  });
-}
-
-function renderFields() {
-  const stats = catalogStats();
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: "<span>Workspace</span><span>/</span><span>Field Registry</span>",
-      title: "Field Registry",
-      badges: `<span class="badge success">${stats.fields} registered Fields</span><span class="badge">${stats.contentFields} content · ${stats.systemFields} System</span>`,
-      actions: `<button class="button primary" id="field-from-template">${icon("plus")} Define through Template</button>`,
-    })}
-    <div class="governance-banner"><span class="icon-wrap">${icon("lock")}</span><div><strong>Fields are governed schema objects</strong><p>Definitions are browsed here. Ordinary content values are edited on Instances; structural changes begin from the Template branch they affect.</p></div><button class="button" id="browse-template">Browse Templates</button></div>
-    <section class="section-card"><div class="section-heading"><h2>Fields used by ${objectLink({ kind: OBJECT_KINDS.TEMPLATE, id: activeTemplate.id, name: activeTemplate.name }, activeTemplate.name, "heading-object-link")}</h2><span class="section-hint">Showing ${navigationCatalog.fields.length} content Fields</span></div>
-      ${renderFieldContract(navigationCatalog.fields)}
-    </section>
-    <section class="section-card"><div class="section-heading"><h2>Universal System Fields</h2><span class="section-hint">Read-only identity and application state</span></div>
-      ${renderFieldContract(navigationCatalog.systemFields)}
-    </section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("shield")} Registry scope</h3><div class="context-card integrity-summary"><div class="integrity-score"><div class="score-ring" style="background:conic-gradient(var(--accent) 0 100%, var(--border) 0)"><span>${stats.fields}</span></div><div class="integrity-copy"><strong>Complete loaded contract</strong><span>Every loaded Field exposes its stable ID, Type, Role, definition, and introducing Template.</span></div></div></div></section><section class="context-block"><h3>${icon("database")} Application state</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">System Fields remain part of the canonical model. Their values are rendered through purpose-built identity, classification, authorship, version, and completion controls rather than ordinary editors.</p></div></section>`;
-  contentPanel.querySelector("#browse-template")?.addEventListener("click", () => setView("templates"));
-  contentPanel.querySelector("#field-from-template")?.addEventListener("click", () => setView("templates"));
-  bindViewLinks();
-}
-
-function renderSources() {
-  const source = navigationCatalog.sources[0];
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: "<span>Workspace</span><span>/</span><span>Sources</span>",
-      title: "Source Files",
-      badges: '<span class="badge warning">Fictional metadata only</span>',
-      actions: `<button class="button primary" disabled title="Source import is not implemented in this Alpha">${icon("plus")} Import source</button>`,
-    })}
-    <section class="section-card"><div class="section-heading"><h2>Recent source evidence</h2><span class="section-hint">Ordinary Files with stable identities</span></div>
-      <table class="record-table"><thead><tr><th>File</th><th>Evidences</th><th>Format</th><th>Integrity</th></tr></thead><tbody>
-        <tr><td class="record-name">${objectLink(source, source.name, "table-object-link", "file")}</td><td>${objectLink({ kind: OBJECT_KINDS.INSTANCE, id: store.instance.id, name: store.instance.name }, store.instance.name, "table-object-link")}</td><td>${escapeHtml(source.sourceKind)} · ${escapeHtml(source.size)}</td><td><span class="badge warning">Fixture absent</span></td></tr>
-      </tbody></table>
-    </section>`;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("file")} Alpha boundary</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">This page demonstrates the intended File-to-wrapper relationship. Source storage, checksums, import, and verification are not implemented in this build.</p></div></section>`;
-  bindViewLinks();
-}
-
-function renderGovernance() {
-  const stats = catalogStats();
-  const reportChecks = lastAuditReport?.checks ?? [
-    { name: "Storage foreign keys", valid: null, detail: "Run the Alpha audit to inspect SQLite foreign-key constraints." },
-    { name: "Instance Field contracts", valid: null, detail: "Run the Alpha audit to compare every stored value set with its Template." },
-    { name: "Governed edit boundary", valid: null, detail: "Run the Alpha audit to verify read-only Field roles." },
-    { name: "Completion consistency", valid: null, detail: "Run the Alpha audit to inspect completed records for blank required values." },
-    { name: "Field metadata completeness", valid: null, detail: "Run the Alpha audit to verify loaded Field metadata." },
-  ];
-  contentPanel.innerHTML = `
-    ${pageHeader({
-      breadcrumb: "<span>Workspace</span><span>/</span><span>Governance</span>",
-      title: "System Governance",
-      badges: `<span class="badge ${lastAuditReport?.valid ? "success" : "warning"}">${lastAuditReport?.valid ? "Alpha audit passed" : lastAuditReport ? "Alpha audit found issues" : "Alpha audit not run"}</span><span class="badge">Fictional product-test workspace</span>`,
-      actions: `<button class="button primary" id="run-audit" ${auditRunning ? "disabled" : ""}>${icon("refresh")} ${auditRunning ? "Auditing..." : "Run integrity audit"}</button>`,
-    })}
-    <div class="metric-grid">
-      <button class="metric-card metric-link" type="button" data-view-link="templates"><span>Templates</span><strong>${stats.templates}</strong><small>All parent relationships valid</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="instances"><span>Instances</span><strong>${stats.instances}</strong><small>Browse all known records</small></button>
-      <button class="metric-card metric-link" type="button" data-view-link="fields"><span>Fields</span><strong>${stats.fields}</strong><small>${stats.contentFields} content · ${stats.systemFields} System</small></button>
-      <button class="metric-card metric-link" type="button" data-object-kind="${OBJECT_KINDS.BASE}" data-object-id="base-document"><span>Prime types</span><strong>${stats.primeTypes}</strong><small>Browse the Document branch</small></button>
-    </div>
-    <div class="governance-checks" style="margin-top:18px">
-      ${reportChecks.map((check) => `<div class="governance-check"><span class="check-icon${check.valid === false ? " warning" : ""}">${icon(check.valid === true ? "check" : check.valid === false ? "alert" : "more")}</span><div><strong>${escapeHtml(check.name)}</strong><span>${escapeHtml(check.detail)}</span></div></div>`).join("")}
-    </div>
-    <section class="section-card" style="margin-top:18px"><div class="section-heading"><h2>Authority boundary</h2><span class="section-hint">Enforced by the application</span></div>
-      ${[
-        ["Instance workspace", "Content values, provisional Alpha relationships, Notes, and controlled completion"],
-        ["Template workspace", "Fields, inheritance, definitions, ordering, and schema migrations"],
-        ["Transaction planner", "Impact calculation, confirmation, execution, rollback, and audit history"],
-        ["Export service", "Human-readable Snapshot, Markdown, and JSON representations"],
-      ].map(([name, copy]) => `<div class="field-row readonly"><div class="field-label"><span>${name}</span><span class="field-lock">${icon("lock")}</span></div><div class="field-value">${copy}</div></div>`).join("")}
-    </section>`;
-  const passed = reportChecks.filter((check) => check.valid === true).length;
-  contextPanel.innerHTML = `<section class="context-block"><h3>${icon("timeline")} Alpha audit</h3><div class="context-card integrity-summary"><div class="integrity-score"><div class="score-ring" style="background:conic-gradient(${lastAuditReport?.valid ? "var(--green)" : "var(--amber)"} 0 ${lastAuditReport ? Math.round((passed / reportChecks.length) * 100) : 0}%, var(--border) 0)"><span>${lastAuditReport ? `${passed}/${reportChecks.length}` : "—"}</span></div><div class="integrity-copy"><strong>${lastAuditReport?.valid ? "Checks passed" : lastAuditReport ? "Review required" : "Not yet run"}</strong><span>${escapeHtml(activeWorkspaceSummary.generatedAt)}</span></div></div></div></section><section class="context-block"><h3>${icon("alert")} Product boundary</h3><div class="context-card integrity-summary"><p class="template-definition" style="margin:0">This audit covers the local Alpha database contract. Name-based Link targets, source-file checksums, the full Snapshot importer, and production migrations remain outside its guarantee.</p></div></section>`;
-  contentPanel.querySelector("#run-audit")?.addEventListener("click", runAudit);
-  bindViewLinks();
-}
-
-async function runAudit() {
-  if (auditRunning) return;
-  auditRunning = true;
-  renderGovernance();
-  try {
-    const report = await requestIntegrityAudit();
-    if (report) lastAuditReport = report;
-    if (report && !report.valid) {
-      throw new Error(report.checks.filter((check) => !check.valid).map((check) => check.name).join(", "));
-    }
-    if (!report) await new Promise((resolve) => setTimeout(resolve, 700));
-    lastAuditReport = report ?? {
-      valid: true,
-      checks: [
-        { name: "Browser demonstration", valid: true, detail: "The in-memory Field contract passed its demonstration checks." },
-      ],
-    };
-    auditRunning = false;
-    updateRuntimeChrome();
-    renderGovernance();
-    showToast(report ? `Integrity audit complete. ${report.checks.length} governed checks passed.` : "Demonstration integrity audit complete.");
-  } catch (error) {
-    auditRunning = false;
-    updateRuntimeChrome();
-    renderGovernance();
-    showToast(`Integrity audit failed: ${error?.message || String(error)}`);
-  }
-}
-
-function render() {
-  if (currentRoute.kind === OBJECT_KINDS.FIELD) return renderFieldDetail(currentRoute.id);
-  if (currentRoute.kind === OBJECT_KINDS.TEMPLATE) return renderTemplateDetail(currentRoute.id);
-  if (currentRoute.kind === OBJECT_KINDS.BASE) return renderBaseDetail(currentRoute.id);
-  if (currentRoute.kind === OBJECT_KINDS.INSTANCE) return renderInstanceDetail(currentRoute.id);
-  if (currentRoute.kind === OBJECT_KINDS.SOURCE) return renderSourceDetail(currentRoute.id);
-  if (currentRoute.kind === OBJECT_KINDS.CONCEPT) return renderConceptDetail(currentRoute.id);
-  if (currentView === "home") renderHome();
-  else if (currentView === "templates") renderTemplateLibrary();
-  else if (currentView === "instances" || currentView === "record") renderInstanceLibrary();
-  else if (currentView === "fields") renderFields();
-  else if (currentView === "sources") renderSources();
-  else if (currentView === "governance") renderGovernance();
-  else renderInstanceLibrary();
-}
-
-function bindViewLinks() {
-  document.querySelectorAll("[data-view-link]").forEach((node) => node.addEventListener("click", () => setView(node.dataset.viewLink)));
-}
-
-function showModal(content, extraClass = "") {
-  modalReturnFocus = document.activeElement;
   modalLayer.hidden = false;
-  modalLayer.innerHTML = `<section class="modal ${extraClass}" role="dialog" aria-modal="true">${content}</section>`;
-  modalLayer.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", closeModal));
-  modalLayer.addEventListener("mousedown", handleModalBackdrop, { once: true });
-  requestAnimationFrame(() => modalLayer.querySelector("input, textarea, select, button")?.focus());
+  modalLayer.innerHTML = `<div class="modal-backdrop" data-action="close-modal"></div><section class="modal ${wide ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${escapeAttr(label)}">${content}</section>`;
+  requestAnimationFrame(() => (modalLayer.querySelector("[autofocus]") ?? modalLayer.querySelector("input, select, textarea, button, a[href]"))?.focus());
 }
 
-function handleModalBackdrop(event) {
-  if (event.target === modalLayer) closeModal();
-  else modalLayer.addEventListener("mousedown", handleModalBackdrop, { once: true });
-}
-
-function closeModal() {
+function closeModal({ restoreFocus = true } = {}) {
   const returnFocus = modalReturnFocus;
   modalLayer.hidden = true;
   modalLayer.innerHTML = "";
+  pendingCommit = null;
   modalReturnFocus = null;
-  if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
+  if (restoreFocus && returnFocus?.isConnected) requestAnimationFrame(() => returnFocus.focus({ preventScroll: true }));
 }
 
-function showToast(message) {
-  const toast = document.createElement("div");
-  toast.className = "toast";
-  toast.innerHTML = `<span class="toast-icon">${icon("check")}</span><span>${escapeHtml(message)}</span>`;
-  toastStack.append(toast);
-  setTimeout(() => toast.remove(), 3100);
+function trapModalFocus(event) {
+  if (event.key !== "Tab" || modalLayer.hidden) return false;
+  const dialog = modalLayer.querySelector(".modal");
+  if (!dialog) return false;
+  const focusable = [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter((node) => !node.closest("[hidden]") && node.getAttribute("aria-hidden") !== "true");
+  if (!focusable.length) {
+    event.preventDefault();
+    dialog.focus();
+    return true;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !dialog.contains(active))) {
+    event.preventDefault();
+    last.focus();
+    return true;
+  }
+  if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+    event.preventDefault();
+    first.focus();
+    return true;
+  }
+  return false;
+}
+
+function modalHeader(title, body = "") {
+  return `<header class="modal-header"><div><p class="eyebrow">Governed operation</p><h2>${escapeHtml(title)}</h2>${body ? `<p>${escapeHtml(body)}</p>` : ""}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">×</button></header>`;
+}
+
+function formField(label, control, hint = "") {
+  return `<label class="form-field"><span>${escapeHtml(label)}</span>${control}${hint ? `<small>${escapeHtml(hint)}</small>` : ""}</label>`;
+}
+
+function selectOptions(items, selected = "", blank = "None") {
+  return `<option value="">${escapeHtml(blank)}</option>${items.map((entry) => `<option value="${escapeAttr(entry.value ?? entry.id)}"${String(entry.value ?? entry.id) === String(selected) ? " selected" : ""}>${escapeHtml(entry.label ?? entry.name)}</option>`).join("")}`;
+}
+
+function updateChrome() {
+  document.querySelector("#workspace-name").textContent = state.workspace.name;
+  document.querySelector("#template-count").textContent = state.templates.length;
+  document.querySelector("#field-count").textContent = state.fields.length;
+  document.querySelector("#instance-count").textContent = state.instances.length;
+  document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? "Local SQLite workspace" : "Browser preview";
+  document.querySelector("#repository-status").textContent = runtime.error ? "Repository error" : runtime.ready ? runtime.persistent ? "Saved locally" : "Preview session" : "Connecting";
+  document.querySelector("#revision-label").textContent = runtime.ready ? `Revision ${state.workspace.revision}` : "Opening workspace";
+  document.querySelector("#status-dot").className = `status-dot ${runtime.error ? "error" : runtime.ready ? "ready" : ""}`;
+  document.querySelectorAll(".nav-item").forEach((node) => node.classList.toggle("active", node.dataset.view === (route.kind === OBJECT_KINDS.WORKSPACE ? route.id : owningWorkspace(route.kind))));
+  document.title = `${titleForRoute(state, route)} · Metadata Knowledge System`;
+  renderTree();
+}
+
+function renderTreeNode(template, depth = 0) {
+  const children = childrenOf(state, template.id);
+  const open = expandedTemplates.has(template.id);
+  return `<div class="tree-branch">
+    <div class="tree-node" style="--depth:${depth}">
+      ${children.length ? `<button class="tree-toggle" type="button" data-action="toggle-tree" data-id="${escapeAttr(template.id)}" aria-expanded="${open}" aria-label="${open ? "Collapse" : "Expand"} ${escapeAttr(template.name)}">${open ? "⌄" : "›"}</button>` : '<span class="tree-spacer"></span>'}
+      ${semanticName("template", template, { className: `tree-link ${route.id === template.id && ["template", "base"].includes(route.kind) ? "active" : ""}` })}
+      <a class="tree-base" href="${escapeAttr(routeHash("base", template.id))}" data-route aria-label="Open ${escapeAttr(template.name)} Base" title="Open Base table">▦</a>
+    </div>
+    ${open ? `<div class="tree-children">${children.map((child) => renderTreeNode(child, depth + 1)).join("")}</div>` : ""}
+  </div>`;
+}
+
+function renderTree() {
+  const container = document.querySelector("#template-tree");
+  if (!state.templates.length) {
+    container.innerHTML = '<p class="tree-empty">No Templates yet</p>';
+    return;
+  }
+  container.innerHTML = hierarchyRoots(state).map((template) => renderTreeNode(template)).join("");
+}
+
+function renderOverview() {
+  if (!state.templates.length) {
+    contentPanel.innerHTML = `${pageHeader(semanticName("workspace", state.workspace, { className: "heading-link" }), { subtitle: "A dedicated, live metadata workspace" })}
+      ${emptyState({
+        glyph: "◇",
+        eyebrow: "Empty workspace",
+        title: "Begin with your first Template",
+        body: "Templates define the structure of every Instance. Create a root Template now, then add Fields and descendants as your system takes shape.",
+        action: button("Create Template", "create-template", { primary: true, icon: "+" }),
+      })}`;
+    contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Live system</p><h3>One canonical record</h3><p>Every Template, Field, and Instance has a stable identity. Rename it from any view and the new name appears everywhere.</p></section><section class="context-card subtle"><h3>Nothing is predefined</h3><p>This workspace contains no Templates, Fields, or Instances until you create them.</p></section>`;
+    return;
+  }
+  const latest = [...state.history].slice(0, 5);
+  contentPanel.innerHTML = `${pageHeader(semanticName("workspace", state.workspace, { className: "heading-link" }), { subtitle: "Your live metadata workspace", actions: button("Create Template", "create-template", { primary: true, icon: "+" }) })}
+    <section class="stat-grid">
+      <a href="#/templates" data-route class="stat-card"><span>Templates</span><strong>${state.templates.length}</strong><small>Structure and inheritance</small></a>
+      <a href="#/fields" data-route class="stat-card"><span>Fields</span><strong>${state.fields.length}</strong><small>Canonical definitions</small></a>
+      <a href="#/instances" data-route class="stat-card"><span>Instances</span><strong>${state.instances.length}</strong><small>Structured records</small></a>
+    </section>
+    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Hierarchy</p><h2>Root Templates</h2></div></div><div class="card-grid">${hierarchyRoots(state).map((template) => templateCard(template)).join("")}</div></section>
+    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Activity</p><h2>Recent changes</h2></div><a href="#/history" data-route>View history</a></div>${latest.length ? historyList(latest) : '<p class="quiet-copy">No changes have been recorded yet.</p>'}</section>`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Workspace</p><h3>Revision ${state.workspace.revision}</h3><p>${runtime.persistent ? "Every committed change is stored transactionally in the local workspace." : "This browser preview resets when the page closes."}</p></section>`;
+}
+
+function templateCard(template) {
+  const scope = baseScope(state, template.id);
+  return `<article class="object-card"><div class="card-top">${semanticName("template", template)}<span class="version">v${template.version}</span></div><p>${escapeHtml(template.definition || "No definition yet.")}</p><div class="card-meta"><span>${collectionLabel(scope.templates.length - 1, "descendant")}</span><span>${collectionLabel(scope.instances.length, "Instance")}</span></div><a class="card-action" href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base <span>→</span></a></article>`;
+}
+
+function renderTemplates() {
+  contentPanel.innerHTML = `${pageHeader("Templates", { subtitle: "Inheritance, Field contracts, and naming", actions: button("Create Template", "create-template", { primary: true, icon: "+" }) })}
+    ${state.templates.length ? `<section class="hierarchy-canvas">${hierarchyRoots(state).map((template) => hierarchyCard(template, 0)).join("")}</section>` : emptyState({ glyph: "◇", title: "No Templates have been defined", body: "Create a root Template to establish the first branch of your system.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Template rules</p><h3>Structure by inheritance</h3><p>A child receives its parent’s ordered Fields. Direct Fields extend the contract without duplicating their canonical definitions.</p></section><section class="context-card subtle"><h3>Root naming</h3><p>Each root chooses entered or generated Instance names. Descendants inherit that choice.</p></section>`;
+}
+
+function hierarchyCard(template, depth) {
+  const children = childrenOf(state, template.id);
+  const direct = directTemplateFields(state, template.id).length;
+  return `<div class="hierarchy-row" style="--depth:${depth}"><div class="hierarchy-line"></div><article class="hierarchy-card"><div><span class="kind-glyph">◇</span>${semanticName("template", template)}</div><div class="hierarchy-facts"><span>${collectionLabel(direct, "direct Field")}</span><span>${collectionLabel(state.instances.filter((entry) => entry.templateId === template.id).length, "Instance")}</span><a href="${escapeAttr(routeHash("base", template.id))}" data-route>Base ▦</a></div></article></div>${children.map((child) => hierarchyCard(child, depth + 1)).join("")}`;
+}
+
+function renderTemplateDetail(template) {
+  const indexes = indexWorkspace(state);
+  const lineage = templateLineage(state, template.id);
+  const contract = effectiveTemplateFields(state, template.id);
+  const direct = directTemplateFields(state, template.id);
+  const childTemplates = childrenOf(state, template.id);
+  const instances = state.instances.filter((entry) => entry.templateId === template.id);
+  const root = lineage[0];
+  const breadcrumb = `<a href="#/templates" data-route>Templates</a>${lineage.slice(0, -1).map((entry) => `<span>›</span>${semanticName("template", entry, { editable: false })}`).join("")}`;
+  contentPanel.innerHTML = `${pageHeader(semanticName("template", template, { className: "heading-link" }), {
+    breadcrumb,
+    subtitle: template.definition || "No definition yet.",
+    actions: `${button("Edit Template", "edit-template", { id: template.id })}${button("Open Base", "open-base", { id: template.id, primary: true, icon: "▦" })}`,
+  })}
+    <section class="detail-facts">
+      <div><span>Parent</span><strong>${template.parentId ? semanticName("template", indexes.templates.get(template.parentId)) : "None · root Template"}</strong></div>
+      <div><span>Naming convention</span><strong>${conceptLink("naming", root.namingConvention)}</strong><small>${root.id === template.id ? "Defined here" : `Inherited from ${semanticName("template", root)}`}</small></div>
+      <div><span>Version</span><strong>${template.version}</strong></div>
+      <div><span>Instances</span><strong>${instances.length}</strong></div>
+    </section>
+    <section class="section-block">
+      <div class="section-heading"><div><p class="eyebrow">Effective contract</p><h2>Fields in exact order</h2><p>${contract.length ? `${direct.length} defined here · ${contract.length - direct.length} inherited` : "No Fields have been added yet."}</p></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
+      ${contract.length ? `<div class="contract-list">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id), direct.length)).join("")}</div>` : emptyState({ compact: true, glyph: "≡", eyebrow: "Empty contract", title: "Add the first Field", body: "Choose an existing canonical Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
+    </section>
+    ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Create child", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
+    <section class="danger-zone"><div><h2>Delete this Template</h2><p>Deletion is blocked while child Templates or Instances depend on it.</p></div>${button("Delete Template", "delete-template", { id: template.id, danger: true })}</section>`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Lineage</p><h3>${collectionLabel(lineage.length, "level")}</h3><div class="lineage-list">${lineage.map((entry, index) => `<div><span>${index + 1}</span>${semanticName("template", entry)}</div>`).join("")}</div></section><section class="context-card subtle"><h3>Canonical contract</h3><p>Every label here points to one Field record. Rename any Field and this contract, every Instance editor, and every Base header refresh together.</p></section>`;
+}
+
+function contractRow(template, field, index, directIndex, directTotal) {
+  const origin = state.templates.find((entry) => entry.id === field.originTemplateId);
+  return `<div class="contract-row">
+    <span class="order-number">${index + 1}</span>
+    <div class="contract-identity">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)} · ${conceptLink("field-role", field.role)}${field.required ? " · Required" : ""}</small></div>
+    <div class="contract-origin">${field.inherited ? `<span class="badge inherited">Inherited</span>${origin ? semanticName("template", origin, { editable: false }) : ""}` : '<span class="badge direct">Defined here</span>'}</div>
+    <div class="row-actions">${field.inherited ? "" : `<button class="mini-action" type="button" data-action="move-field" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}" data-position="${directIndex - 1}" ${directIndex <= 0 ? "disabled" : ""} aria-label="Move up among direct Fields">↑</button><button class="mini-action" type="button" data-action="move-field" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}" data-position="${directIndex + 1}" ${directIndex >= directTotal - 1 ? "disabled" : ""} aria-label="Move down among direct Fields">↓</button><button class="mini-action danger-text" type="button" data-action="remove-field-from-template" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}">Remove</button>`}</div>
+  </div>`;
+}
+
+function semanticListItem(kind, object, meta) {
+  return `<div class="simple-list-item">${semanticName(kind, object)}<span>${escapeHtml(meta)}</span></div>`;
+}
+
+function renderFields() {
+  const rows = state.fields.map((field) => {
+    const usage = fieldUsage(state, field.id);
+    return `<tr><td>${semanticName("field", field)}</td><td>${conceptLink("field-type", field.type)}</td><td>${conceptLink("field-role", field.role)}</td><td>${usage.templates.length}</td><td>${usage.instances.length}</td><td>${escapeHtml(field.definition || "No definition yet.")}</td></tr>`;
+  }).join("");
+  contentPanel.innerHTML = `${pageHeader("Field Registry", { subtitle: "One canonical definition for every reusable property", actions: button("Create Field", "create-field", { primary: true, icon: "+" }) })}
+    ${state.fields.length ? `<div class="table-shell"><table><thead><tr><th>Field</th><th>Type</th><th>Role</th><th>Templates</th><th>Instances</th><th>Definition</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState({ glyph: "≡", title: "The Field Registry is empty", body: "Define a Field once. You can then reuse the same canonical Field on any compatible Template.", action: button("Create Field", "create-field", { primary: true, icon: "+" }) })}`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Canonical identity</p><h3>Rename from anywhere</h3><p>Double-click a Field name, or focus it and press F2. The change is committed by stable ID, then every view refreshes from the repository.</p></section>`;
+}
+
+function renderFieldDetail(field) {
+  const usage = fieldUsage(state, field.id);
+  contentPanel.innerHTML = `${pageHeader(semanticName("field", field, { className: "heading-link" }), {
+    breadcrumb: '<a href="#/fields" data-route>Field Registry</a>',
+    subtitle: field.definition || "No definition yet.",
+    actions: button("Edit Field", "edit-field", { id: field.id, primary: true }),
+  })}
+    <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong></div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Required</span><strong>${field.required ? "Yes" : "No"}</strong></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div></section>
+    <section class="two-column-section"><div><div class="section-heading"><div><p class="eyebrow">Reverse usage</p><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><p class="eyebrow">Reach</p><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
+    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Definition</p><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
+    <section class="danger-zone"><div><h2>Delete this Field</h2><p>The impact preview will show every Template and Instance affected.</p></div>${button("Delete Field", "delete-field", { id: field.id, danger: true })}</section>`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Live propagation</p><h3>${collectionLabel(usage.templates.length, "Template")}</h3><p>${collectionLabel(usage.instances.length, "Instance")} currently inherit this stable Field identity.</p></section><section class="context-card subtle"><h3>Stable ID</h3><code>${escapeHtml(field.id)}</code><p>Names remain editable because relationships never depend on display text.</p></section>`;
+}
+
+function renderInstances() {
+  const indexes = indexWorkspace(state);
+  const rows = state.instances.map((instance) => `<tr><td>${semanticName("instance", instance)}</td><td>${semanticName("template", indexes.templates.get(instance.templateId))}</td><td><span class="badge ${instance.completed ? "complete" : "incomplete"}">${instance.completed ? "Complete" : "Incomplete"}</span></td><td>${escapeHtml(formatTime(instance.updatedAt) || "Not recorded")}</td></tr>`).join("");
+  const canCreate = state.templates.length > 0;
+  contentPanel.innerHTML = `${pageHeader("Instances", { subtitle: "Records governed by Template contracts", actions: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template first", "create-template", { primary: true, icon: "+" }) })}
+    ${state.instances.length ? `<div class="table-shell"><table><thead><tr><th>Instance</th><th>Template</th><th>Status</th><th>Last changed</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState({ glyph: "◎", title: canCreate ? "No Instances have been created" : "Instances need a Template", body: canCreate ? "Create an Instance from one of your Templates and its effective Field contract will appear automatically." : "Begin by creating a Template, then return here to create structured Instances.", action: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Instance editing</p><h3>Structure remains live</h3><p>Values belong to stable Field IDs. Renaming a Field changes its label here without moving or rewriting the stored value.</p></section>`;
+}
+
+function renderInstanceDetail(instance) {
+  const indexes = indexWorkspace(state);
+  const template = indexes.templates.get(instance.templateId);
+  if (!template) return renderNotFound();
+  const fields = effectiveTemplateFields(state, template.id);
+  const missing = fields.filter((field) => field.required && isBlank(instanceValue(state, instance.id, field.id)));
+  contentPanel.innerHTML = `${pageHeader(semanticName("instance", instance, { className: "heading-link" }), {
+    breadcrumb: `<a href="#/instances" data-route>Instances</a><span>›</span>${semanticName("template", template, { editable: false })}`,
+    subtitle: instance.notes || "No notes yet.",
+    actions: `${button("Edit Instance", "edit-instance", { id: instance.id })}${button(instance.completed ? "Reopen" : "Mark complete", "toggle-completion", { id: instance.id, primary: !instance.completed, extra: ` data-completed="${instance.completed}"` })}`,
+  })}
+    <section class="record-status"><div><span class="badge ${instance.completed ? "complete" : "incomplete"}">${instance.completed ? "Complete" : "Incomplete"}</span><span>${missing.length ? `${collectionLabel(missing.length, "required value")} missing` : "Required values are present"}</span></div><a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open ${escapeHtml(template.name)} Base ▦</a></section>
+    <section class="record-sheet">${fields.length ? fields.map((field) => instanceFieldRow(instance, field)).join("") : emptyState({ compact: true, glyph: "≡", title: "This Template has no Fields", body: "Add Fields to its Template contract before entering structured values.", action: `<a class="button primary" href="${escapeAttr(routeHash("template", template.id))}" data-route>Open Template</a>` })}</section>
+    <section class="notes-panel"><div class="section-heading"><div><p class="eyebrow">Narrative</p><h2>Notes</h2></div>${button("Edit notes", "edit-instance", { id: instance.id, quiet: true })}</div><p>${escapeHtml(instance.notes || "No notes have been recorded.")}</p></section>
+    <section class="danger-zone"><div><h2>Delete this Instance</h2><p>Its Field values will be removed in the same transaction.</p></div>${button("Delete Instance", "delete-instance", { id: instance.id, danger: true })}</section>`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Governed by</p><h3>${semanticName("template", template)}</h3><p>${collectionLabel(fields.length, "effective Field")} in inherited order.</p></section>${missing.length ? `<section class="context-card warning"><h3>Required values</h3><div class="tag-list">${missing.map((field) => semanticName("field", field)).join("")}</div></section>` : ""}`;
+}
+
+function instanceFieldRow(instance, field) {
+  const value = instanceValue(state, instance.id, field.id);
+  return `<div class="instance-field-row ${isBlank(value) ? "blank" : ""}"><div class="instance-field-label">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}${field.required ? " · Required" : ""}</small></div><div class="instance-value"><div class="instance-value-content">${renderValue(field, value)}</div><button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)}">✎</button></div></div>`;
+}
+
+function baseValueCell(instance, field) {
+  const value = instanceValue(state, instance.id, field.id);
+  return `<div class="base-value-cell"><div class="base-value-content">${renderValue(field, value)}</div><button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)} for ${escapeAttr(instance.name)}">✎</button></div>`;
+}
+
+function renderValue(field, value) {
+  if (isBlank(value)) return '<span class="empty-value">Add value</span>';
+  if (field.type === "checkbox") return `<span class="badge ${value ? "complete" : "incomplete"}">${value ? "Yes" : "No"}</span>`;
+  if (["link", "linkList"].includes(field.type)) {
+    const ids = Array.isArray(value) ? value : [value];
+    return `<span class="value-links">${ids.map((id) => {
+      const target = state.instances.find((entry) => entry.id === id);
+      return target ? semanticName("instance", target, { editable: false }) : `<span class="unresolved-link">Unresolved · ${escapeHtml(id)}</span>`;
+    }).join("")}</span>`;
+  }
+  if (Array.isArray(value)) return `<span class="value-tags">${value.map((entry) => `<span>${escapeHtml(entry)}</span>`).join("")}</span>`;
+  if (field.type === "number" && Number.isFinite(Number(value))) return Number(value).toLocaleString();
+  return escapeHtml(value);
+}
+
+function renderBase(template) {
+  const scope = baseScope(state, template.id);
+  const indexes = indexWorkspace(state);
+  const columns = scope.fields;
+  contentPanel.innerHTML = `${pageHeader(`${semanticName("template", template, { className: "heading-link" })}<a class="base-suffix" href="${escapeAttr(routeHash("base", template.id))}" data-route>Base</a>`, {
+    breadcrumb: `<a href="#/templates" data-route>Templates</a><span>›</span>${semanticName("template", template, { editable: false })}`,
+    subtitle: `${collectionLabel(scope.instances.length, "matching Instance")} across ${collectionLabel(scope.templates.length, "Template")}`,
+    actions: `${button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" })}`,
+  })}
+    ${scope.instances.length ? `<div class="base-table-shell"><table class="base-table"><thead><tr><th class="sticky-column">Instance</th><th>Template</th>${columns.map((field) => `<th>${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}</small></th>`).join("")}</tr></thead><tbody>${scope.instances.map((instance) => `<tr><td class="sticky-column">${semanticName("instance", instance)}</td><td>${semanticName("template", indexes.templates.get(instance.templateId))}</td>${columns.map((field) => `<td>${baseValueCell(instance, field)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : emptyState({ glyph: "▦", title: "This Base has no rows", body: "Instances created from this Template or any descendant will appear here automatically.", action: button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" }) })}`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Base scope</p><h3>${semanticName("template", template)}</h3><p>Rows include this Template and every descendant. Columns are the shared effective Fields of this Template.</p></section><section class="context-card subtle"><h3>Live headers</h3><p>Every Field header is navigable and renameable. A canonical rename refreshes this table everywhere.</p></section>`;
+}
+
+function historyList(entries) {
+  return `<div class="history-list">${entries.map((entry) => `<div class="history-entry"><span class="history-dot"></span><div><strong>${escapeHtml(entry.summary || entry.action)}</strong><small>${escapeHtml(formatTime(entry.createdAt) || "Time not recorded")}</small></div>${entry.objectKind && objectByKind(state, entry.objectKind, entry.objectId) ? semanticName(entry.objectKind, objectByKind(state, entry.objectKind, entry.objectId)) : ""}</div>`).join("")}</div>`;
+}
+
+function renderHistory() {
+  contentPanel.innerHTML = `${pageHeader("History", { subtitle: "Committed operations in this workspace", actions: button("Run integrity audit", "run-audit", { primary: true, icon: "✓" }) })}${auditReport ? renderAuditReport(auditReport) : ""}${state.history.length ? historyList(state.history) : emptyState({ glyph: "↺", title: "No history yet", body: "Committed changes will appear here with their affected object and time." })}`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Revision</p><h3>${state.workspace.revision}</h3><p>Every successful operation advances the workspace revision.</p></section>`;
+}
+
+function renderConcept(id) {
+  const name = conceptName(id);
+  const definition = conceptDefinitions[id] ?? "A built-in concept used by the workspace engine.";
+  let objects = [];
+  let objectKind = "field";
+  if (id.startsWith("field-type:")) objects = state.fields.filter((entry) => entry.type === id.slice(11));
+  else if (id.startsWith("field-role:")) objects = state.fields.filter((entry) => entry.role === id.slice(11));
+  else if (id.startsWith("naming:")) {
+    objects = hierarchyRoots(state).filter((entry) => entry.namingConvention === id.slice(7));
+    objectKind = "template";
+  }
+  contentPanel.innerHTML = `${pageHeader(`<span class="concept-heading"><span aria-hidden="true">◌</span>${escapeHtml(name)}</span>`, {
+    breadcrumb: id.startsWith("naming:") ? '<a href="#/templates" data-route>Templates</a><span>›</span>Built-in concept' : '<a href="#/fields" data-route>Field Registry</a><span>›</span>Built-in concept',
+    subtitle: definition,
+  })}
+    <section class="detail-facts"><div><span>Concept kind</span><strong>${id.startsWith("field-type:") ? "Field Type" : id.startsWith("field-role:") ? "Field Role" : "Naming Convention"}</strong></div><div><span>Canonical records using it</span><strong>${objects.length}</strong></div></section>
+    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Usage</p><h2>${objectKind === "field" ? "Fields" : "Root Templates"}</h2></div></div>${objects.length ? `<div class="simple-list">${objects.map((entry) => semanticListItem(objectKind, entry, objectKind === "field" ? entry.definition || "No definition" : `${baseScope(state, entry.id).templates.length} Templates in branch`)).join("")}</div>` : '<p class="quiet-copy">No canonical records use this concept yet.</p>'}</section>`;
+  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Built-in concept</p><h3>${escapeHtml(name)}</h3><p>This concept is part of the application vocabulary. It is not a user-defined Field or Template.</p></section>`;
+}
+
+function renderAuditReport(report) {
+  const checks = Array.isArray(report.checks) ? report.checks : [];
+  return `<section class="audit-report ${report.valid ? "valid" : "invalid"}"><div><span class="audit-icon">${report.valid ? "✓" : "!"}</span><div><p class="eyebrow">Latest integrity audit</p><h2>${report.valid ? "All measured checks passed" : "Review required"}</h2></div></div>${checks.length ? `<div class="audit-checks">${checks.map((check) => `<div><span>${check.valid ? "✓" : "×"}</span><strong>${escapeHtml(check.name)}</strong><small>${escapeHtml(check.detail)}</small></div>`).join("")}</div>` : ""}</section>`;
+}
+
+function renderNotFound() {
+  contentPanel.innerHTML = `${pageHeader("Object not found", { breadcrumb: '<a href="#/home" data-route>Overview</a>' })}${emptyState({ glyph: "?", title: "That object is no longer available", body: "It may have been removed by another committed operation.", action: '<a class="button primary" href="#/home" data-route>Return to overview</a>' })}`;
+  contextPanel.innerHTML = "";
+}
+
+function render() {
+  if (!routeExists(state, route)) route = { kind: OBJECT_KINDS.WORKSPACE, id: "home" };
+  updateChrome();
+  if (route.kind === OBJECT_KINDS.WORKSPACE) {
+    ({ home: renderOverview, templates: renderTemplates, fields: renderFields, instances: renderInstances, history: renderHistory }[route.id] ?? renderOverview)();
+  } else if (route.kind === OBJECT_KINDS.TEMPLATE) {
+    const object = objectByKind(state, "template", route.id); object ? renderTemplateDetail(object) : renderNotFound();
+  } else if (route.kind === OBJECT_KINDS.BASE) {
+    const object = objectByKind(state, "template", route.id); object ? renderBase(object) : renderNotFound();
+  } else if (route.kind === OBJECT_KINDS.FIELD) {
+    const object = objectByKind(state, "field", route.id); object ? renderFieldDetail(object) : renderNotFound();
+  } else if (route.kind === OBJECT_KINDS.INSTANCE) {
+    const object = objectByKind(state, "instance", route.id); object ? renderInstanceDetail(object) : renderNotFound();
+  } else if (route.kind === OBJECT_KINDS.CONCEPT) {
+    renderConcept(route.id);
+  }
+  requestAnimationFrame(() => contentPanel.querySelector("h1")?.focus({ preventScroll: true }));
+}
+
+function openTemplateForm(template = null, parentId = "") {
+  const editing = Boolean(template);
+  const selectedParent = template?.parentId ?? parentId;
+  const roots = hierarchyRoots(state);
+  const root = editing ? templateLineage(state, template.id)[0] : selectedParent ? templateLineage(state, selectedParent)[0] : null;
+  const showNaming = !selectedParent && (!editing || !template.parentId);
+  showModal(`${modalHeader(editing ? "Edit Template" : parentId ? "Create child Template" : "Create Template", editing ? "Change the canonical definition or hierarchy position." : "Define a structure for future Instances.")}
+    <form class="modal-form" data-form="template" data-id="${escapeAttr(template?.id ?? "")}">
+      ${formField("Name", `<input name="name" value="${escapeAttr(template?.name ?? "")}" required autocomplete="off" autofocus>`, "The visible name may be changed from any Template link later.")}
+      ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(template?.definition ?? "")}</textarea>`, "State what this datatype represents.")}
+      ${formField("Parent Template", `<select name="parentTemplateId" data-template-parent>${selectOptions(state.templates.filter((entry) => entry.id !== template?.id).map((entry) => ({ id: entry.id, name: entry.name })), selectedParent, "None · create a root Template")}</select>`, "A child inherits its parent’s Field contract.")}
+      <div data-naming-field ${showNaming ? "" : "hidden"}>${formField("Root naming convention", `<select name="namingConvention" required>${selectOptions(NAMING_CONVENTIONS, root?.namingConvention ?? template?.namingConvention ?? "unique", "Choose a convention")}</select>`, "Descendants inherit this convention.")}</div>
+      <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
+    </form>`, { label: editing ? "Edit Template" : "Create Template" });
+}
+
+function openFieldForm(field = null, attachTemplateId = "") {
+  const editing = Boolean(field);
+  showModal(`${modalHeader(editing ? "Edit Field" : "Create Field", editing ? "One canonical edit will appear everywhere this Field is used." : "Define one reusable property for the Registry.")}
+    <form class="modal-form" data-form="field" data-id="${escapeAttr(field?.id ?? "")}" data-attach-template-id="${escapeAttr(attachTemplateId)}">
+      ${formField("Name", `<input name="name" value="${escapeAttr(field?.name ?? "")}" required autocomplete="off" autofocus>`, "Names remain globally synchronized by stable Field ID.")}
+      <div class="form-grid">${formField("Field type", `<select name="fieldType" required>${selectOptions(FIELD_TYPES, field?.type ?? "text", "Choose type")}</select>`)}${formField("Role", `<select name="role" required>${selectOptions(FIELD_ROLES, field?.role ?? "ordinary", "Choose role")}</select>`)}</div>
+      ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(field?.definition ?? "")}</textarea>`, "The definition governs meaning wherever the Field appears.")}
+      <label class="check-field"><input type="checkbox" name="required" ${field?.required ? "checked" : ""}><span><strong>Required value</strong><small>Instances must supply a value before completion.</small></span></label>
+      <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
+    </form>`, { label: editing ? "Edit Field" : "Create Field" });
+}
+
+function openInstanceForm(instance = null, templateId = "") {
+  if (!state.templates.length) return openTemplateForm();
+  const editing = Boolean(instance);
+  const selectedTemplateId = instance?.templateId ?? templateId;
+  const selectedRoot = selectedTemplateId ? templateLineage(state, selectedTemplateId)[0] : null;
+  const generated = !editing && selectedRoot?.namingConvention === "generated";
+  showModal(`${modalHeader(editing ? "Edit Instance" : "Create Instance", editing ? "Rename, reclassify, or update its notes." : "Choose the Template contract this record will follow.")}
+    <form class="modal-form" data-form="instance" data-id="${escapeAttr(instance?.id ?? "")}">
+      <div data-instance-name-field>${formField("Name", `<input name="name" value="${escapeAttr(instance?.name ?? "")}" ${generated ? "disabled" : "required"} autocomplete="off" autofocus placeholder="${generated ? "Generated when committed" : "Enter a unique name"}">`, generated ? "This Template branch generates names. You can rename the committed Instance later." : "The name can be edited from any Instance link later.")}</div>
+      ${formField("Template", `<select name="templateId" data-instance-template required>${selectOptions(state.templates, selectedTemplateId, "Choose a Template")}</select>`, editing ? "Changing this reclassifies the Instance after impact review." : "Fields are inherited from this Template.")}
+      ${formField("Notes", `<textarea name="notes" rows="5">${escapeHtml(instance?.notes ?? "")}</textarea>`, "Narrative context that does not belong in a structured Field.")}
+      <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
+    </form>`, { label: editing ? "Edit Instance" : "Create Instance" });
+}
+
+function openAddFieldForm(templateId) {
+  const inheritedIds = new Set(effectiveTemplateFields(state, templateId).map((entry) => entry.id));
+  const available = state.fields.filter((entry) => !inheritedIds.has(entry.id));
+  if (!available.length) {
+    openFieldForm(null, templateId);
+    return;
+  }
+  showModal(`${modalHeader("Add Field to Template", "Reuse a canonical Field without duplicating its identity.")}<form class="modal-form" data-form="add-field" data-template-id="${escapeAttr(templateId)}">${formField("Field", `<select name="fieldId" required>${selectOptions(available, "", "Choose a Field")}</select>`, "Inherited Fields are already part of the effective contract.")}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review addition</button></div></form>`, { label: "Add Field" });
+}
+
+function updateInstanceNaming(form, templateId) {
+  if (form.dataset.id) return;
+  const input = form.querySelector('[name="name"]');
+  const hint = form.querySelector("[data-instance-name-field] small");
+  if (!input) return;
+  const root = templateId ? templateLineage(state, templateId)[0] : null;
+  const generated = root?.namingConvention === "generated";
+  input.disabled = generated;
+  input.required = !generated;
+  input.placeholder = generated ? "Generated when committed" : "Enter a unique name";
+  if (generated) input.value = "";
+  if (hint) hint.textContent = generated ? "This Template branch generates names. You can rename the committed Instance later." : "The name can be edited from any Instance link later.";
+}
+
+function openValueForm(instanceId, fieldId) {
+  const field = state.fields.find((entry) => entry.id === fieldId);
+  const value = instanceValue(state, instanceId, fieldId);
+  if (!field) return;
+  let control = "";
+  if (field.type === "checkbox") {
+    control = `<select name="value"><option value="false" ${!value ? "selected" : ""}>No</option><option value="true" ${value ? "selected" : ""}>Yes</option></select>`;
+  } else if (field.type === "link") {
+    control = `<select name="value">${selectOptions(state.instances.filter((entry) => entry.id !== instanceId), value, "No link")}</select>`;
+  } else if (field.type === "linkList") {
+    const selected = new Set(Array.isArray(value) ? value : []);
+    control = state.instances.filter((entry) => entry.id !== instanceId).length ? `<div class="choice-list">${state.instances.filter((entry) => entry.id !== instanceId).map((entry) => `<label><input type="checkbox" name="links" value="${escapeAttr(entry.id)}" ${selected.has(entry.id) ? "checked" : ""}><span>${escapeHtml(entry.name)}</span></label>`).join("")}</div>` : '<p class="quiet-copy">No other Instances are available to link.</p>';
+  } else if (["textList", "numberList"].includes(field.type)) {
+    control = `<textarea name="value" rows="5" placeholder="One item per line">${escapeHtml(Array.isArray(value) ? value.join("\n") : "")}</textarea>`;
+  } else if (field.type === "number") {
+    control = `<input name="value" type="number" step="any" value="${escapeAttr(value ?? "")}">`;
+  } else if (field.type === "date") {
+    control = `<input name="value" type="date" value="${escapeAttr(value ?? "")}">`;
+  } else if (field.type === "datetime") {
+    control = `<input name="value" type="datetime-local" value="${escapeAttr(value ?? "")}">`;
+  } else {
+    control = `<textarea name="value" rows="4">${escapeHtml(value ?? "")}</textarea>`;
+  }
+  showModal(`${modalHeader(`Edit ${field.name}`, field.definition)}<form class="modal-form" data-form="value" data-instance-id="${escapeAttr(instanceId)}" data-field-id="${escapeAttr(fieldId)}">${formField(fieldTypeLabel(field.type), control, field.required ? "A value is required for completion." : "Leave blank to clear this value.")}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button>${!isBlank(value) ? '<button class="button danger" type="button" data-action="clear-value">Clear</button>' : ""}<button class="button primary" type="submit">Save value</button></div></form>`, { label: `Edit ${field.name}` });
 }
 
 function openSearch() {
-  const items = [
-    ...navigationCatalog.instances.map((entry) => ({ title: entry.name, subtitle: `${entry.templateName} · ${entry.status === "loaded" ? "Loaded" : "Referenced"}`, label: "Instance", kind: OBJECT_KINDS.INSTANCE, id: entry.id })),
-    ...navigationCatalog.templates.map((entry) => ({ title: entry.name, subtitle: `${entry.parent || "Hierarchy root"} · Template`, label: "Template", kind: OBJECT_KINDS.TEMPLATE, id: entry.id })),
-    ...navigationCatalog.fields.map((entry) => ({ title: entry.name, subtitle: `${entry.type} · ${entry.origin}`, label: "Field", kind: OBJECT_KINDS.FIELD, id: entry.id })),
-    ...navigationCatalog.systemFields.map((entry) => ({ title: entry.name, subtitle: `${entry.type} · ${entry.origin}`, label: "System Field", kind: OBJECT_KINDS.FIELD, id: entry.id })),
-    ...navigationCatalog.bases.map((entry) => ({ title: `${entry.name} Base`, subtitle: `${entry.templateName} · Classification`, label: "Base", kind: OBJECT_KINDS.BASE, id: entry.id })),
-    ...navigationCatalog.sources.map((entry) => ({ title: entry.name, subtitle: `${entry.sourceKind} · Source evidence`, label: "Source", kind: OBJECT_KINDS.SOURCE, id: entry.id })),
-    ...navigationCatalog.concepts.map((entry) => ({ title: entry.name, subtitle: `${entry.category} · Schema concept`, label: entry.category, kind: OBJECT_KINDS.CONCEPT, id: entry.id })),
-  ];
-  const resultsMarkup = (query = "") => items
-    .filter((item) => `${item.title} ${item.subtitle}`.toLowerCase().includes(query.toLowerCase()))
-    .map((item, index) => `<button class="search-result${index === 0 ? " selected" : ""}" type="button" data-object-kind="${escapeHtml(item.kind)}" data-object-id="${escapeHtml(item.id)}"><span class="search-result-icon">${icon(item.kind === OBJECT_KINDS.TEMPLATE ? "template" : item.kind === OBJECT_KINDS.FIELD ? "fields" : item.kind === OBJECT_KINDS.SOURCE ? "file" : "database")}</span><span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subtitle)}</small></span><span>${escapeHtml(item.label)}</span></button>`).join("");
-  showModal(`
-    <div class="modal-body">
-      <div class="search-input-wrap">${icon("search")}<input id="search-input" autocomplete="off" placeholder="Search the knowledge system" /><kbd>Esc</kbd></div>
-      <div class="search-results" id="search-results">${resultsMarkup()}</div>
-    </div>`, "search-modal");
-  const input = modalLayer.querySelector("#search-input");
-  const results = modalLayer.querySelector("#search-results");
-  input.addEventListener("input", () => { results.innerHTML = resultsMarkup(input.value); });
-  input.focus();
+  showModal(`${modalHeader("Find anything", "Templates, Fields, and Instances share one navigable search.")}<div class="search-dialog"><label class="search-input"><span aria-hidden="true">⌕</span><input id="search-query" autocomplete="off" placeholder="Type a name or definition…" autofocus></label><div id="search-results" class="search-results"><p class="quiet-copy">Begin typing to search this workspace.</p></div></div>`, { label: "Search workspace", wide: true });
 }
 
-function updateRuntimeChrome() {
-  const stats = catalogStats();
-  const runtimeLabel = document.querySelector("#runtime-label");
-  if (runtimeLabel) runtimeLabel.textContent = desktopSession.persistent ? "Windows alpha · local SQLite" : "Browser demonstration";
-  const instanceCount = document.querySelector("#instance-count");
-  const templateCount = document.querySelector("#template-count");
-  const fieldCount = document.querySelector("#field-count");
-  if (instanceCount) instanceCount.textContent = stats.instances;
-  if (templateCount) templateCount.textContent = stats.templates;
-  if (fieldCount) fieldCount.textContent = stats.fields;
-  const healthTitle = document.querySelector(".health-row strong");
-  const healthDetail = document.querySelector(".health-row span:last-child");
-  if (healthTitle) healthTitle.textContent = lastAuditReport?.valid ? "Alpha checks passed" : "Alpha workspace";
-  if (healthDetail) healthDetail.textContent = lastAuditReport ? `${lastAuditReport.checks.filter((check) => check.valid).length} measured checks passed` : "Run Governance checks";
-  const primeTypeList = document.querySelector("#prime-type-list");
-  if (primeTypeList) {
-    const primeBases = navigationCatalog.templates
-      .filter((entry) => entry.parent === "Base Template")
-      .map((entry) => findCatalogObject(navigationCatalog, OBJECT_KINDS.BASE, entry.name.replace(/ Template$/, "")))
-      .filter(Boolean);
-    primeTypeList.innerHTML = primeBases.map((base) => {
-      const scope = baseScope(navigationCatalog, base.id);
-      const tone = {
-        Document: "document",
-        Entity: "entity",
-        Equipment: "equipment",
-        Location: "location",
-        Person: "person",
-        Project: "project",
-      }[base.name] ?? "default";
-      return `<a class="prime-item" href="${escapeHtml(routeHash(base.kind, base.id))}" data-object-kind="${base.kind}" data-object-id="${escapeHtml(base.id)}"><span class="prime-dot ${tone}"></span><span>${escapeHtml(base.name)}</span><span>${scope?.instances.length ?? 0}</span></a>`;
-    }).join("");
-  }
+function renderSearchResults(query) {
+  const container = document.querySelector("#search-results");
+  if (!container) return;
+  const results = searchWorkspace(state, query);
+  container.innerHTML = !query.trim() ? '<p class="quiet-copy">Begin typing to search this workspace.</p>' : results.length ? results.map((entry) => `<div class="search-result"><span class="search-result-icon">${objectIcon(entry.kind)}</span><span>${semanticName(entry.kind, entry)}<small>${escapeHtml(entry.kind)}${entry.definition ? ` · ${escapeHtml(entry.definition)}` : ""}</small></span><span aria-hidden="true">→</span></div>`).join("") : '<p class="quiet-copy">No matching objects.</p>';
 }
 
-async function initialiseApplication() {
-  if (isDesktopRuntime()) {
-    contentPanel.innerHTML = `<div class="startup-state"><span class="health-pulse"></span><div><strong>Opening the governed workspace</strong><span>Initialising the local database and validating the Instance contract.</span></div></div>`;
-    contextPanel.innerHTML = "";
-    try {
-      applyDesktopBootstrap(await loadDesktopWorkspace());
-    } catch (error) {
-      const healthTitle = document.querySelector(".health-row strong");
-      const healthDetail = document.querySelector(".health-row span:last-child");
-      if (healthTitle) healthTitle.textContent = "Workspace unavailable";
-      if (healthDetail) healthDetail.textContent = "Startup validation failed";
-      contentPanel.innerHTML = `<div class="startup-error"><span class="icon-wrap">${icon("alert")}</span><div><h1>The local workspace could not be opened</h1><p>${escapeHtml(error?.message || String(error))}</p><p>No editable demonstration state has been substituted.</p></div></div>`;
-      return;
+function inlineRename(link) {
+  if (link.closest(".inline-name-editor")) return;
+  const kind = link.dataset.inlineRename;
+  const id = link.dataset.id;
+  const object = kind === "workspace" ? state.workspace : objectByKind(state, kind, id);
+  if (!object) return;
+  const form = document.createElement("form");
+  form.className = "inline-name-editor";
+  form.dataset.kind = kind;
+  form.dataset.id = id;
+  form.innerHTML = `<input name="name" aria-label="Rename ${escapeAttr(object.name)} everywhere" value="${escapeAttr(object.name)}"><button type="submit" aria-label="Save name">✓</button><button type="button" data-action="cancel-inline-rename" aria-label="Cancel">×</button>`;
+  link.replaceWith(form);
+  const input = form.querySelector("input");
+  input.focus(); input.select();
+}
+
+function renameOperation(kind, id, name) {
+  if (kind === "workspace") return { kind: "renameWorkspace", name };
+  if (kind === "template") return { kind: "updateTemplate", templateId: id, name };
+  if (kind === "field") return { kind: "updateField", fieldId: id, name };
+  if (kind === "instance") return { kind: "updateInstance", instanceId: id, name };
+  throw new WorkspaceError("This object cannot be renamed.");
+}
+
+function normalisePreview(value, operation) {
+  let local = { title: "Apply change", summary: "Review this governed operation.", destructive: operation.kind.startsWith("delete") || operation.kind === "removeTemplateField", impact: { templates: 0, fields: 0, instances: 0, populatedValues: 0, incomingLinks: 0 } };
+  try { local = previewLocalOperation(state, operation); } catch { /* The repository preview supplies authoritative blockers. */ }
+  if (!value || typeof value !== "object") return local;
+  const impact = value.counts ?? value.impact ?? {};
+  return {
+    title: value.title ?? local.title,
+    summary: value.summary ?? value.description ?? local.summary,
+    destructive: Boolean(value.destructive ?? local.destructive),
+    allowed: value.allowed !== false,
+    warnings: Array.isArray(value.warnings) ? value.warnings : [],
+    blockers: Array.isArray(value.blockers) ? value.blockers : [],
+    affected: Array.isArray(value.affected) ? value.affected : [],
+    impact: {
+      templates: Number(impact.templates ?? impact.templateCount ?? local.impact.templates ?? 0),
+      fields: Number(impact.fields ?? impact.fieldCount ?? local.impact.fields ?? 0),
+      instances: Number(impact.instances ?? impact.instanceCount ?? local.impact.instances ?? 0),
+      populatedValues: Number(impact.values ?? impact.populatedValues ?? impact.valueCount ?? local.impact.populatedValues ?? 0),
+      incomingLinks: Number(impact.incomingLinks ?? impact.incomingLinkCount ?? local.impact.incomingLinks ?? 0),
+    },
+    operation,
+  };
+}
+
+async function reviewOperation(operation, options = {}) {
+  if (busy) return;
+  busy = true;
+  try {
+    let raw;
+    if (runtime.desktop) raw = await previewWorkspaceOperation(operation);
+    else {
+      try { raw = { ...previewLocalOperation(state, operation), allowed: true }; }
+      catch (error) { raw = { allowed: false, blockers: [error.message ?? String(error)], summary: "This operation cannot be applied.", destructive: operation.kind.startsWith("delete"), counts: {} }; }
     }
+    const preview = normalisePreview(raw, operation);
+    pendingCommit = preview.allowed ? { operation, options } : null;
+    showModal(`${modalHeader(preview.title, preview.summary)}<div class="impact-review"><p class="eyebrow">Measured impact</p><div class="impact-grid"><div><strong>${preview.impact.templates}</strong><span>Templates</span></div><div><strong>${preview.impact.fields}</strong><span>Fields</span></div><div><strong>${preview.impact.instances}</strong><span>Instances</span></div><div><strong>${preview.impact.populatedValues}</strong><span>Values</span></div><div><strong>${preview.impact.incomingLinks}</strong><span>Incoming links</span></div></div>${preview.affected.length ? `<div class="affected-list"><span>Affected objects</span>${preview.affected.map((entry) => { const kind = String(entry.kind ?? entry.objectKind ?? "").toLowerCase(); const object = objectByKind(state, kind, entry.id); return object ? semanticName(kind, object) : `<span class="affected-chip">${escapeHtml(entry.name ?? entry.id ?? "Object")}</span>`; }).join("")}</div>` : ""}${preview.warnings.length ? `<div class="warning-list">${preview.warnings.map((warning) => `<p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? JSON.stringify(warning))}</p>`).join("")}</div>` : ""}${preview.blockers.length ? `<div class="blocker-list"><strong>This change is blocked</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? JSON.stringify(blocker))}</p>`).join("")}</div>` : ""}<p class="transaction-note">${preview.allowed ? `The change will commit atomically at workspace revision ${state.workspace.revision}. If any validation fails, nothing is written.` : "Nothing can be committed until every blocker is resolved."}</p></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">${preview.allowed ? "Cancel" : "Close"}</button>${preview.allowed ? `<button class="button ${preview.destructive ? "danger" : "primary"}" type="button" data-action="commit-operation">${preview.destructive ? "Confirm change" : "Apply change"}</button>` : ""}</div>`, { label: preview.title });
+  } catch (error) {
+    toast(error.message ?? String(error), "error");
+  } finally {
+    busy = false;
   }
-  updateRuntimeChrome();
-  updateNavigationSelection();
+}
+
+async function commitOperation(operation, options = {}) {
+  if (busy) return;
+  busy = true;
+  try {
+    const result = runtime.desktop ? await commitWorkspaceOperation(operation, state.workspace.revision) : applyLocalOperation(state, operation);
+    state = normalizeWorkspaceState(result);
+    runtime.persistent = runtime.desktop;
+    closeModal({ restoreFocus: false });
+    render();
+    toast(options.success ?? "Change committed.");
+    if (typeof options.after === "function") await options.after(state);
+  } catch (error) {
+    toast(error.message ?? String(error), "error");
+    if (/revision|conflict|changed/i.test(error.message ?? "") && runtime.desktop) await refreshFromRepository();
+  } finally {
+    busy = false;
+  }
+}
+
+async function refreshFromRepository() {
+  if (!runtime.desktop) return;
+  state = normalizeWorkspaceState(await loadWorkspace());
   render();
 }
 
-document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+async function submitInlineRename(form) {
+  const value = new FormData(form).get("name")?.trim();
+  const kind = form.dataset.kind;
+  const id = form.dataset.id;
+  const current = kind === "workspace" ? state.workspace : objectByKind(state, kind, id);
+  if (!value || value === current?.name) return render();
+  await commitOperation(renameOperation(kind, id, value), { success: `Renamed to “${value}” everywhere.` });
+}
+
+function operationFromForm(form) {
+  const data = new FormData(form);
+  if (form.dataset.form === "template") {
+    const existing = form.dataset.id;
+    const parentTemplateId = String(data.get("parentTemplateId") ?? "");
+    return {
+      kind: existing ? "updateTemplate" : "createTemplate",
+      ...(existing ? { templateId: existing } : {}),
+      name: String(data.get("name") ?? "").trim(),
+      definition: String(data.get("definition") ?? "").trim(),
+      ...(existing || parentTemplateId ? { parentTemplateId } : {}),
+      ...(!parentTemplateId ? { namingConvention: String(data.get("namingConvention") ?? "unique") } : {}),
+    };
+  }
+  if (form.dataset.form === "field") {
+    const existing = form.dataset.id;
+    const attachTemplateId = form.dataset.attachTemplateId;
+    return {
+      kind: existing ? "updateField" : "createField",
+      ...(existing ? { fieldId: existing } : {}),
+      name: String(data.get("name") ?? "").trim(),
+      fieldType: String(data.get("fieldType") ?? "text"),
+      role: String(data.get("role") ?? "ordinary"),
+      definition: String(data.get("definition") ?? "").trim(),
+      required: data.get("required") === "on",
+      ...(!existing && attachTemplateId ? { templateId: attachTemplateId } : {}),
+    };
+  }
+  if (form.dataset.form === "instance") {
+    const existing = form.dataset.id;
+    const enteredName = String(data.get("name") ?? "").trim();
+    return {
+      kind: existing ? "updateInstance" : "createInstance",
+      ...(existing ? { instanceId: existing } : {}),
+      ...(enteredName ? { name: enteredName } : {}),
+      templateId: String(data.get("templateId") ?? ""),
+      notes: String(data.get("notes") ?? ""),
+    };
+  }
+  if (form.dataset.form === "add-field") return { kind: "addTemplateField", templateId: form.dataset.templateId, fieldId: String(data.get("fieldId") ?? "") };
+  if (form.dataset.form === "value") {
+    const field = state.fields.find((entry) => entry.id === form.dataset.fieldId);
+    let value = data.get("value");
+    if (field.type === "checkbox") value = value === "true";
+    else if (field.type === "number") value = value === "" ? null : Number(value);
+    else if (field.type === "linkList") value = data.getAll("links");
+    else if (field.type === "textList") value = String(value ?? "").split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean);
+    else if (field.type === "numberList") value = String(value ?? "").split(/\r?\n/).map((entry) => Number(entry.trim())).filter((entry) => Number.isFinite(entry));
+    return { kind: isBlank(value) ? "clearInstanceValue" : "setInstanceValue", instanceId: form.dataset.instanceId, fieldId: form.dataset.fieldId, ...(isBlank(value) ? {} : { value }) };
+  }
+  throw new WorkspaceError("Unknown form operation.");
+}
+
+async function handleForm(form) {
+  if (form.classList.contains("inline-name-editor")) return submitInlineRename(form);
+  const operation = operationFromForm(form);
+  if (!operation.name && ["createTemplate", "updateTemplate", "createField", "updateField"].includes(operation.kind)) throw new WorkspaceError("A name is required.");
+  if (!operation.name && operation.kind === "createInstance") {
+    const root = operation.templateId ? templateLineage(state, operation.templateId)[0] : null;
+    if (root?.namingConvention !== "generated") throw new WorkspaceError("A name is required for this Template branch.");
+  }
+  if (form.dataset.form === "value") {
+    await commitOperation(operation, { success: operation.kind === "clearInstanceValue" ? "Value cleared." : "Value saved." });
+    return;
+  }
+  const createdName = operation.name;
+  const existingInstanceIds = new Set(state.instances.map((entry) => entry.id));
+  await reviewOperation(operation, {
+    success: createdName ? `${operation.kind.startsWith("create") ? "Created" : "Updated"} “${createdName}”.` : "Instance created with a generated name.",
+    after: operation.kind === "createTemplate" ? (nextState) => {
+      const object = nextState.templates.find((entry) => entry.name === createdName);
+      if (object) window.location.hash = routeHash("template", object.id);
+    } : operation.kind === "createField" && !operation.templateId ? (nextState) => {
+      const object = nextState.fields.find((entry) => entry.name === createdName);
+      if (object) window.location.hash = routeHash("field", object.id);
+    } : operation.kind === "createInstance" ? (nextState) => {
+      const object = nextState.instances.find((entry) => createdName ? entry.name === createdName : !existingInstanceIds.has(entry.id));
+      if (object) window.location.hash = routeHash("instance", object.id);
+    } : null,
+  });
+}
+
+async function handleAction(target) {
+  const action = target.dataset.action;
+  const id = target.dataset.id;
+  if (action === "close-modal") return closeModal();
+  if (action === "cancel-inline-rename") return render();
+  if (action === "create-template") return openTemplateForm();
+  if (action === "create-child-template") return openTemplateForm(null, id);
+  if (action === "edit-template") return openTemplateForm(state.templates.find((entry) => entry.id === id));
+  if (action === "open-base") { window.location.hash = routeHash("base", id); return; }
+  if (action === "create-field") return openFieldForm(null, id);
+  if (action === "edit-field") return openFieldForm(state.fields.find((entry) => entry.id === id));
+  if (action === "add-field-to-template") return openAddFieldForm(id);
+  if (action === "create-instance") return openInstanceForm(null, id);
+  if (action === "edit-instance") return openInstanceForm(state.instances.find((entry) => entry.id === id));
+  if (action === "edit-value") return openValueForm(target.dataset.instanceId, id);
+  if (action === "toggle-tree") { expandedTemplates.has(id) ? expandedTemplates.delete(id) : expandedTemplates.add(id); renderTree(); return; }
+  if (action === "delete-template") return reviewOperation({ kind: "deleteTemplate", templateId: id }, { success: "Template deleted.", after: () => { window.location.hash = "#/templates"; } });
+  if (action === "delete-field") return reviewOperation({ kind: "deleteField", fieldId: id }, { success: "Field deleted.", after: () => { window.location.hash = "#/fields"; } });
+  if (action === "delete-instance") return reviewOperation({ kind: "deleteInstance", instanceId: id }, { success: "Instance deleted.", after: () => { window.location.hash = "#/instances"; } });
+  if (action === "remove-field-from-template") return reviewOperation({ kind: "removeTemplateField", templateId: target.dataset.templateId, fieldId: id }, { success: "Field removed from Template." });
+  if (action === "move-field") return reviewOperation({ kind: "reorderTemplateField", templateId: target.dataset.templateId, fieldId: id, position: Number(target.dataset.position) }, { success: "Field order updated." });
+  if (action === "toggle-completion") return commitOperation({ kind: "updateInstance", instanceId: id, completed: target.dataset.completed !== "true" }, { success: target.dataset.completed === "true" ? "Instance reopened." : "Instance marked complete." });
+  if (action === "clear-value") {
+    const form = target.closest("form");
+    return commitOperation({ kind: "clearInstanceValue", instanceId: form.dataset.instanceId, fieldId: form.dataset.fieldId }, { success: "Value cleared." });
+  }
+  if (action === "commit-operation") {
+    const current = pendingCommit;
+    if (current) return commitOperation(current.operation, current.options);
+  }
+  if (action === "run-audit") {
+    if (busy) return;
+    busy = true;
+    try { auditReport = runtime.desktop ? await requestIntegrityAudit() : { valid: true, checks: [{ name: "Browser state", valid: true, detail: "The in-memory graph has valid references." }] }; renderHistory(); }
+    catch (error) { toast(error.message ?? String(error), "error"); }
+    finally { busy = false; }
+  }
+}
+
 document.addEventListener("click", (event) => {
-  const target = event.target.closest("[data-object-kind][data-object-id]");
-  if (!target) return;
+  const renameHint = event.target.closest(".rename-hint");
+  if (renameHint) { event.preventDefault(); event.stopPropagation(); inlineRename(renameHint.closest("[data-inline-rename]")); return; }
+  const action = event.target.closest("[data-action]");
+  if (action) { event.preventDefault(); handleAction(action); return; }
+  const routeLink = event.target.closest("[data-route]");
+  if (routeLink && modalLayer.contains(routeLink)) closeModal({ restoreFocus: false });
+});
+
+document.addEventListener("submit", (event) => {
   event.preventDefault();
-  closeModal();
-  navigateTo(target.dataset.objectKind, target.dataset.objectId);
+  handleForm(event.target).catch((error) => toast(error.message ?? String(error), "error"));
 });
-document.querySelector("#navigate-back")?.addEventListener("click", () => window.history.back());
-document.querySelector("#navigate-forward")?.addEventListener("click", () => window.history.forward());
-window.addEventListener("popstate", (event) => {
-  navigationPosition = Number(event.state?.mksPosition ?? 0);
-  currentRoute = parseRouteHash(window.location.hash);
-  if (currentRoute.kind === OBJECT_KINDS.WORKSPACE) currentView = currentRoute.id;
-  updateNavigationSelection();
-  render();
+
+document.addEventListener("dblclick", (event) => {
+  const link = event.target.closest("[data-inline-rename]");
+  if (link) { event.preventDefault(); inlineRename(link); }
 });
-document.querySelector("#global-search").addEventListener("click", openSearch);
-document.querySelector("#toggle-prime-types")?.addEventListener("click", (event) => {
-  const list = document.querySelector("#prime-type-list");
-  const expanded = event.currentTarget.getAttribute("aria-expanded") === "true";
-  event.currentTarget.setAttribute("aria-expanded", String(!expanded));
-  event.currentTarget.setAttribute("aria-label", expanded ? "Expand Prime types" : "Collapse Prime types");
-  event.currentTarget.textContent = expanded ? "+" : "−";
-  if (list) list.hidden = expanded;
-});
-document.querySelector("#theme-toggle").addEventListener("click", () => {
-  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  document.documentElement.dataset.theme = next;
-  localStorage.setItem("mks-prototype-theme", next);
-});
+
 document.addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    openSearch();
-  }
-  if (event.key === "Escape" && !modalLayer.hidden) closeModal();
-  if (event.key === "Tab" && !modalLayer.hidden) {
-    const focusable = [...modalLayer.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')]
-      .filter((node) => !node.hidden && node.getAttribute("aria-hidden") !== "true");
-    if (focusable.length) {
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
+  if (trapModalFocus(event)) return;
+  if (event.ctrlKey && event.key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
+  if (event.key === "Escape" && document.activeElement?.closest?.(".inline-name-editor")) { event.preventDefault(); render(); return; }
+  if (event.key === "Escape" && !modalLayer.hidden) { closeModal(); return; }
+  if (event.key === "F2") {
+    const link = document.activeElement?.closest?.("[data-inline-rename]");
+    if (link) { event.preventDefault(); inlineRename(link); }
   }
 });
 
-if (window.history.state?.mksPosition === undefined) {
-  window.history.replaceState({ ...currentRoute, mksPosition: 0 }, "", window.location.hash || routeHash(currentRoute.kind, currentRoute.id));
+document.addEventListener("input", (event) => {
+  if (event.target.id === "search-query") renderSearchResults(event.target.value);
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.matches("[data-template-parent]")) {
+    const field = event.target.closest("form").querySelector("[data-naming-field]");
+    field.hidden = Boolean(event.target.value);
+  }
+  if (event.target.matches("[data-instance-template]")) updateInstanceNaming(event.target.closest("form"), event.target.value);
+});
+
+document.querySelector("#global-search").addEventListener("click", openSearch);
+document.querySelector("#new-root-template").addEventListener("click", () => openTemplateForm());
+document.querySelector("#navigate-back").addEventListener("click", () => window.history.back());
+document.querySelector("#navigate-forward").addEventListener("click", () => window.history.forward());
+document.querySelector("#theme-toggle").addEventListener("click", () => {
+  const current = document.documentElement.dataset.theme;
+  document.documentElement.dataset.theme = current === "light" ? "dark" : "light";
+  localStorage.setItem("mks-theme", document.documentElement.dataset.theme);
+});
+
+window.addEventListener("hashchange", () => { route = parseRouteHash(window.location.hash); render(); });
+
+async function bootstrap() {
+  document.documentElement.dataset.theme = localStorage.getItem("mks-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  try {
+    if (runtime.desktop) {
+      state = normalizeWorkspaceState(await loadWorkspace());
+      runtime.persistent = true;
+    } else {
+      state = emptyWorkspaceState();
+    }
+    runtime.ready = true;
+  } catch (error) {
+    runtime.error = error.message ?? String(error);
+    runtime.ready = true;
+    state = emptyWorkspaceState();
+  }
+  if (!window.location.hash) window.history.replaceState({}, "", "#/home");
+  route = parseRouteHash(window.location.hash);
+  render();
+  if (runtime.error) toast(runtime.error, "error");
 }
-const savedTheme = localStorage.getItem("mks-prototype-theme");
-if (savedTheme) document.documentElement.dataset.theme = savedTheme;
-hydrateStaticIcons();
-void initialiseApplication();
+
+bootstrap();

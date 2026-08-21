@@ -12,22 +12,42 @@ test("all package surfaces publish the same application version", async () => {
   const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const packageLock = JSON.parse(await readFile(new URL("../package-lock.json", import.meta.url), "utf8"));
   const cargoManifest = await readFile(new URL("../src-tauri/Cargo.toml", import.meta.url), "utf8");
+  const cargoLock = await readFile(new URL("../src-tauri/Cargo.lock", import.meta.url), "utf8");
   const tauriConfig = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
 
-  assert.equal(packageJson.version, "0.2.1");
+  assert.equal(packageJson.version, "0.3.0");
   assert.equal(packageLock.version, packageJson.version);
   assert.equal(packageLock.packages[""].version, packageJson.version);
   assert.match(cargoManifest, new RegExp(`^version = "${packageJson.version.replaceAll(".", "\\.")}"$`, "m"));
+  assert.match(cargoLock, new RegExp(`name = "metadata-knowledge-system"\\nversion = "${packageJson.version.replaceAll(".", "\\.")}"`));
   assert.equal(tauriConfig.version, packageJson.version);
 });
 
-test("the Windows artifact includes test guidance, checksum, and provenance", async () => {
+test("the locked Windows artifact is self-describing", async () => {
   const workflow = await readFile(new URL("../.github/workflows/windows-alpha.yml", import.meta.url), "utf8");
   assert.match(workflow, /npm ci/);
+  assert.match(workflow, /npm run build:preview/);
+  assert.match(workflow, /git diff --exit-code -- src\/bundle\.js/);
   assert.match(workflow, /PRODUCT-TEST\.md/);
+  assert.match(workflow, /ARCHITECTURE\.md/);
   assert.match(workflow, /SHA256SUMS\.txt/);
   assert.match(workflow, /BUILD-PROVENANCE\.txt/);
+  assert.match(workflow, /RELEASE-MANIFEST\.txt/);
   assert.match(workflow, /cargo test --locked/);
   assert.match(workflow, /--bundles nsis -- --locked/);
   assert.match(workflow, /Source commit:/);
+  assert.match(workflow, /package-lock\.json SHA-256:/);
+  assert.match(workflow, /Cargo\.lock SHA-256:/);
+  assert.match(workflow, /metadata-knowledge-system-v3\.sqlite3/);
+  assert.match(workflow, /First-run content: 0 Templates; 0 Fields; 0 Instances/);
+  assert.match(workflow, /Snapshot or demonstration data bundled: false/);
+  assert.doesNotMatch(workflow, /Windows-Alpha-0\.2\.1/);
+
+  const previewBuild = workflow.indexOf("npm run build:preview");
+  const bundleGate = workflow.indexOf("git diff --exit-code -- src/bundle.js");
+  const rustTests = workflow.indexOf("cargo test --locked");
+  const installerBuild = workflow.indexOf("npm run tauri:build");
+  assert.ok(previewBuild < bundleGate, "the bundle must be regenerated before it is verified");
+  assert.ok(bundleGate < rustTests, "a stale bundle must fail before Rust tests begin");
+  assert.ok(rustTests < installerBuild, "the governed repository must pass before packaging");
 });

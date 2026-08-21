@@ -10,75 +10,48 @@
   <body>
     <div class="app-shell">
       <header class="titlebar">
-        <div class="brand-mark" aria-label="Metadata Knowledge System">
-          <svg viewBox="0 0 32 32" aria-hidden="true">
-            <path d="M16 2.8 27.3 9v14L16 29.2 4.7 23V9L16 2.8Z" />
-            <path d="m10.4 20.8 3.4-9.6 2.2 5.7 2.2-5.7 3.4 9.6" />
-          </svg>
+        <a class="brand" href="#/home" data-route>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40"><path d="M20 3.5 34 11.4v17.2L20 36.5 6 28.6V11.4L20 3.5Z"/><path d="M12.5 26 17 13l3 8 3-8 4.5 13"/></svg>
+          </span>
+          <span><strong id="workspace-name">Metadata Knowledge System</strong><small id="runtime-label">Opening workspace</small></span>
+        </a>
+        <div class="history-controls" aria-label="Navigation history">
+          <button class="icon-button" id="navigate-back" type="button" aria-label="Go back" title="Go back">←</button>
+          <button class="icon-button" id="navigate-forward" type="button" aria-label="Go forward" title="Go forward">→</button>
         </div>
-        <div class="brand-copy">
-          <strong>Metadata Knowledge System</strong>
-          <span id="runtime-label">Starting application</span>
-        </div>
-        <div class="navigation-controls" aria-label="Navigation history">
-          <button class="icon-button" id="navigate-back" type="button" aria-label="Go back" title="Go back">
-            <span class="icon" data-icon="arrowLeft"></span>
-          </button>
-          <button class="icon-button" id="navigate-forward" type="button" aria-label="Go forward" title="Go forward">
-            <span class="icon" data-icon="arrowRight"></span>
-          </button>
-        </div>
-        <button class="global-search" id="global-search" type="button">
-          <span class="icon" data-icon="search"></span>
-          <span>Search records, Templates, and Fields</span>
-          <kbd>Ctrl K</kbd>
+        <button class="global-search" id="global-search" type="button" aria-keyshortcuts="Control+K">
+          <span aria-hidden="true">⌕</span><span>Find anything in this system</span><kbd>Ctrl K</kbd>
         </button>
-        <div class="titlebar-actions">
-          <button class="icon-button" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme">
-            <span class="icon" data-icon="sun"></span>
-          </button>
-          <button class="icon-button" type="button" aria-label="Notifications" title="Notifications are not implemented in this Alpha" disabled>
-            <span class="icon" data-icon="bell"></span>
-            <span class="notification-dot"></span>
-          </button>
-          <button class="avatar" type="button" aria-label="User profile" title="Profile management is not implemented in this Alpha" disabled>DU</button>
-        </div>
+        <button class="icon-button" id="theme-toggle" type="button" aria-label="Toggle colour theme" title="Toggle colour theme">◐</button>
       </header>
 
       <aside class="sidebar">
-        <nav class="primary-navigation" aria-label="Primary navigation">
+        <nav class="primary-navigation" aria-label="Workspace">
           <p class="nav-label">Workspace</p>
-          <button class="nav-item" data-view="home" type="button"><span class="icon" data-icon="home"></span><span>Overview</span></button>
-          <button class="nav-item active" data-view="instances" type="button"><span class="icon" data-icon="database"></span><span>Instances</span><span class="count" id="instance-count">1</span></button>
-          <button class="nav-item" data-view="templates" type="button"><span class="icon" data-icon="template"></span><span>Templates</span><span class="count" id="template-count">1</span></button>
-          <button class="nav-item" data-view="fields" type="button"><span class="icon" data-icon="fields"></span><span>Fields</span><span class="count" id="field-count">22</span></button>
-          <button class="nav-item" data-view="sources" type="button"><span class="icon" data-icon="file"></span><span>Sources</span></button>
-          <button class="nav-item" data-view="governance" type="button"><span class="icon" data-icon="shield"></span><span>Governance</span></button>
+          <a class="nav-item" href="#/home" data-route data-view="home"><span class="nav-icon">⌂</span><span>Overview</span></a>
+          <a class="nav-item" href="#/templates" data-route data-view="templates"><span class="nav-icon">◇</span><span>Templates</span><span class="count" id="template-count">0</span></a>
+          <a class="nav-item" href="#/fields" data-route data-view="fields"><span class="nav-icon">≡</span><span>Fields</span><span class="count" id="field-count">0</span></a>
+          <a class="nav-item" href="#/instances" data-route data-view="instances"><span class="nav-icon">◎</span><span>Instances</span><span class="count" id="instance-count">0</span></a>
+          <a class="nav-item" href="#/history" data-route data-view="history"><span class="nav-icon">↺</span><span>History</span></a>
         </nav>
 
-        <div class="prime-navigation">
-          <div class="nav-label-row">
-            <p class="nav-label">Prime types</p>
-            <button class="tiny-button" id="toggle-prime-types" type="button" aria-label="Collapse Prime types" aria-expanded="true">−</button>
-          </div>
-          <div id="prime-type-list"></div>
-        </div>
+        <section class="hierarchy-navigation" aria-labelledby="hierarchy-label">
+          <div class="nav-label-row"><p class="nav-label" id="hierarchy-label">Template hierarchy</p><button class="tiny-button" id="new-root-template" type="button" aria-label="Create root Template" title="Create root Template">+</button></div>
+          <div id="template-tree" class="template-tree"></div>
+        </section>
 
-        <div class="sidebar-footer">
-          <div class="health-row"><span class="health-pulse"></span><strong>Alpha workspace</strong><span>Run Governance checks</span></div>
-          <button class="snapshot-button" data-view="governance" type="button">
-            <span class="icon" data-icon="refresh"></span>
-            <span><strong>Governance</strong><small>Review measured checks</small></span>
-          </button>
-        </div>
+        <footer class="sidebar-footer">
+          <span class="status-dot" id="status-dot"></span>
+          <span><strong id="repository-status">Connecting</strong><small id="revision-label">Local workspace</small></span>
+        </footer>
       </aside>
 
-      <main class="workspace">
+      <main class="workspace" id="workspace">
         <section class="content-panel" id="content-panel" aria-live="polite"></section>
-        <aside class="context-panel" id="context-panel"></aside>
+        <aside class="context-panel" id="context-panel" aria-label="Context"></aside>
       </main>
     </div>
-
     <div class="modal-layer" id="modal-layer" hidden></div>
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
     <script src="./bundle.js"></script>

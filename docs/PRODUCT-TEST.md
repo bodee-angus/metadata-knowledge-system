@@ -1,79 +1,185 @@
-# Windows Alpha 0.2.1 product test
+# Windows 0.3.0 product test
 
-This is a deliberately narrow product-test build. It proves that the approved interface can run as an installed Windows application, govern one exact Template contract, persist one fictional Instance in SQLite, and navigate every structured reference the Alpha actually knows.
+This test begins with a blank local database and builds a small disposable system entirely through the application. Do not enter sensitive or production information.
 
-All included data is fictional. Do not enter sensitive, operational, or production information.
+## 1. Verify the release
 
-## Verify and install
-
-1. Download the `Metadata-Knowledge-System-Windows-Alpha-0.2.1` artifact from its successful GitHub Actions run.
-2. Extract the artifact. It should contain the setup executable, this guide, `SHA256SUMS.txt`, and `BUILD-PROVENANCE.txt`.
-3. In PowerShell, change to the extracted directory and run:
+1. Download `Metadata-Knowledge-System-Windows-Product-Test-0.3.0` from a successful **Windows Product-Test Installer** workflow run.
+2. Confirm the extracted artifact contains one setup executable plus:
+   - `PRODUCT-TEST.md`
+   - `ARCHITECTURE.md`
+   - `RELEASE-MANIFEST.txt`
+   - `SHA256SUMS.txt`
+   - `BUILD-PROVENANCE.txt`
+   - `Cargo.lock`
+3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Metadata Knowledge System_0.2.1_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Metadata Knowledge System_0.3.0_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
+   Get-Content '.\RELEASE-MANIFEST.txt'
+   Get-Content '.\BUILD-PROVENANCE.txt'
    ```
 
-4. Confirm the two SHA-256 values agree. Review the recorded commit and workflow URL in `BUILD-PROVENANCE.txt`.
-5. Run `Metadata Knowledge System_0.2.1_x64-setup.exe`.
-6. Windows may show SmartScreen because the Alpha is unsigned. Continue only when the files came from this repository's successful workflow run.
+4. Confirm the installer hash matches. Confirm the manifest says version `0.3.0`, database `metadata-knowledge-system-v3.sqlite3`, first-run counts `0 / 0 / 0`, and no Snapshot or demonstration data bundled.
+5. Review the source commit, workflow URL, Node and Rust versions, and both lockfile hashes.
 
-## Navigation and governance test
+The installer is not code-signed. Windows may show SmartScreen; continue only when the checksum and provenance match the trusted workflow artifact.
 
-1. Launch the installed application. Confirm no Command Prompt or blank console window opens.
-2. Confirm the sidebar reports 47 Templates, 22 Fields, and 11 visible fictional Instances. It must not claim that an integrity audit passed before you run one.
-3. Open **Instances**. Filter by `Tractor`, `Date`, and `Border`; confirm the visible count updates and every displayed Instance name is clickable.
-4. Open `Northland Temporary Trip Permit TP 10482`. Confirm ordinary content is grouped in the centre and the right panel contains a separate six-row **System metadata** section.
-5. Select the **Template** System Field label. Confirm its Field page shows the canonical definition, Field Type, System Field Role, Base Template introducer, usage, and read-only authority. Use Back and Forward to return and revisit it.
-6. From the permit, select **Permit Number**. Confirm the Field page shows its stable ID, definition, Text Type, Ordinary Field Role, introducing Template, loaded Template usage, and loaded Instance usage.
-7. Follow **Text**, **Ordinary Field**, **Temporary Trip Permit Template**, and the permit Instance from that Field page. Each should open its own typed page.
-8. Open **Field Registry**. Confirm it has separate tables for 16 content Fields and six universal System Fields. Select several names from both tables.
-9. Open **Templates**. Confirm all 47 definitions and all 11 Prime Base collections are visible. Filter by `Freight`, `Person`, and `Financial`.
-10. Open `Temporary Trip Permit Template`. Confirm the page separates its 16 content Fields from the six universal System Fields and that every Field name, Type, Role, and introducer is clickable.
-11. Open `Document Base`. Confirm its known columns are exactly Document Date, Document Issuer, Acquisition Method, and Document Type. Follow the associated Template, child Bases, matching Instance, and Field links.
-12. Open `Temporary Trip Permit Base`. Confirm all 16 loaded content Fields appear in their exact contract order.
-13. Return to the permit. Select the known Link values for Document Issuer, Carrier, Permitted Equipment, Dates, Acquisition Method, and each Permitted Route entry. Each must open the correct fictional target summary with its recorded Template and Prime Type.
-14. Enter `Alpha Project` in Project and `Alpha Expense` in Transactions. Select each new value. It must open a page labelled **Provisional relationship target**, with Template and Prime Type shown as **Not yet known**. The application must not invent Project or Transaction classification from the source Field.
-15. Press `Ctrl+K`. Search for a content Field, System Field, Field Role, Template, Base, Instance, and source File. Open each result and confirm the route lands on the matching object page.
-16. Exercise Back and Forward through at least five mixed object pages. Confirm the buttons disable at the ends of the application's history and focus moves to each new page heading.
-17. Edit Permit Number and Notes, close the application, reopen it, and confirm both persist.
-18. With every required value non-blank, complete the permit. Edit Taxable Miles and confirm the completed record reopens automatically. This Alpha checks value presence and Field types; it does not yet certify Link target foreign keys.
-19. Open **Sources**. Confirm the fictional source is clickable but explicitly marked **Fixture absent**; import is disabled and no checksum or verification claim is shown.
-20. Open **Governance**. Run the audit. Review every returned check and its measured count. Confirm the sidebar changes only after the run.
-21. Tab through Field-row edit buttons and open a modal. Confirm keyboard focus is visible, remains inside the modal, and returns to the invoking control after closing it.
+## 2. Preserve earlier local data
 
-## Local data, upgrade, and reset
-
-The application stores its Alpha database under the Windows roaming application-data directory:
-
-```text
-%APPDATA%\com.bodeeangus.metadataknowledgesystem\metadata-knowledge-system.sqlite3
-```
-
-SQLite may also create `-wal` and `-shm` companion files while the application is open.
-
-Before installing a later Alpha, close the application and copy the entire `com.bodeeangus.metadataknowledgesystem` folder somewhere safe. Installing an upgrade is expected to preserve the database and apply versioned migrations once.
-
-For a clean reset, close the application and rename the folder rather than deleting it:
+Close every installed Metadata Knowledge System build. In PowerShell:
 
 ```powershell
-$workspace = Join-Path $env:APPDATA 'com.bodeeangus.metadataknowledgesystem'
-Rename-Item $workspace "$($workspace)-backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
+$appData = Join-Path $env:APPDATA 'com.bodeeangus.metadataknowledgesystem'
+if (Test-Path $appData) {
+  Copy-Item $appData "$appData-backup-$(Get-Date -Format yyyyMMdd-HHmmss)" -Recurse
+}
 ```
 
-Launching the application again creates a new fictional workspace. The renamed folder remains recoverable. Uninstalling the application should not be treated as a data-deletion operation; inspect and preserve the application-data folder separately.
+If Alpha 0.2.1 was installed, note the size and modified time of:
 
-## Intentional limits
+```text
+metadata-knowledge-system.sqlite3
+```
 
-- One fictional Template and one fictional Instance are complete local records. Ten additional fictional Instances are catalogue summaries for navigation testing.
-- All 47 current Template definitions are catalogued, but only Temporary Trip Permit Template has its exact imported Field contract.
-- The Field Registry exposes 22 loaded Fields: 16 content Fields and six canonical System Fields. It is not yet the complete 131-Field Registry from the Snapshot.
-- Field usage pages report only exact Template contracts and Instances currently loaded.
-- Editable Links still store text. Known fixture names navigate by explicit fixture IDs; unmatched names use provisional routes. Relational Link IDs, foreign-key validation, target selection, rename continuity, and import reconciliation remain the next data-workspace increment.
-- Completion checks required-value presence and Field types. It does not prove referential Link integrity.
-- Template structural actions show a plan but do not execute migrations.
-- The source File is metadata only. Preview, source storage, checksum verification, and import are not implemented.
-- The real Snapshot/vault importer, cloud synchronisation, multi-user access, automatic updater, code signing, and packaged install/launch/uninstall automation are not implemented.
+Version 0.3.0 must use a separate `metadata-knowledge-system-v3.sqlite3` file. It must not surface, migrate, or modify the former fictional Alpha workspace.
 
-Please record every surprising behaviour, unclear label, missing safeguard, visual defect, and unnecessary click. Product testing is most useful when it is slightly impolite.
+For a truly clean 0.3.0 test, move only the version 3 database and its `-wal` and `-shm` companions out of the application-data folder before launch. Do not delete them.
+
+## 3. Prove the empty-first contract
+
+1. Install and launch the application. Confirm no Command Prompt or blank console window opens.
+2. Confirm the first screen is an empty-workspace introduction with a clear **Create Template** action.
+3. Confirm visible totals are exactly:
+
+   | Object | Expected |
+   |---|---:|
+   | Templates | 0 |
+   | Fields | 0 |
+   | Instances | 0 |
+
+4. Open Templates, Field Registry, Instances, History, and search. Confirm every collection is genuinely empty. A Base is available only after you create a Template, so first launch must not invent one.
+5. Confirm there is no Snapshot import control, demonstration-data command, fictional permit, default Template, implicit universal Field, or preclassified object.
+6. Before running an integrity audit, confirm the application does not claim the workspace is healthy, verified, synchronised, or passed. Its audit state should be **Not run** or equivalent.
+7. Close and relaunch. Confirm the workspace remains empty and persistent rather than being reseeded.
+
+Stop and report a release-blocking failure if any Template, Field, Instance, or Snapshot-derived name appears before you create it.
+
+## 4. Build a disposable hierarchy
+
+Use the application's review and confirmation flow for structural operations.
+
+1. Create a root Template:
+   - Name: `Equipment Test Template`
+   - Definition: `Disposable root used to test live metadata behaviour.`
+2. Create an ordinary Text Field on that Template:
+   - Name: `Unit Number Test`
+   - Definition: `Records a disposable unit identifier.`
+   - Required: Yes
+3. Create a child Template:
+   - Name: `Tractor Test Template`
+   - Parent: `Equipment Test Template`
+   - Definition: `Disposable child used to test inheritance.`
+4. On the child, create an ordinary Number Field named `Axle Count Test`.
+5. Open both Template detail pages. Confirm ancestry is clickable and the child contract shows `Unit Number Test` as inherited and `Axle Count Test` as direct, in deterministic order.
+6. Create an Instance from `Tractor Test Template`:
+   - Name: `Tractor Test 41`
+   - Unit Number Test: `T-41`
+   - Axle Count Test: `3`
+7. Close and reopen the application. Confirm the hierarchy, contracts, Instance, and values persist.
+
+## 5. Prove universal live Field renaming
+
+1. Open `Tractor Test 41` and note the current Field route for `Unit Number Test`.
+2. Rename `Unit Number Test` to `Fleet Unit Number Test` from its label on the Instance page using the pencil, double-click, or `F2` affordance.
+3. Enter `Fleet Unit Number Test`, then select the checkmark or press Enter. Inline renames commit directly by stable Field ID and do not open a structural impact-review dialog.
+4. Without restarting, confirm `Fleet Unit Number Test` appears in:
+   - Field Registry;
+   - Field detail;
+   - `Equipment Test Template` contract;
+   - `Tractor Test Template` inherited contract;
+   - the Instance property label;
+   - the applicable Base table column;
+   - search results and any validation text.
+5. Confirm the Field's stable route and ID are unchanged and the value is still `T-41`.
+6. Rename the same Field back to `Unit Number Test` from a different surface, such as the Base column or Template contract. Confirm all surfaces update again.
+7. Close and reopen. Confirm the canonical name and value persist.
+
+Any surface that retains a stale name after the successful transaction is a release-blocking propagation failure.
+
+## 6. Prove ID-backed Links and Instance rename propagation
+
+1. Create a second root Template named `Project Test Template`.
+2. Create an ordinary Link Field named `Driven Tractor Test` on it.
+3. Create `Project Test One` and set `Driven Tractor Test` by selecting `Tractor Test 41`.
+4. Follow the displayed Link. Confirm it opens the correct Instance page.
+5. Rename `Tractor Test 41` to `Tractor Test 69` from any displayed canonical name.
+6. Return to `Project Test One`. Confirm the Link now displays `Tractor Test 69` and still opens the same stable Instance ID.
+7. Close and relaunch. Confirm the Link target and renamed display survive.
+
+Reject any implementation that stores only the old target name or creates a second target during rename.
+
+## 7. Prove Base projections
+
+1. Open the Base for `Equipment Test Template`.
+2. Confirm descendant Instances are included, so `Tractor Test 69` is a row.
+3. Confirm the effective shared Field columns are derived from the selected branch and include `Unit Number Test`.
+4. Open the Base for `Tractor Test Template`. Confirm its effective contract includes both the inherited Text Field and direct Number Field.
+5. Follow the Template, Field, Instance, ancestry, and cell Links from the Base. Confirm each opens its stable-ID page.
+6. Rename `Axle Count Test` to `Wheel-End Groups Test` from its Base column. Confirm the Registry, Template contract, Instance editor, and Base update immediately while the stored value remains `3`.
+7. Select the edit pencil in the Base value cell containing `3`, change it to `4`, and save. Confirm the Base cell updates immediately and `Tractor Test 69` now shows `4` for `Wheel-End Groups Test`.
+
+## 8. Prove CRUD persistence and constraints
+
+1. Edit the test Template definition, the Field definition, the Instance's ordinary values, and Notes. Relaunch and confirm persistence.
+2. Create a disposable Field attached to one Template, rename it, then remove its only Template membership. Confirm the impact review explains the last-use removal. After confirmation, verify the now-unused Field is pruned from the Registry automatically; do not run a separate Delete Field operation. Confirm History records both the membership removal and automatic pruning at the same workspace revision.
+3. Attempt to create a second Field named `Unit Number Test`. Confirm the operation is rejected and the original Field remains unchanged.
+4. Attempt to delete `Equipment Test Template` while it has a child Template. Confirm deletion is rejected without removing either Template.
+5. Attempt to delete `Tractor Test 69` while `Project Test One` links to it. Confirm referential protection blocks the deletion or requires an explicit resolution plan; it must never leave a dangling Link.
+6. Remove the Link value, then delete the now-unreferenced test Instance. Confirm the associated Template and Field definitions remain.
+
+## 9. Prove transaction rollback
+
+Before each rejected operation, note object counts and the latest History entry.
+
+1. Try to rename `Wheel-End Groups Test` to the already-used `Unit Number Test`.
+2. Confirm the operation reports the duplicate-name error.
+3. Confirm both Fields retain their prior names, Template contracts and Instance values are unchanged, object counts are unchanged, and no success audit entry was appended.
+4. Repeat with an invalid or cyclic parent change if that operation is exposed. Confirm no partial hierarchy change occurs.
+
+This proves failure rollback. Version 0.3.0 does not promise an undo button for a transaction that already committed successfully.
+
+## 10. Prove navigation and honest status
+
+1. Use every canonical label encountered above as a Link. Confirm Field names, Template names, Instance names, parent and child names, Base names, Link targets, breadcrumbs, table headers, table cells, and search results navigate when the referenced object exists.
+2. Press `Ctrl+K`, search by old and new names, and confirm only the current canonical name resolves.
+3. Exercise Back and Forward through at least five mixed object pages. Confirm routes remain valid after renames and keyboard focus moves to the destination heading.
+4. Run Governance or integrity audit only now. Confirm the result lists checks actually executed and measured counts. An empty or valid workspace may pass; the application must not display an invented claim before the run.
+5. Tab through the application. Confirm focus is visible, inline rename is keyboard-accessible, modal focus is contained, Escape cancels without mutation, and focus returns to the invoking control.
+
+## 11. Cleanup and recovery
+
+Close the application. Preserve the test workspace by renaming its version 3 database and companions:
+
+```powershell
+$appData = Join-Path $env:APPDATA 'com.bodeeangus.metadataknowledgesystem'
+$stamp = Get-Date -Format yyyyMMdd-HHmmss
+Get-ChildItem $appData -Filter 'metadata-knowledge-system-v3.sqlite3*' |
+  Rename-Item -NewName { "$($_.Name)-product-test-$stamp" }
+```
+
+Launch again and confirm a new workspace is empty. Restore a saved database only while the application is closed. Uninstalling the application is not a data-deletion or backup operation.
+
+## Known product-test limits
+
+- No Snapshot or Obsidian-vault importer is provided. This is intentional for the blank-first release.
+- Source attachments and their UI are absent. Attachment commands, binary storage, preview, checksums, and recovery journalling are not implemented.
+- The backend can serialise the workspace and complete audit history as JSON, but there is no export action in the interface yet. The History screen displays the latest 250 entries.
+- Bases are derived from hierarchy and effective Fields. Custom embedded or contextual Base configurations are not implemented.
+- There is no end-user undo for a successfully committed transaction.
+- A committed change refreshes the active window. There is no external sync, multi-window change subscription, or multi-user editing.
+- There is no automatic updater or code signing.
+- Backup automation and recovery verification remain separate release work.
+
+Record the exact route, operation, expected result, actual result, and whether a restart was required for every defect. A successful mutation that needs manual refresh or restart is a live-system failure, not a cosmetic inconvenience.

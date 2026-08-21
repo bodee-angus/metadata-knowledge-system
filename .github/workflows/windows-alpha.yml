@@ -1,4 +1,4 @@
-name: Windows Alpha Installer
+name: Windows Product-Test Installer
 
 on:
   pull_request:
@@ -25,7 +25,13 @@ jobs:
       - name: Install pinned renderer dependencies
         run: npm ci --ignore-scripts
 
-      - name: Run renderer domain tests
+      - name: Build browser preview
+        run: npm run build:preview
+
+      - name: Verify generated bundle is current
+        run: git diff --exit-code -- src/bundle.js
+
+      - name: Run workspace, navigation, privacy, and release tests
         run: npm test
 
       - name: Select stable Rust
@@ -47,19 +53,24 @@ jobs:
           Write-Host "Installer: $($installers[0].FullName)"
 
       - name: Stage a self-describing product-test bundle
+        id: release
         shell: pwsh
         run: |
           $version = node -p "require('./package.json').version"
           $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe")
-          $stage = "release/Metadata-Knowledge-System-Windows-Alpha-$version"
+          $artifactName = "Metadata-Knowledge-System-Windows-Product-Test-$version"
+          $stage = "release/$artifactName"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $installers[0].FullName $stage
           Copy-Item "docs/PRODUCT-TEST.md" $stage
+          Copy-Item "docs/ARCHITECTURE.md" $stage
           if (Test-Path "src-tauri/Cargo.lock") {
             Copy-Item "src-tauri/Cargo.lock" $stage
           }
           $hash = (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($installers[0].Name)" | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+          $npmLockHash = (Get-FileHash "package-lock.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $cargoLockHash = (Get-FileHash "src-tauri/Cargo.lock" -Algorithm SHA256).Hash.ToLowerInvariant()
           $sourceCommit = "${{ github.event.pull_request.head.sha }}"
           if ([string]::IsNullOrWhiteSpace($sourceCommit)) {
             $sourceCommit = $env:GITHUB_SHA
@@ -72,13 +83,27 @@ jobs:
             "Repository: https://github.com/$env:GITHUB_REPOSITORY"
             "Workflow run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
             "Run attempt: $env:GITHUB_RUN_ATTEMPT"
+            "Node: $(node --version)"
+            "Rust: $(rustc --version)"
+            "package-lock.json SHA-256: $npmLockHash"
+            "Cargo.lock SHA-256: $cargoLockHash"
             "Unsigned: true"
           ) | Set-Content "$stage/BUILD-PROVENANCE.txt" -Encoding utf8
+          @(
+            "Product: Metadata Knowledge System"
+            "Version: $version"
+            "Installer: $($installers[0].Name)"
+            "Workspace database: metadata-knowledge-system-v3.sqlite3"
+            "First-run content: 0 Templates; 0 Fields; 0 Instances"
+            "Snapshot or demonstration data bundled: false"
+          ) | Set-Content "$stage/RELEASE-MANIFEST.txt" -Encoding utf8
+          "artifact_name=$artifactName" | Add-Content $env:GITHUB_OUTPUT
+          "stage=$stage" | Add-Content $env:GITHUB_OUTPUT
 
       - name: Upload product-test installer
         uses: actions/upload-artifact@v4
         with:
-          name: Metadata-Knowledge-System-Windows-Alpha-0.2.1
-          path: release/Metadata-Knowledge-System-Windows-Alpha-0.2.1/*
+          name: ${{ steps.release.outputs.artifact_name }}
+          path: ${{ steps.release.outputs.stage }}/*
           if-no-files-found: error
           retention-days: 90

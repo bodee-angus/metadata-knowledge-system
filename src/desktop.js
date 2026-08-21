@@ -5,25 +5,24 @@ export function isDesktopRuntime() {
 }
 
 async function invoke(command, payload = {}) {
-  const invokeCommand = tauriInvoke();
-  if (!invokeCommand) return null;
-  return invokeCommand(command, payload);
+  const call = tauriInvoke();
+  if (!call) throw new Error("The persistent desktop repository is not available in this browser preview.");
+  return call(command, payload);
 }
 
-export function loadDesktopWorkspace() {
-  return invoke("bootstrap_workspace");
+/** Complete, canonical WorkspaceState. */
+export function loadWorkspace() {
+  return invoke("get_workspace_state");
 }
 
-export function persistInstanceValue(instanceId, fieldKey, value) {
-  return invoke("update_instance_value", { instanceId, fieldKey, value });
+/** Read-only impact calculation. No repository state changes. */
+export function previewWorkspaceOperation(operation) {
+  return invoke("preview_operation", { operation });
 }
 
-export function persistInstanceNotes(instanceId, notes) {
-  return invoke("update_instance_notes", { instanceId, notes });
-}
-
-export function persistCompletion(instanceId, completed) {
-  return invoke("set_instance_completion", { instanceId, completed });
+/** Optimistic transactional commit. Returns the complete refreshed WorkspaceState. */
+export function commitWorkspaceOperation(operation, expectedRevision) {
+  return invoke("commit_operation", { operation, expectedRevision });
 }
 
 export function requestIntegrityAudit() {

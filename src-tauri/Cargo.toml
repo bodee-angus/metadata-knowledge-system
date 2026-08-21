@@ -1,6 +1,6 @@
 [package]
 name = "metadata-knowledge-system"
-version = "0.2.1"
+version = "0.3.0"
 description = "Purpose-built desktop application for the Metadata Knowledge System"
 authors = ["BoDee Angus"]
 edition = "2021"

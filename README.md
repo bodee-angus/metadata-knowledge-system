@@ -1,80 +1,112 @@
 # Metadata Knowledge System Desktop
 
-This repository contains the first installable Windows alpha for a purpose-built Metadata Knowledge System application. It is a governed knowledge workspace, not a general Markdown editor.
+Metadata Knowledge System is a purpose-built Windows application for creating and operating a live, governed metadata system. It replaces the Obsidian editing surface with canonical Templates, Fields, Instances, Links, Bases, and transactional operations.
 
-All names, identifiers, dates, records, and source references included here are fictional. Personal workspaces, operational records, and source attachments are deliberately excluded from the repository.
+## Version 0.3.0
 
-![Metadata Knowledge System desktop prototype](assets/first-design.png)
+This product-test release begins completely empty:
 
-## Alpha 0.2.1
+- 0 Templates;
+- 0 Fields;
+- 0 Instances;
+- no imported Snapshot;
+- no fictional records or predefined ontology.
 
-This build provides one narrow but genuine end-to-end desktop workflow:
+The attached Snapshot informed the application's behavioural design only. None of its Templates or Instances are bundled. You create the system you want from inside the application.
 
-- The associated Template controls an Instance's Field identities and order. An Instance cannot rename, remove, insert, or reorder them.
-- Ordinary Field values, Notes, and completion decisions persist locally in SQLite through a Rust command boundary.
-- System Fields and Subtype Generating Fields are visible, read-only, canonical schema objects.
-- Editing a completed Instance reopens it for review, and every accepted desktop write creates an audit entry.
-- Template changes begin in a separate planning surface that shows an immutable impact plan. Execution of schema migrations is not enabled in this Alpha.
-- The current 47-Template definition hierarchy, 11 Prime Base collections, 16 loaded content Fields, and six universal System Fields are browsable.
-- Every structured reference rendered by the application uses the same typed navigation mechanism: Field names, Field Types, Field Roles, Templates, Bases, Instances, source Files, breadcrumbs, badges, table cells, and Link values.
-- Selecting a Field name opens its Registry page with its stable identifier, canonical definition, Type, Role, introducing Template, and the exact Template and Instance usage currently loaded.
-- Field names remain clickable in read-only metadata, editable rows, completion blockers, relationship panels, Template contracts, Base columns, and global search.
-- Back, forward, keyboard focus, collection filtering, and global search preserve the same object-route contract.
-- Governance reports only checks that were actually run against the local database.
+## Live-system behaviour
 
-The visible fixture contains one complete fictional Template and Instance plus ten fictional catalogue summaries needed to exercise Link navigation. A known fixture Link opens its stable fixture target. Newly typed Link text opens a clearly marked provisional target and receives no invented Template or Prime Type.
+Each Template, Field, and Instance has one stable internal ID and one canonical, editable name. Every place a name appears is a live view of that same object.
 
-This is not yet a production data store. Link values are still persisted as text rather than foreign-key target IDs, completion proves required-value presence rather than referential resolution, and the Snapshot/vault importer is not implemented. Those boundaries are intentional and visible in the product.
+For example, renaming a Field from its Registry page, a Template contract, an Instance property label, or a Base column performs the same transaction by Field ID. After the commit, every surface reloads the canonical state and displays the new name. Field values and navigation routes remain attached to the unchanged ID.
 
-## Install the Windows alpha
+The application provides:
 
-Open the latest successful **Windows Alpha Installer** workflow run and download `Metadata-Knowledge-System-Windows-Alpha-0.2.1`. The artifact contains:
+- empty-state onboarding and native creation flows;
+- a navigable Template hierarchy with inherited and direct Field contracts;
+- a global Field Registry with definitions, types, roles, and reverse usage;
+- Instance creation and typed value editing;
+- ID-backed single and ordered-list Links;
+- live Base tables with descendant Instances as rows, effective Fields as columns, and direct typed cell editing;
+- clickable structured labels, stable-ID routes, Back and Forward history, and `Ctrl+K` search;
+- review, impact, and confirmation for structural changes;
+- transactional SQLite persistence, referential restrictions, and audit history.
 
-- `Metadata Knowledge System_0.2.1_x64-setup.exe`
-- `PRODUCT-TEST.md`
-- `SHA256SUMS.txt`
-- `BUILD-PROVENANCE.txt`
+“Live” in 0.3.0 means every committed change refreshes every view in the active application window from the same canonical SQLite state. It does not yet mean cloud sync or an external multi-window change subscription.
 
-Extract the artifact and run the NSIS setup executable. The Alpha is unsigned, so Windows may display a SmartScreen warning. Verify the SHA-256 value and build provenance before continuing.
+## Install the Windows product test
 
-Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for the complete test and reset procedure.
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Metadata-Knowledge-System-Windows-Product-Test-0.3.0`. The artifact contains:
 
-## Browser design preview
+- the unsigned NSIS setup executable;
+- `PRODUCT-TEST.md`;
+- `ARCHITECTURE.md`;
+- `RELEASE-MANIFEST.txt`;
+- `SHA256SUMS.txt`;
+- `BUILD-PROVENANCE.txt`;
+- the exact `Cargo.lock` used for the build.
 
-The same renderer can run in a browser for interface work. Browser edits are temporary and labelled as demonstration state.
+Extract the artifact, verify its SHA-256 checksum, and run the setup executable. Windows may display a SmartScreen warning because the product-test build is not code-signed.
+
+Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for the clean-first-run, live-rename, persistence, relationship, Base, rollback, and upgrade-isolation tests.
+
+## Local data and Alpha isolation
+
+Version 0.3.0 stores its workspace at:
+
+```text
+%APPDATA%\com.bodeeangus.metadataknowledgesystem\metadata-knowledge-system-v3.sqlite3
+```
+
+It does not open the Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`. That earlier file remains untouched and recoverable. Back up the entire application-data directory before product testing or upgrading.
+
+## Browser preview
+
+The renderer can run without Tauri for interface development:
 
 ```bash
 npm ci
 npm start
 ```
 
-Then open `http://127.0.0.1:4173`.
+Then open `http://127.0.0.1:4173`. Browser-preview records are temporary and are clearly identified as non-persistent.
 
 ## Tests
 
+Run renderer, navigation, distribution, and packaging tests:
+
 ```bash
+npm ci
 npm test
 ```
 
-The test suite covers the Instance/Template edit boundary, completion-value checks, ordered-list canonicalisation, Field and object routes, System Field navigation, Base scope, Unicode and duplicate provisional targets, packaging settings, version consistency, and release provenance requirements. Rust repository tests run in the Windows workflow.
+Run the governed SQLite repository tests:
 
-## Desktop development
+```bash
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
 
-Install the stable Rust toolchain, Windows C++ build tools, Node.js 22, and the Tauri 2 prerequisites. Then run:
+Build the Windows installer on a configured Windows machine:
+
+```bash
+npm run tauri:build -- --bundles nsis -- --locked
+```
+
+The automated acceptance suite checks the empty-first contract, absence of former fixtures and Snapshot data, stable-ID rename propagation, CRUD persistence, foreign-key restrictions, transaction rollback, Base projections, honest audit status, package-version consistency, and locked release provenance.
+
+Current release gaps are explicit: source attachments are absent, the backend JSON export has no interface yet, custom contextual Base configurations are not available, committed operations have no undo action, and external sync, multi-window live events, automatic updates, and code signing are not implemented.
+
+## Development
+
+Install Node.js 22, the stable Rust toolchain, Windows C++ build tools, and the [Tauri 2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/). Then run:
 
 ```bash
 npm ci
 npm run tauri:dev
 ```
 
-Build the NSIS installer with:
-
-```bash
-npm run tauri:build -- --bundles nsis
-```
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the governing design and import boundary.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the canonical identity, propagation, transaction, and privacy contracts.
 
 ## Repository boundary
 
-Source code, tests, documentation, build workflows, and fictional fixtures belong here. Real workspace databases, vault Snapshots, Instances, attachments, credentials, exports, and backups must remain outside source control.
+Source code, tests, documentation, icons, and build workflows belong in GitHub. User Snapshots, Templates, Fields, Instances, SQLite databases, source documents, credentials, exports, and backups do not.
