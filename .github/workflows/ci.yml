@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  prototype:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build browser preview
+        run: npm run build:preview
+
+      - name: Run domain tests
+        run: npm test
+
+      - name: Verify generated bundle is current
+        run: git diff --exit-code -- src/bundle.js

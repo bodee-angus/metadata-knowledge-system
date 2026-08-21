@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Metadata Knowledge System</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="titlebar">
+        <div class="brand-mark" aria-label="Metadata Knowledge System">
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M16 2.8 27.3 9v14L16 29.2 4.7 23V9L16 2.8Z" />
+            <path d="m10.4 20.8 3.4-9.6 2.2 5.7 2.2-5.7 3.4 9.6" />
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <strong>Metadata Knowledge System</strong>
+          <span>Desktop prototype</span>
+        </div>
+        <button class="global-search" id="global-search" type="button">
+          <span class="icon" data-icon="search"></span>
+          <span>Search records, Templates, and Fields</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <div class="titlebar-actions">
+          <button class="icon-button" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme">
+            <span class="icon" data-icon="sun"></span>
+          </button>
+          <button class="icon-button" type="button" aria-label="Notifications" title="Notifications">
+            <span class="icon" data-icon="bell"></span>
+            <span class="notification-dot"></span>
+          </button>
+          <button class="avatar" type="button" aria-label="User profile">DU</button>
+        </div>
+        <div class="window-controls" aria-hidden="true">
+          <span>─</span><span>□</span><span>×</span>
+        </div>
+      </header>
+
+      <aside class="sidebar">
+        <nav class="primary-navigation" aria-label="Primary navigation">
+          <p class="nav-label">Workspace</p>
+          <button class="nav-item" data-view="home" type="button"><span class="icon" data-icon="home"></span><span>Overview</span></button>
+          <button class="nav-item active" data-view="record" type="button"><span class="icon" data-icon="database"></span><span>Instances</span><span class="count">96</span></button>
+          <button class="nav-item" data-view="templates" type="button"><span class="icon" data-icon="template"></span><span>Templates</span><span class="count">47</span></button>
+          <button class="nav-item" data-view="fields" type="button"><span class="icon" data-icon="fields"></span><span>Fields</span><span class="count">131</span></button>
+          <button class="nav-item" data-view="sources" type="button"><span class="icon" data-icon="file"></span><span>Sources</span></button>
+          <button class="nav-item" data-view="governance" type="button"><span class="icon" data-icon="shield"></span><span>Governance</span></button>
+        </nav>
+
+        <div class="prime-navigation">
+          <div class="nav-label-row">
+            <p class="nav-label">Prime types</p>
+            <button class="tiny-button" type="button" aria-label="Collapse Prime types">−</button>
+          </div>
+          <button class="prime-item active" type="button"><span class="prime-dot document"></span><span>Document</span><span>12</span></button>
+          <button class="prime-item" type="button"><span class="prime-dot entity"></span><span>Entity</span><span>25</span></button>
+          <button class="prime-item" type="button"><span class="prime-dot equipment"></span><span>Equipment</span><span>1</span></button>
+          <button class="prime-item" type="button"><span class="prime-dot location"></span><span>Location</span><span>38</span></button>
+          <button class="prime-item" type="button"><span class="prime-dot person"></span><span>Person</span><span>7</span></button>
+          <button class="prime-item" type="button"><span class="prime-dot project"></span><span>Project</span><span>0</span></button>
+          <button class="prime-item muted" type="button"><span class="icon" data-icon="more"></span><span>Five more types</span></button>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="health-row"><span class="health-pulse"></span><strong>System healthy</strong><span>All checks passed</span></div>
+          <button class="snapshot-button" data-view="governance" type="button">
+            <span class="icon" data-icon="refresh"></span>
+            <span><strong>Snapshot current</strong><small>Aug 20, 9:50 PM</small></span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <section class="content-panel" id="content-panel" aria-live="polite"></section>
+        <aside class="context-panel" id="context-panel"></aside>
+      </main>
+    </div>
+
+    <div class="modal-layer" id="modal-layer" hidden></div>
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+    <script src="./bundle.js"></script>
+  </body>
+</html>

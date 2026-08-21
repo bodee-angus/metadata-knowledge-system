@@ -1,0 +1,182 @@
+export class SchemaBoundaryError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SchemaBoundaryError";
+  }
+}
+
+export const FIELD_TYPES = Object.freeze({
+  CHECKBOX: "checkbox",
+  DATE: "date",
+  DATETIME: "datetime",
+  LINK: "link",
+  LINK_LIST: "linkList",
+  NUMBER: "number",
+  TEXT: "text",
+  TEXT_LIST: "textList",
+});
+
+const field = (key, options) => Object.freeze({ key, ...options });
+
+export const permitTemplate = Object.freeze({
+  id: "tpl-temporary-trip-permit",
+  name: "Temporary Trip Permit Template",
+  version: 1,
+  parent: "Freight Document Template",
+  element: "Document",
+  definition: "Represents a Freight Document issued by a transportation authority to temporarily identify or credential specified Equipment for a defined jurisdictional trip, route, weight, or validity period.",
+  fields: Object.freeze([
+    field("template", { name: "Template", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System" }),
+    field("templateVersion", { name: "Template Version", type: FIELD_TYPES.NUMBER, role: "System Field", origin: "Base Template", readOnly: true, group: "System" }),
+    field("parentTemplate", { name: "Parent Template", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System" }),
+    field("element", { name: "Element", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System" }),
+    field("createdBy", { name: "Created By", type: FIELD_TYPES.LINK, role: "System Field", origin: "Base Template", readOnly: true, group: "System" }),
+    field("completedNote", { name: "Completed Note", type: FIELD_TYPES.CHECKBOX, role: "System Field", origin: "Base Template", readOnly: true, group: "System" }),
+    field("documentDate", { name: "Document Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", required: true, group: "Provenance" }),
+    field("documentIssuer", { name: "Document Issuer", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", required: true, group: "Provenance" }),
+    field("acquisitionMethod", { name: "Acquisition Method", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Document Template", group: "Provenance" }),
+    field("documentType", { name: "Document Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Document Template", readOnly: true, group: "Classification" }),
+    field("project", { name: "Project", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Freight Document Template", required: true, group: "Relationships" }),
+    field("freightDocumentType", { name: "Freight Document Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Freight Document Template", readOnly: true, group: "Classification" }),
+    field("permitNumber", { name: "Permit Number", type: FIELD_TYPES.TEXT, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("effectiveDate", { name: "Effective Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("expirationDate", { name: "Expiration Date", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("carrier", { name: "Carrier", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("permittedEquipment", { name: "Permitted Equipment", type: FIELD_TYPES.LINK, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("permittedRoute", { name: "Permitted Route", type: FIELD_TYPES.LINK_LIST, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("declaredWeightPounds", { name: "Declared Weight Pounds", type: FIELD_TYPES.NUMBER, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("taxableMiles", { name: "Taxable Miles", type: FIELD_TYPES.NUMBER, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Permit" }),
+    field("transactions", { name: "Transactions", type: FIELD_TYPES.LINK_LIST, role: "Ordinary Field", origin: "Temporary Trip Permit Template", required: true, group: "Relationships" }),
+    field("temporaryTripPermitType", { name: "Temporary Trip Permit Type", type: FIELD_TYPES.LINK, role: "Subtype Generating Field", origin: "Temporary Trip Permit Template", group: "Classification" }),
+  ]),
+});
+
+export const permitInstance = Object.freeze({
+  id: "ins-demo-permit-tp10482",
+  name: "Northland Temporary Trip Permit TP 10482",
+  templateId: permitTemplate.id,
+  notes: "Fictional demonstration credential used to exercise governed Fields, source evidence, and completion checks.",
+  source: Object.freeze({
+    name: "Northland Temporary Trip Permit TP 10482.pdf",
+    kind: "PDF document",
+    size: "186 KB",
+  }),
+  values: Object.freeze({
+    template: "Temporary Trip Permit Template",
+    templateVersion: 1,
+    parentTemplate: "Freight Document Template",
+    element: "Document",
+    createdBy: "Demonstration User",
+    completedNote: false,
+    documentDate: "03-14-2026",
+    documentIssuer: "Northland Transport Authority",
+    acquisitionMethod: "Website Download",
+    documentType: "Freight Document",
+    project: "",
+    freightDocumentType: "Temporary Trip Permit",
+    permitNumber: "TP 10482",
+    effectiveDate: "03-14-2026",
+    expirationDate: "03-21-2026",
+    carrier: "Aster Freight Demonstration",
+    permittedEquipment: "Tractor 12 4581",
+    permittedRoute: Object.freeze(["East Border at Route 18", "North Border at Route 7"]),
+    declaredWeightPounds: 76000,
+    taxableMiles: 184,
+    transactions: Object.freeze([]),
+    temporaryTripPermitType: "",
+  }),
+});
+
+export const workspaceSummary = Object.freeze({
+  name: "Metadata Knowledge System",
+  generatedAt: "January 15, 2026 at 10:30 AM",
+  templates: 24,
+  instances: 64,
+  fields: 79,
+  primeTypes: 8,
+});
+
+export const recentRecords = Object.freeze([
+  { id: permitInstance.id, name: permitInstance.name, type: "Temporary Trip Permit", element: "Document", status: "Incomplete", modified: "Just now" },
+  { id: "ins-demo-tractor-12", name: "Tractor 12 4581", type: "Tractor", element: "Equipment", status: "Complete", modified: "18 min ago" },
+  { id: "ins-demo-authority", name: "Northland Transport Authority", type: "Government Agency", element: "Entity", status: "Complete", modified: "24 min ago" },
+  { id: "ins-demo-loadboard", name: "Example Loadboard", type: "Loadboard Vendor", element: "Entity", status: "Complete", modified: "Yesterday" },
+  { id: "ins-demo-carrier", name: "Aster Freight Demonstration", type: "Business Entity", element: "Entity", status: "Complete", modified: "Yesterday" },
+]);
+
+const clone = (value) => structuredClone(value);
+
+export function createRecordStore(template = permitTemplate, instance = permitInstance) {
+  const definitions = new Map(template.fields.map((entry) => [entry.key, entry]));
+  const state = {
+    name: instance.name,
+    notes: instance.notes,
+    values: clone(instance.values),
+  };
+
+  const requireField = (key) => {
+    const definition = definitions.get(key);
+    if (!definition) throw new SchemaBoundaryError(`Unknown Field: ${key}`);
+    return definition;
+  };
+
+  return {
+    template,
+    instance,
+    read() {
+      return clone(state);
+    },
+    updateValue(key, value) {
+      const definition = requireField(key);
+      if (
+        definition.readOnly ||
+        definition.role === "System Field" ||
+        definition.role === "Subtype Generating Field"
+      ) {
+        throw new SchemaBoundaryError(`${definition.name} is governed by the Template and cannot be edited from an Instance.`);
+      }
+      state.values[key] = clone(value);
+      return clone(state.values[key]);
+    },
+    updateNotes(value) {
+      state.notes = String(value ?? "");
+      return state.notes;
+    },
+    renameField() {
+      throw new SchemaBoundaryError("Field identity can only be changed through a planned Template migration.");
+    },
+    removeField() {
+      throw new SchemaBoundaryError("Fields can only be removed through a planned Template operation.");
+    },
+    reorderFields() {
+      throw new SchemaBoundaryError("Field order is inherited from the Template and cannot be changed from an Instance.");
+    },
+    validate() {
+      const missing = template.fields.filter((definition) => {
+        if (!definition.required) return false;
+        const value = state.values[definition.key];
+        return value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
+      });
+      return {
+        valid: missing.length === 0,
+        missing: missing.map((definition) => ({ key: definition.key, name: definition.name })),
+      };
+    },
+    planFieldAddition(input) {
+      const name = String(input?.name ?? "").trim();
+      const type = String(input?.type ?? "").trim();
+      const description = String(input?.description ?? "").trim();
+      if (!name || !type || !description) throw new SchemaBoundaryError("A Field plan requires a name, type, and definition.");
+      if (template.fields.some((definition) => definition.name.toLowerCase() === name.toLowerCase())) {
+        throw new SchemaBoundaryError(`Field already exists: ${name}`);
+      }
+      return Object.freeze({
+        operation: "Add Field",
+        template: template.name,
+        field: Object.freeze({ name, type, description }),
+        impact: Object.freeze({ templates: 1, instances: 1, bases: 1, completionResets: 1 }),
+        authorised: false,
+      });
+    },
+  };
+}
