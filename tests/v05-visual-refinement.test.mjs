@@ -22,17 +22,20 @@ test("appearance is application-wide, immediate, validated, and contrast-aware",
   assert.doesNotMatch(application, /workspace[^\n]{0,80}ACCENT_STORAGE_KEY|ACCENT_STORAGE_KEY[^\n]{0,80}workspace/i);
 });
 
-test("Template navigation uses connector rails and separate plus/minus junction controls", () => {
+test("Template navigation uses connector rails and quiet independent junction controls", () => {
   assert.match(index, /id="template-tree"[^>]*role="tree"/);
   assert.match(application, /tree-branch \$\{isLast \? "is-last"/);
   assert.match(application, /class="tree-node" role="treeitem"/);
   assert.match(application, /data-action="toggle-tree"[^>]*aria-expanded/);
-  assert.match(application, /\$\{open \? "-" : "\+"\}/);
+  assert.match(application, /class="tree-toggle"[^>]*data-action="toggle-tree"/);
+  assert.doesNotMatch(application, /\$\{open \? "-" : "\+"\}/);
   assert.match(application, /semanticName\("template", template, \{ className: `tree-link/);
   assert.match(styles, /\.tree-children > \.tree-branch::before/);
   assert.match(styles, /\.tree-children > \.tree-branch::after/);
   assert.match(styles, /\.tree-branch\.is-last::before[^}]*height:/);
   assert.match(styles, /\.tree-children::before/);
+  assert.match(styles, /\.tree-toggle > span[^}]*border-radius:\s*50%/);
+  assert.match(styles, /\.tree-toggle\[aria-expanded="true"\] > span/);
 });
 
 test("decorative object glyphs are removed from navigable names and chrome", () => {

@@ -1,10 +1,10 @@
-# Windows 0.5.0 product test
+# Clade 0.6.0 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Metadata-Knowledge-System-Windows-Product-Test-0.5.0` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.6.0` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Metadata Knowledge System_0.5.0_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.6.0_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,7 +23,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - version `0.5.0`;
+   - product `Clade` and version `0.6.0`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
    - managed files under `workspaces/<opaque-workspace-id>.attachments`;
@@ -38,7 +38,7 @@ The installer is unsigned. Windows may show SmartScreen; continue only when the 
 
 ## 2. Back up prior application data
 
-Close every Metadata Knowledge System window. In PowerShell:
+Close every Clade window. In PowerShell:
 
 ```powershell
 $appData = Join-Path $env:APPDATA 'com.bodeeangus.metadataknowledgesystem'
@@ -49,7 +49,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.5.0, note which of these files exist:
+Before installing 0.6.0, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -66,19 +66,19 @@ Do not delete or rename them for the upgrade test.
 If `workspace-catalog.json` exists:
 
 1. Before installation, record recognizable objects, values, Links, workspace names, and revisions in two workspaces.
-2. Install and launch 0.5.0.
+2. Install and launch Clade 0.6.0.
 3. Confirm both workspaces and all recorded metadata remain intact and isolated.
 4. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
 5. Close and relaunch. Confirm the migration is not repeated and no duplicate records or history entries appear.
 
-This proves the schema-v2-to-v3 migration preserves existing metadata while adding Link-target and attachment storage support.
+This proves migration through schema v4 preserves existing metadata while adding Link-target constraints, the Files Inbox, and immutable attachment ownership.
 
 ### Uncataloged 0.3 database
 
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch 0.5.0.
+2. Install and launch Clade 0.6.0.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. Close the application and confirm these now exist:
 
@@ -97,7 +97,7 @@ Stop on any missing backup, merged record set, duplicate record, broken Link, or
 
 ## 4. Prove the blank-workspace contract
 
-On a fresh installation, the initial workspace should already be blank. On an upgrade, create and activate a workspace named `0.5 Blank Acceptance`.
+On a fresh installation, the initial workspace should already be blank. On an upgrade, create and activate a workspace named `0.6 Blank Acceptance`.
 
 1. Confirm visible totals are exactly:
 
@@ -106,26 +106,29 @@ On a fresh installation, the initial workspace should already be blank. On an up
    | Templates | 0 |
    | Fields | 0 |
    | Instances | 0 |
-   | Archived attachments | 0 |
+   | Inbox files | 0 |
+   | Attachments | 0 |
 
-2. Open Templates, Bases, Fields, Instances, Archive, History, and `Ctrl+K` search. Confirm every collection is genuinely empty.
+2. Open Templates, Bases, Fields, Instances, Graph, Files, History, and `Ctrl+K` search. Confirm every collection is genuinely empty.
 3. Confirm no Snapshot-derived name, demonstration record, default Template, implicit universal Field, imported file, or preclassified object appears.
 4. Confirm the application does not claim the workspace is audited, healthy, synchronized, or passed before an integrity audit is run.
 5. Close and relaunch. Confirm the blank workspace remains active, empty, and persistent rather than being seeded.
 
 ## 5. Review appearance, readability, and the connector tree
 
-1. Review Overview, Templates, Bases, Fields, Instances, Archive, and History in both light and dark themes.
+1. Review Overview, Templates, Bases, Fields, Instances, Graph, Files, and History in both light and dark themes.
 2. Confirm primary and secondary text are comfortably readable, controls have consistent sizing, and no random diamond symbols are used as decoration.
 3. Open **Appearance**. Choose a markedly different accent with the colour well, then enter a valid hexadecimal colour manually.
 4. Confirm Links, selections, focus rings, and primary controls update immediately while warning, success, and danger colours retain their semantic meaning.
 5. Enter an invalid hex value. Confirm it is rejected clearly without corrupting the saved accent. Select **Reset**, then choose a nondefault accent for later persistence testing.
-6. Create the hierarchy from section 7, then return here. Confirm the sidebar tree shows continuous vertical spines and horizontal branch connectors rather than caret-shaped disclosure marks. Expand and collapse a branch with its plus/minus control.
+6. Create the hierarchy from section 7, then return here. Confirm the sidebar tree shows continuous vertical spines and horizontal branch connectors rather than caret-shaped disclosure marks. Expand and collapse a branch with its quiet circular junction control and the Left/Right arrow keys.
 7. Drag the sidebar's right edge. Then focus the separator and use Arrow Left, Arrow Right, Home, and End. Confirm bounded resizing works with pointer and keyboard.
 8. Restart. Confirm theme, accent, and sidebar width persist.
 9. Enable Windows reduced motion and confirm decorative transitions are suppressed without removing information.
 
 Treat tiny metadata, clipped actions, broken connectors, invisible focus, insufficient accent contrast, or an unusable sidebar as release-blocking defects.
+
+10. Collapse the right-side Inspector, navigate through several routes, and restart Clade. Confirm the Inspector stays collapsed application-wide. Expand it and confirm it shows only concise secondary metadata; it should disappear on a route with nothing useful to inspect.
 
 ## 6. Prove searchable selection everywhere
 
@@ -269,7 +272,34 @@ Then open Document Base and confirm:
 
 The outbound Link values are authoritative. There must be no separately editable backlink list on the target.
 
-## 13. Prove managed multi-attachments
+## 13. Prove the hardware-accelerated 3D Graph
+
+1. Open **Graph** with the disposable hierarchy and Instances created above. Confirm there is one node per current Template and Instance and no demonstration nodes.
+2. Confirm inheritance, Template-to-Instance governance, and populated Link relationships use visibly distinct edge styles or legend entries.
+3. Orbit, pan, and zoom. Confirm interaction remains fluid and the layout continues settling independently from the camera.
+4. Pause the simulation. Confirm node motion and continuous rendering stop while selection and camera controls remain coherent. Resume and then reset the layout.
+5. Search for a Template and an Instance, focus each result, select the node, and navigate directly to its canonical detail page.
+6. Select overlapping or nearby nodes and confirm hit testing chooses a visible node rather than navigating arbitrarily.
+7. Run Clade with GPU/WebGL2 disabled if practical. Confirm the Graph shows a clear hardware-support fallback and every non-Graph feature remains functional.
+8. Switch to a blank workspace. Confirm the Graph shows an honest empty state rather than fixture nodes.
+
+Treat a 2D canvas masquerading as 3D, CPU-only DOM-node animation, fixture data, broken direct navigation, or an unrecoverable WebGL failure as release-blocking.
+
+## 14. Prove the Files Inbox and native picker
+
+Prepare two disposable files outside Clade and record their hashes.
+
+1. Open **Files** and choose **Import files**. Confirm the ordinary native Windows file picker appears promptly and no PowerShell or command window flashes.
+2. Select both files. Confirm Clade copies them into Inbox while the originals remain byte-for-byte unchanged.
+3. Open and reveal one Inbox file. Confirm File Explorer resolves to the active workspace's opaque managed `inbox` directory.
+4. Attach that file to an existing Instance. Confirm it disappears from Inbox, appears once on that Instance, retains its stable file identity, and is not offered to another Instance.
+5. For the second Inbox file, choose **Create Instance**, select a Template, and complete creation. Confirm the new Instance exclusively owns the file.
+6. Import another disposable file, archive it while unassigned, restore it to Inbox, archive it again, cancel permanent deletion, then confirm deliberate permanent deletion removes only the managed copy.
+7. Switch workspaces and confirm neither Inbox names nor bytes appear in the other workspace.
+
+Stop on a console flash, delayed intermediary picker, modified external original, duplicate ownership, cross-workspace visibility, or permanent deletion without confirmation.
+
+## 15. Prove managed multi-attachments
 
 Prepare disposable valid files outside the application: one PNG or JPEG, one PDF, one MP3 or WAV, one MP4 or WebM, and one unsupported small file such as `.txt`. Record their names, sizes, and hashes.
 
@@ -284,10 +314,10 @@ Prepare disposable valid files outside the application: one PNG or JPEG, one PDF
 9. Confirm there is no “attach existing” or owner-reassignment picker. A managed attachment object must never appear as attachable to another Instance.
 10. Switch workspace. Confirm no attachment names, previews, archive rows, or target paths leak into the other workspace.
 
-## 14. Prove Archive, restore, and permanent deletion
+## 16. Prove Archive, restore, and permanent deletion
 
-1. Archive the disposable PDF from its Instance. Confirm it disappears from active attachments and appears in the global **Archive**.
-2. From Archive, confirm it can still be opened and shown in Explorer.
+1. Archive the disposable PDF from its Instance. Confirm it disappears from active attachments and appears in the **Archive** section of Files.
+2. From Files → Archive, confirm it can still be opened and shown in Explorer.
 3. Restore it. Confirm it returns to its original owning Instance and is not offered to another owner.
 4. Archive it again. Choose **Delete permanently** but cancel the confirmation. Confirm metadata and bytes remain recoverable.
 5. Confirm permanent deletion. Verify it disappears from Archive and its managed file no longer exists.
@@ -298,22 +328,22 @@ Prepare disposable valid files outside the application: one PNG or JPEG, one PDF
 
 Stop on missing bytes after import, cross-Instance attachment sharing, an Archive action that deletes immediately, restore to the wrong owner, or File Explorer resolving outside managed storage.
 
-## 15. Prove discrete workspace isolation and global appearance
+## 17. Prove discrete workspace isolation and global appearance
 
 1. Open the workspace manager. Confirm every workspace displays its own name, counts, revision, and active status.
 2. In the current acceptance workspace, create `Workspace Boundary Test` with definition `First workspace only.`
 3. Create and activate `Isolation Second`.
 4. Confirm it begins with 0 Templates, 0 Fields, 0 Instances, no attachments, empty History, and revision zero.
-5. Confirm nothing from the first workspace appears in navigation, search, Bases, embedded Bases, Archive, or Link targets.
+5. Confirm nothing from the first workspace appears in navigation, search, Graph, Bases, embedded Bases, Files, or Link targets.
 6. Create `Workspace Boundary Test` with definition `Second workspace only.` The same name may exist because uniqueness is workspace-local.
 7. Switch back with the searchable workspace picker. Confirm only the first definition and records appear.
-8. Confirm the accent colour, theme, and sidebar width remain as chosen; these are application-wide presentation preferences.
+8. Confirm the accent colour, theme, sidebar width, and Inspector state remain as chosen; these are application-wide presentation preferences.
 9. Rename `Isolation Second` to `Operations / West .. 2026`. Confirm its stable ID and storage paths do not change.
 10. Relaunch. Confirm the last active workspace and its data are restored.
 
 Any shared domain object, value, Link, attachment, History entry, revision, or search result is a release-blocking isolation failure.
 
-## 16. Prove governed workspace deletion
+## 18. Prove governed workspace deletion
 
 1. While `Operations / West .. 2026` is active, confirm its Delete action is blocked.
 2. Create `Deletion Test`, attach a disposable file to one of its disposable Instances, then switch away.
@@ -325,7 +355,7 @@ Any shared domain object, value, Link, attachment, History entry, revision, or s
 
 Do not delete the preserved 0.3 workspace during product testing.
 
-## 17. Prove CRUD constraints and rollback
+## 19. Prove CRUD constraints and rollback
 
 1. Edit a test Template definition, Field definition, Instance values, Notes, and attachment order. Relaunch and confirm persistence.
 2. Create a disposable Field attached to one Template, then remove its only membership. Confirm impact review explains automatic Registry pruning.
@@ -336,9 +366,9 @@ Do not delete the preserved 0.3 workspace during product testing.
 7. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
 8. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.5.0 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.6.0 does not provide end-user undo for an operation that already committed successfully.
 
-## 18. Prove navigation, accessibility, and honest status
+## 20. Prove navigation, accessibility, and honest status
 
 1. Follow Template, Field, Instance, parent, child, Base, Link-target, breadcrumb, table-header, allowed-target, embedded-Base, and search-result labels. Confirm each navigates by stable identity.
 2. Press `Ctrl+K`, search by old and new names, and confirm only current canonical names resolve.
@@ -347,7 +377,7 @@ This proves transaction rollback. Version 0.5.0 does not provide end-user undo f
 5. Use searchable pickers, inline rename, Field-introduction movement, attachment controls, workspace manager, sidebar separator, and Base value editor entirely by keyboard where the native Windows file dialog permits.
 6. Run the integrity audit only now. Confirm it lists checks actually executed, including attachment verification, and reports measured counts. It must not display invented success before the run.
 
-## 19. Cleanup and recovery
+## 21. Cleanup and recovery
 
 Archive and permanently delete only disposable attachment copies. Use the workspace manager to switch away from and delete only disposable workspaces created for this test. Preserve the original application-data backup and root-level 0.3 rollback database.
 

@@ -29,5 +29,5 @@ createServer((request, response) => {
   });
   createReadStream(candidate).pipe(response);
 }).listen(port, "127.0.0.1", () => {
-  console.log(`Metadata Knowledge System prototype: http://127.0.0.1:${port}`);
+  console.log(`Clade preview: http://127.0.0.1:${port}`);
 });

@@ -64,6 +64,48 @@ export function importAttachments(instanceId, expectedRevision) {
   return invoke("import_attachments", { instanceId, expectedRevision });
 }
 
+/** Copies one or more computer files into the active workspace Inbox without assigning an owner. */
+export function importInboxFiles(expectedWorkspaceId, expectedRevision) {
+  return invoke("import_inbox_files", { expectedWorkspaceId, expectedRevision });
+}
+
+/** Claims an Inbox file for exactly one Instance while preserving the managed file's stable ID. */
+export function attachInboxFile(fileId, instanceId, expectedWorkspaceId, expectedRevision) {
+  return invoke("attach_inbox_file", { fileId, instanceId, expectedWorkspaceId, expectedRevision });
+}
+
+/** Claims a selected batch atomically; either every file receives the owner or none do. */
+export function attachInboxFiles(fileIds, instanceId, expectedWorkspaceId, expectedRevision) {
+  return invoke("attach_inbox_files", { fileIds, instanceId, expectedWorkspaceId, expectedRevision });
+}
+
+export function archiveInboxFile(fileId, expectedWorkspaceId, expectedRevision) {
+  return invoke("archive_inbox_file", { fileId, expectedWorkspaceId, expectedRevision });
+}
+
+export function restoreInboxFile(fileId, expectedWorkspaceId, expectedRevision) {
+  return invoke("restore_inbox_file", { fileId, expectedWorkspaceId, expectedRevision });
+}
+
+export function permanentlyDeleteInboxFile(fileId, expectedWorkspaceId, expectedRevision) {
+  return invoke("permanently_delete_inbox_file", { fileId, expectedWorkspaceId, expectedRevision });
+}
+
+export function openInboxFile(fileId, expectedWorkspaceId) {
+  return invoke("open_inbox_file", { fileId, expectedWorkspaceId });
+}
+
+export function revealInboxFile(fileId, expectedWorkspaceId) {
+  return invoke("reveal_inbox_file", { fileId, expectedWorkspaceId });
+}
+
+export async function inboxFileUrl(fileId, expectedWorkspaceId) {
+  const path = await invoke("inbox_file_path", { fileId, expectedWorkspaceId });
+  const convert = window.__TAURI__?.core?.convertFileSrc;
+  if (typeof convert !== "function") throw new Error("The managed file renderer is unavailable.");
+  return convert(path);
+}
+
 /** Reorders the complete active or archived attachment list for one Instance. */
 export function reorderAttachments(instanceId, attachmentIds, status, expectedRevision) {
   return invoke("reorder_attachments", { instanceId, attachmentIds, status, expectedRevision });

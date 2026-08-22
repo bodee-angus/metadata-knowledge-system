@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <title>Metadata Knowledge System</title>
+    <title>Clade</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -13,9 +13,21 @@
         <div class="brand-cluster">
           <a class="brand" href="#/home" data-route>
             <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 40 40"><path d="M20 3.5 34 11.4v17.2L20 36.5 6 28.6V11.4L20 3.5Z"/><path d="M12.5 26 17 13l3 8 3-8 4.5 13"/></svg>
+              <svg viewBox="0 0 512 512">
+                <g fill="none" stroke="currentColor" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M240 100v312"/>
+                  <path d="M240 176h72c32 0 48-16 48-48"/>
+                  <path d="M240 256H124"/>
+                  <path d="M240 336h64c34 0 50 17 50 51"/>
+                </g>
+                <g fill="currentColor">
+                  <circle cx="360" cy="104" r="31"/>
+                  <circle cx="96" cy="256" r="32"/>
+                  <circle cx="354" cy="410" r="30"/>
+                </g>
+              </svg>
             </span>
-            <span><strong id="workspace-name">Metadata Knowledge System</strong><small id="runtime-label">Opening workspace</small></span>
+            <span><strong id="workspace-name">Clade</strong><small id="runtime-label">Opening workspace</small></span>
           </a>
           <button class="workspace-switcher-button" id="workspace-switcher" type="button" aria-haspopup="dialog" aria-label="Manage workspaces" title="Switch or manage workspaces"><span class="disclosure-icon" aria-hidden="true"></span></button>
         </div>
@@ -24,8 +36,9 @@
           <button class="icon-button" id="navigate-forward" type="button" aria-label="Go forward" title="Go forward"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8.25 5.5 4.5 4.5-4.5 4.5"/></svg></button>
         </div>
         <button class="global-search" id="global-search" type="button" aria-keyshortcuts="Control+K">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.75"/><path d="m12 12 4 4"/></svg><span>Find anything in this system</span><kbd>Ctrl K</kbd>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.75"/><path d="m12 12 4 4"/></svg><span>Find anything in Clade</span><kbd>Ctrl K</kbd>
         </button>
+        <button class="icon-button" id="inspector-button" type="button" aria-controls="context-panel" aria-expanded="true" aria-label="Toggle Inspector" title="Inspector"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="M12.5 3.5v13"/></svg></button>
         <button class="icon-button" id="appearance-button" type="button" aria-haspopup="dialog" aria-label="Open appearance settings" title="Appearance"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5h12M4 10h12M4 14.5h12"/><circle cx="7" cy="5.5" r="1.5"/><circle cx="13" cy="10" r="1.5"/><circle cx="8.5" cy="14.5" r="1.5"/></svg></button>
       </header>
 
@@ -37,12 +50,13 @@
           <a class="nav-item" href="#/bases" data-route data-view="bases"><span>Bases</span><span class="count" id="base-count">0</span></a>
           <a class="nav-item" href="#/fields" data-route data-view="fields"><span>Fields</span><span class="count" id="field-count">0</span></a>
           <a class="nav-item" href="#/instances" data-route data-view="instances"><span>Instances</span><span class="count" id="instance-count">0</span></a>
-          <a class="nav-item" href="#/archive" data-route data-view="archive"><span>Archive</span><span class="count" id="archive-count">0</span></a>
+          <a class="nav-item" href="#/graph" data-route data-view="graph"><span>Graph</span></a>
+          <a class="nav-item" href="#/files" data-route data-view="files"><span>Files</span><span class="count" id="file-count">0</span></a>
           <a class="nav-item" href="#/history" data-route data-view="history"><span>History</span></a>
         </nav>
 
         <section class="hierarchy-navigation" aria-labelledby="hierarchy-label">
-          <div class="nav-label-row"><p class="nav-label" id="hierarchy-label">Template hierarchy</p><button class="tiny-button" id="new-root-template" type="button" aria-label="Create root Template" title="Create root Template">+</button></div>
+          <div class="nav-label-row"><p class="nav-label" id="hierarchy-label">Template hierarchy</p><button class="tiny-button" id="new-root-template" type="button" aria-label="Create root Template" title="Create root Template"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg></button></div>
           <div id="template-tree" class="template-tree" role="tree" aria-label="Template hierarchy"></div>
         </section>
 
@@ -55,7 +69,7 @@
 
       <main class="workspace" id="workspace">
         <section class="content-panel" id="content-panel" aria-live="polite"></section>
-        <aside class="context-panel" id="context-panel" aria-label="Context"></aside>
+        <aside class="context-panel" id="context-panel" aria-label="Inspector"></aside>
       </main>
     </div>
     <div class="modal-layer" id="modal-layer" hidden></div>

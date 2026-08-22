@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use thiserror::Error;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Error)]
 pub enum RepositoryError {
@@ -37,6 +37,8 @@ pub struct WorkspaceSummary {
     pub instances: i64,
     pub attachments: i64,
     pub attachment_bytes: i64,
+    pub inbox_files: i64,
+    pub inbox_file_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,8 +97,24 @@ pub struct AttachmentRecord {
     pub id: String,
     pub instance_id: String,
     pub original_name: String,
-    /// The renderer never receives internal managed filenames. Native storage
-    /// resolves bytes exclusively through the stable attachment ID.
+    /// Canonical workspace state never serializes the managed filename.
+    /// Privileged file commands resolve it from the stable Attachment ID.
+    #[serde(skip_serializing)]
+    pub(crate) stored_name: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub checksum_sha256: String,
+    pub ordinal: i64,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxFileRecord {
+    pub id: String,
+    pub original_name: String,
     #[serde(skip_serializing)]
     pub(crate) stored_name: String,
     pub mime_type: String,
@@ -117,6 +135,8 @@ pub(crate) struct AttachmentInsert {
     pub size_bytes: i64,
     pub checksum_sha256: String,
 }
+
+pub(crate) type InboxFileInsert = AttachmentInsert;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,6 +160,7 @@ pub struct WorkspaceState {
     pub fields: Vec<FieldRecord>,
     pub instances: Vec<InstanceRecord>,
     pub attachments: Vec<AttachmentRecord>,
+    pub inbox_files: Vec<InboxFileRecord>,
     pub audit_entries: Vec<AuditEntry>,
 }
 
@@ -449,6 +470,10 @@ impl Repository {
         load_attachments(&self.connection)
     }
 
+    pub(crate) fn list_inbox_files(&self)->Result<Vec<InboxFileRecord>,RepositoryError>{
+        load_inbox_files(&self.connection)
+    }
+
     pub(crate) fn get_attachment(&self,attachment_id:&str)->Result<AttachmentRecord,RepositoryError>{
         validate_attachment_identity(attachment_id)?;
         self.connection.query_row(
@@ -466,10 +491,266 @@ impl Repository {
 
     pub(crate) fn attachment_totals(&self)->Result<(i64,i64),RepositoryError>{
         Ok(self.connection.query_row(
-            "SELECT COUNT(*),COALESCE(SUM(size_bytes),0) FROM attachments",
+            "SELECT
+               (SELECT COUNT(*) FROM attachments)+(SELECT COUNT(*) FROM inbox_files),
+               (SELECT COALESCE(SUM(size_bytes),0) FROM attachments)+
+               (SELECT COALESCE(SUM(size_bytes),0) FROM inbox_files)",
             [],
             |row|Ok((row.get(0)?,row.get(1)?)),
         )?)
+    }
+
+    pub(crate) fn validate_workspace_context(
+        &self,workspace_id:&str,expected_revision:i64
+    )->Result<(),RepositoryError>{
+        let stored_id:String=self.connection.query_row(
+            "SELECT id FROM workspace_meta WHERE singleton=1",[],|row|row.get(0)
+        )?;
+        if stored_id!=workspace_id{
+            return Err(RepositoryError::Governance(
+                "The requested workspace is no longer active. No file operation was performed.".to_string()
+            ));
+        }
+        ensure_expected_revision(&self.connection,expected_revision)
+    }
+
+    pub(crate) fn get_inbox_file(&self,file_id:&str)->Result<InboxFileRecord,RepositoryError>{
+        Self::inbox_file_record_on(&self.connection,file_id)
+    }
+
+    pub(crate) fn validate_inbox_file_claims(
+        &self,file_ids:&[String],workspace_id:&str,expected_revision:i64
+    )->Result<Vec<InboxFileRecord>,RepositoryError>{
+        self.validate_workspace_context(workspace_id,expected_revision)?;
+        if file_ids.is_empty(){
+            return Err(RepositoryError::Governance(
+                "Select at least one Inbox file to attach.".to_string()
+            ));
+        }
+        let mut unique=HashSet::with_capacity(file_ids.len());
+        let mut records=Vec::with_capacity(file_ids.len());
+        for file_id in file_ids{
+            if !unique.insert(file_id.as_str()){
+                return Err(RepositoryError::Governance(
+                    "An Inbox attachment selection contains a duplicate file identity.".to_string()
+                ));
+            }
+            let record=Self::inbox_file_record_on(&self.connection,file_id)?;
+            if record.status!="inbox"{
+                return Err(RepositoryError::Governance(format!(
+                    "Inbox file {} must be inbox before it can be attached.",record.original_name
+                )));
+            }
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    fn inbox_file_record_on(
+        connection:&Connection,file_id:&str
+    )->Result<InboxFileRecord,RepositoryError>{
+        validate_attachment_identity(file_id)?;
+        connection.query_row(
+            "SELECT id,original_name,stored_name,mime_type,size_bytes,checksum_sha256,
+                    ordinal,status,created_at,updated_at
+             FROM inbox_files WHERE id=?1",
+            [file_id],
+            |row|Ok(InboxFileRecord{
+                id:row.get(0)?,original_name:row.get(1)?,stored_name:row.get(2)?,mime_type:row.get(3)?,
+                size_bytes:row.get(4)?,checksum_sha256:row.get(5)?,ordinal:row.get(6)?,status:row.get(7)?,
+                created_at:row.get(8)?,updated_at:row.get(9)?,
+            }),
+        ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Inbox File ID: {file_id}")))
+    }
+
+    pub(crate) fn validate_inbox_import(
+        &self,workspace_id:&str,expected_revision:i64
+    )->Result<(),RepositoryError>{
+        self.validate_workspace_context(workspace_id,expected_revision)
+    }
+
+    pub(crate) fn insert_inbox_files(
+        &mut self,inserts:&[InboxFileInsert],workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,RepositoryError>{
+        if inserts.is_empty(){
+            return Err(RepositoryError::Governance("Choose at least one file for the Inbox.".to_string()));
+        }
+        self.validate_workspace_context(workspace_id,expected_revision)?;
+        let mut ids=HashSet::new();
+        let mut stored_names=HashSet::new();
+        for insert in inserts{
+            validate_attachment_insert(insert)?;
+            if !ids.insert(insert.id.as_str())||!stored_names.insert(insert.stored_name.as_str()){
+                return Err(RepositoryError::Governance("An Inbox import batch contains a duplicate stable identity.".to_string()));
+            }
+            let collision:i64=self.connection.query_row(
+                "SELECT
+                   (SELECT COUNT(*) FROM attachments WHERE id=?1 OR stored_name=?2)+
+                   (SELECT COUNT(*) FROM inbox_files WHERE id=?1 OR stored_name=?2)",
+                params![insert.id,insert.stored_name],|row|row.get(0)
+            )?;
+            if collision>0{
+                return Err(RepositoryError::Governance("A generated Inbox file identity is already in use.".to_string()));
+            }
+        }
+        let transaction=self.connection.transaction()?;
+        ensure_expected_workspace_context(&transaction,workspace_id,expected_revision)?;
+        let start:i64=transaction.query_row(
+            "SELECT COUNT(*) FROM inbox_files WHERE status='inbox'",[],|row|row.get(0)
+        )?;
+        for (index,insert) in inserts.iter().enumerate(){
+            transaction.execute(
+                "INSERT INTO inbox_files(
+                   id,original_name,stored_name,mime_type,size_bytes,checksum_sha256,ordinal,status
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,'inbox')",
+                params![insert.id,insert.original_name,insert.stored_name,insert.mime_type,
+                    insert.size_bytes,insert.checksum_sha256,start+index as i64],
+            )?;
+        }
+        let ids=inserts.iter().map(|insert|insert.id.clone()).collect::<Vec<_>>();
+        audit(&transaction,expected_revision+1,"importInboxFiles","inbox",None,
+            &format!("Imported {} managed file(s) into Inbox",inserts.len()),
+            json!({"fileIds":ids,"count":inserts.len()}))?;
+        finish_attachment_transaction(transaction,&self.database_path)
+    }
+
+    pub(crate) fn validate_inbox_file_transition(
+        &self,file_id:&str,expected_status:&str,workspace_id:&str,expected_revision:i64
+    )->Result<InboxFileRecord,RepositoryError>{
+        self.validate_workspace_context(workspace_id,expected_revision)?;
+        let record=self.get_inbox_file(file_id)?;
+        if record.status!=expected_status{
+            return Err(RepositoryError::Governance(format!(
+                "Inbox file must be {expected_status} before this operation."
+            )));
+        }
+        Ok(record)
+    }
+
+    pub(crate) fn attach_inbox_file(
+        &mut self,file_id:&str,instance_id:&str,workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,RepositoryError>{
+        self.attach_inbox_files(
+            &[file_id.to_string()],instance_id,workspace_id,expected_revision
+        )
+    }
+
+    pub(crate) fn attach_inbox_files(
+        &mut self,file_ids:&[String],instance_id:&str,workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,RepositoryError>{
+        let records=self.validate_inbox_file_claims(
+            file_ids,workspace_id,expected_revision
+        )?;
+        entity_reference(&self.connection,"instance",instance_id)?;
+        let transaction=self.connection.transaction()?;
+        ensure_expected_workspace_context(&transaction,workspace_id,expected_revision)?;
+        entity_reference(&transaction,"instance",instance_id)?;
+        for record in &records{
+            let current=Self::inbox_file_record_on(&transaction,&record.id)?;
+            if current.status!="inbox"||current.stored_name!=record.stored_name{
+                return Err(RepositoryError::Governance(
+                    "An Inbox file changed while the attachment batch was being prepared. No ownership was assigned.".to_string()
+                ));
+            }
+            let collision:i64=transaction.query_row(
+                "SELECT COUNT(*) FROM attachments WHERE id=?1 OR stored_name=?2",
+                params![record.id,record.stored_name],|row|row.get(0)
+            )?;
+            if collision>0{
+                return Err(RepositoryError::Governance(
+                    "An Inbox file identity is already attached. Ownership was not changed.".to_string()
+                ));
+            }
+        }
+        let first_ordinal:i64=transaction.query_row(
+            "SELECT COUNT(*) FROM attachments WHERE instance_id=?1 AND status='active'",
+            [instance_id],|row|row.get(0)
+        )?;
+        for (index,record) in records.iter().enumerate(){
+            let ordinal=first_ordinal.checked_add(index as i64).ok_or_else(||
+                RepositoryError::Governance("Attachment order is too large to extend safely.".to_string())
+            )?;
+            transaction.execute(
+                "INSERT INTO attachments(
+                   id,instance_id,original_name,stored_name,mime_type,size_bytes,checksum_sha256,ordinal,status,
+                   created_at,updated_at
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'active',?9,CURRENT_TIMESTAMP)",
+                params![record.id,instance_id,record.original_name,record.stored_name,record.mime_type,
+                    record.size_bytes,record.checksum_sha256,ordinal,record.created_at],
+            )?;
+            let deleted=transaction.execute(
+                "DELETE FROM inbox_files WHERE id=?1 AND status='inbox'",[&record.id]
+            )?;
+            if deleted!=1{
+                return Err(RepositoryError::Governance(
+                    "An Inbox file changed during batch attachment. No files were attached.".to_string()
+                ));
+            }
+        }
+        let remaining=inbox_file_ids_for(&transaction,"inbox")?;
+        write_inbox_file_order(&transaction,"inbox",&remaining)?;
+        transaction.execute("UPDATE instances SET updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
+        let original_names=records.iter().map(|record|record.original_name.clone()).collect::<Vec<_>>();
+        audit(&transaction,expected_revision+1,"attachInboxFiles","instance",Some(instance_id),
+            &format!("Attached {} Inbox file(s) to their immutable owning Instance",records.len()),
+            json!({"instanceId":instance_id,"fileIds":file_ids,"originalNames":original_names,
+                "count":records.len()}))?;
+        finish_attachment_transaction(transaction,&self.database_path)
+    }
+
+    pub(crate) fn set_inbox_file_status(
+        &mut self,file_id:&str,next_status:&str,workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,RepositoryError>{
+        validate_inbox_file_status(next_status)?;
+        self.validate_workspace_context(workspace_id,expected_revision)?;
+        let record=self.get_inbox_file(file_id)?;
+        let valid=matches!((record.status.as_str(),next_status),("inbox","archived")|("archived","inbox"));
+        if !valid{
+            return Err(RepositoryError::Governance(format!(
+                "Inbox file cannot move from {} to {next_status}.",record.status
+            )));
+        }
+        let transaction=self.connection.transaction()?;
+        ensure_expected_workspace_context(&transaction,workspace_id,expected_revision)?;
+        let destination_ordinal:i64=transaction.query_row(
+            "SELECT COUNT(*) FROM inbox_files WHERE status=?1",[next_status],|row|row.get(0)
+        )?;
+        let maximum_ordinal:i64=transaction.query_row(
+            "SELECT COALESCE(MAX(ordinal),-1) FROM inbox_files",[],|row|row.get(0)
+        )?;
+        let staging_ordinal=maximum_ordinal.checked_add(1_000_001).ok_or_else(||
+            RepositoryError::Governance("Inbox order is too large to rewrite safely.".to_string())
+        )?;
+        transaction.execute("UPDATE inbox_files SET ordinal=?1 WHERE id=?2",params![staging_ordinal,file_id])?;
+        transaction.execute(
+            "UPDATE inbox_files SET status=?1,ordinal=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?3",
+            params![next_status,destination_ordinal,file_id],
+        )?;
+        let source_order=inbox_file_ids_for(&transaction,&record.status)?;
+        write_inbox_file_order(&transaction,&record.status,&source_order)?;
+        let operation=if next_status=="archived"{"archiveInboxFile"}else{"restoreInboxFile"};
+        audit(&transaction,expected_revision+1,operation,"inboxFile",Some(file_id),
+            if next_status=="archived"{"Archived Inbox file"}else{"Restored Inbox file"},
+            json!({"originalName":record.original_name,"status":next_status}))?;
+        finish_attachment_transaction(transaction,&self.database_path)
+    }
+
+    pub(crate) fn delete_archived_inbox_file(
+        &mut self,file_id:&str,workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,RepositoryError>{
+        let record=self.validate_inbox_file_transition(
+            file_id,"archived",workspace_id,expected_revision
+        )?;
+        let transaction=self.connection.transaction()?;
+        ensure_expected_workspace_context(&transaction,workspace_id,expected_revision)?;
+        transaction.execute("DELETE FROM inbox_files WHERE id=?1 AND status='archived'",[file_id])?;
+        let remaining=inbox_file_ids_for(&transaction,"archived")?;
+        write_inbox_file_order(&transaction,"archived",&remaining)?;
+        audit(&transaction,expected_revision+1,"permanentlyDeleteInboxFile","inboxFile",Some(file_id),
+            "Permanently deleted an archived Inbox file",
+            json!({"originalName":record.original_name,"sizeBytes":record.size_bytes,
+                "checksumSha256":record.checksum_sha256}))?;
+        finish_attachment_transaction(transaction,&self.database_path)
     }
 
     pub(crate) fn validate_attachment_import(
@@ -523,8 +804,7 @@ impl Repository {
         audit(&transaction,expected_revision+1,"importAttachments","instance",Some(instance_id),
             &format!("Imported {} managed attachment(s)",inserts.len()),
             json!({"attachmentIds":ids,"count":inserts.len()}))?;
-        finish_attachment_transaction(transaction)?;
-        self.get_workspace_state()
+        finish_attachment_transaction(transaction,&self.database_path)
     }
 
     pub(crate) fn reorder_attachments(
@@ -545,8 +825,7 @@ impl Repository {
         transaction.execute("UPDATE instances SET updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
         audit(&transaction,expected_revision+1,"reorderAttachments","instance",Some(instance_id),
             "Reordered managed attachments",json!({"status":status,"attachmentIds":attachment_ids}))?;
-        finish_attachment_transaction(transaction)?;
-        self.get_workspace_state()
+        finish_attachment_transaction(transaction,&self.database_path)
     }
 
     pub(crate) fn set_attachment_status(
@@ -589,8 +868,7 @@ impl Repository {
         audit(&transaction,expected_revision+1,operation,"attachment",Some(attachment_id),
             if next_status=="archived"{"Archived managed attachment"}else{"Restored managed attachment"},
             json!({"instanceId":record.instance_id,"originalName":record.original_name,"status":next_status}))?;
-        finish_attachment_transaction(transaction)?;
-        self.get_workspace_state()
+        finish_attachment_transaction(transaction,&self.database_path)
     }
 
     pub(crate) fn delete_archived_attachment(
@@ -610,8 +888,7 @@ impl Repository {
         audit(&transaction,expected_revision+1,"permanentlyDeleteAttachment","attachment",Some(attachment_id),
             "Permanently deleted an archived managed attachment",
             json!({"instanceId":record.instance_id,"originalName":record.original_name,"sizeBytes":record.size_bytes,"checksumSha256":record.checksum_sha256}))?;
-        finish_attachment_transaction(transaction)?;
-        self.get_workspace_state()
+        finish_attachment_transaction(transaction,&self.database_path)
     }
 
     /// Folds committed WAL pages into the main database of a managed staging
@@ -769,6 +1046,42 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), RepositoryError> 
         transaction.commit()?;
         applied = 3;
     }
+    if applied < 4 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE inbox_files (
+               id TEXT PRIMARY KEY,
+               original_name TEXT NOT NULL,
+               stored_name TEXT NOT NULL UNIQUE,
+               mime_type TEXT NOT NULL,
+               size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+               checksum_sha256 TEXT NOT NULL CHECK (
+                 length(checksum_sha256) = 64 AND
+                 checksum_sha256 NOT GLOB '*[^0-9a-f]*'
+               ),
+               ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+               status TEXT NOT NULL DEFAULT 'inbox'
+                 CHECK (status IN ('inbox','archived')),
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               UNIQUE (status, ordinal)
+             );
+             CREATE INDEX idx_inbox_files_status_order
+               ON inbox_files(status,ordinal,id);
+             CREATE TRIGGER attachments_owner_immutable
+             BEFORE UPDATE OF instance_id ON attachments
+             WHEN NEW.instance_id <> OLD.instance_id
+             BEGIN
+               SELECT RAISE(ABORT,'Attachment ownership is immutable');
+             END;",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version,name) VALUES (4,'governed-file-inbox')",
+            [],
+        )?;
+        transaction.commit()?;
+        applied = 4;
+    }
     if applied != CURRENT_SCHEMA_VERSION {
         return Err(RepositoryError::Governance(format!(
             "Unsupported workspace schema version {applied}. Expected {CURRENT_SCHEMA_VERSION}."
@@ -794,6 +1107,20 @@ fn ensure_expected_revision(connection:&Connection,expected_revision:i64)->Resul
         )));
     }
     Ok(())
+}
+
+fn ensure_expected_workspace_context(
+    connection:&Connection,workspace_id:&str,expected_revision:i64
+)->Result<(),RepositoryError>{
+    let stored_id:String=connection.query_row(
+        "SELECT id FROM workspace_meta WHERE singleton=1",[],|row|row.get(0)
+    )?;
+    if stored_id!=workspace_id{
+        return Err(RepositoryError::Governance(
+            "The requested workspace is no longer active. No file operation was performed.".to_string()
+        ));
+    }
+    ensure_expected_revision(connection,expected_revision)
 }
 
 fn validate_attachment_identity(id:&str)->Result<(),RepositoryError>{
@@ -837,6 +1164,12 @@ fn validate_attachment_status(status:&str)->Result<(),RepositoryError>{
     }
 }
 
+fn validate_inbox_file_status(status:&str)->Result<(),RepositoryError>{
+    if matches!(status,"inbox"|"archived"){Ok(())}else{
+        Err(RepositoryError::Governance("Inbox file status must be inbox or archived.".to_string()))
+    }
+}
+
 fn attachment_ids_for(
     connection:&Connection,instance_id:&str,status:&str
 )->Result<Vec<String>,RepositoryError>{
@@ -845,6 +1178,18 @@ fn attachment_ids_for(
         "SELECT id FROM attachments WHERE instance_id=?1 AND status=?2 ORDER BY ordinal,id"
     )?;
     let rows=statement.query_map(params![instance_id,status],|row|row.get(0))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
+}
+
+fn inbox_file_ids_for(
+    connection:&Connection,status:&str
+)->Result<Vec<String>,RepositoryError>{
+    validate_inbox_file_status(status)?;
+    let mut statement=connection.prepare(
+        "SELECT id FROM inbox_files WHERE status=?1 ORDER BY ordinal,id"
+    )?;
+    let rows=statement.query_map([status],|row|row.get(0))?;
     let collected=rows.collect::<Result<Vec<_>,_>>()?;
     Ok(collected)
 }
@@ -891,14 +1236,50 @@ fn write_attachment_order(
     Ok(())
 }
 
-fn finish_attachment_transaction(transaction:Transaction<'_>)->Result<(),RepositoryError>{
+fn write_inbox_file_order(
+    transaction:&Transaction<'_>,status:&str,file_ids:&[String]
+)->Result<(),RepositoryError>{
+    let current=inbox_file_ids_for(transaction,status)?;
+    validate_exact_attachment_order(&current,file_ids)?;
+    if file_ids.is_empty(){return Ok(());}
+    let maximum:i64=transaction.query_row(
+        "SELECT COALESCE(MAX(ordinal),-1) FROM inbox_files WHERE status=?1",
+        [status],|row|row.get(0)
+    )?;
+    let offset=maximum
+        .checked_add(file_ids.len() as i64)
+        .and_then(|value|value.checked_add(1_000_001))
+        .ok_or_else(||RepositoryError::Governance(
+            "Inbox order is too large to rewrite safely.".to_string()
+        ))?;
+    transaction.execute(
+        "UPDATE inbox_files SET ordinal=ordinal+?1 WHERE status=?2",
+        params![offset,status],
+    )?;
+    for (ordinal,file_id) in file_ids.iter().enumerate(){
+        transaction.execute(
+            "UPDATE inbox_files SET ordinal=?1,updated_at=CURRENT_TIMESTAMP
+             WHERE id=?2 AND status=?3",
+            params![ordinal as i64,file_id,status],
+        )?;
+    }
+    Ok(())
+}
+
+fn finish_attachment_transaction(
+    transaction:Transaction<'_>,database_path:&str
+)->Result<WorkspaceState,RepositoryError>{
     validate_storage_integrity(&transaction)?;
     transaction.execute(
         "UPDATE workspace_meta SET revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE singleton=1",
         [],
     )?;
+    // Materialize the return value while the transaction is still open. This
+    // prevents a successful SQLite commit followed by a failed state reload
+    // from being mistaken for a failed commit by the filesystem coordinator.
+    let state=load_workspace_state(&transaction,database_path)?;
     transaction.commit()?;
-    Ok(())
+    Ok(state)
 }
 
 fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<WorkspaceState, RepositoryError> {
@@ -962,7 +1343,9 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
         });
     }
     let attachments=load_attachments(connection)?;
+    let inbox_files=load_inbox_files(connection)?;
     let attachment_bytes=attachments.iter().map(|attachment|attachment.size_bytes).sum();
+    let inbox_file_bytes=inbox_files.iter().map(|file|file.size_bytes).sum();
     let audit_entries=load_audit_entries(connection,Some(250))?;
     Ok(WorkspaceState {
         summary: WorkspaceSummary {
@@ -971,8 +1354,10 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
             instances:instances.len() as i64,
             attachments:attachments.len() as i64,
             attachment_bytes,
+            inbox_files:inbox_files.len() as i64,
+            inbox_file_bytes,
         },
-        workspace,templates,fields,instances,attachments,audit_entries,
+        workspace,templates,fields,instances,attachments,inbox_files,audit_entries,
     })
 }
 
@@ -989,6 +1374,22 @@ fn load_attachments(connection:&Connection)->Result<Vec<AttachmentRecord>,Reposi
         id:row.get(0)?,instance_id:row.get(1)?,original_name:row.get(2)?,stored_name:row.get(3)?,
         mime_type:row.get(4)?,size_bytes:row.get(5)?,checksum_sha256:row.get(6)?,ordinal:row.get(7)?,
         status:row.get(8)?,created_at:row.get(9)?,updated_at:row.get(10)?,
+    }))?;
+    let collected=rows.collect::<Result<Vec<_>,_>>()?;
+    Ok(collected)
+}
+
+fn load_inbox_files(connection:&Connection)->Result<Vec<InboxFileRecord>,RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT id,original_name,stored_name,mime_type,size_bytes,checksum_sha256,
+                ordinal,status,created_at,updated_at
+         FROM inbox_files
+         ORDER BY CASE status WHEN 'inbox' THEN 0 ELSE 1 END,ordinal,id"
+    )?;
+    let rows=statement.query_map([],|row|Ok(InboxFileRecord{
+        id:row.get(0)?,original_name:row.get(1)?,stored_name:row.get(2)?,mime_type:row.get(3)?,
+        size_bytes:row.get(4)?,checksum_sha256:row.get(5)?,ordinal:row.get(6)?,status:row.get(7)?,
+        created_at:row.get(8)?,updated_at:row.get(9)?,
     }))?;
     let collected=rows.collect::<Result<Vec<_>,_>>()?;
     Ok(collected)
@@ -2412,6 +2813,13 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
            FROM attachments GROUP BY instance_id,status
            HAVING max_ordinal<>count-1 OR distinct_ordinals<>count
          )",[],|row|row.get(0))?;
+    let inbox_order_errors:i64=connection.query_row(
+        "SELECT COUNT(*) FROM (
+           SELECT status,COUNT(*) count,COALESCE(MAX(ordinal),-1) max_ordinal,
+                  COUNT(DISTINCT ordinal) distinct_ordinals
+           FROM inbox_files GROUP BY status
+           HAVING max_ordinal<>count-1 OR distinct_ordinals<>count
+         )",[],|row|row.get(0))?;
     let mut attachment_metadata_errors=0;
     for attachment in load_attachments(connection)?{
         let status_valid=validate_attachment_status(&attachment.status).is_ok();
@@ -2427,6 +2835,32 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
             attachment_metadata_errors+=1;
         }
     }
+    let mut inbox_metadata_errors=0;
+    for file in load_inbox_files(connection)?{
+        let status_valid=validate_inbox_file_status(&file.status).is_ok();
+        let insert=AttachmentInsert{
+            id:file.id,
+            original_name:file.original_name,
+            stored_name:file.stored_name,
+            mime_type:file.mime_type,
+            size_bytes:file.size_bytes,
+            checksum_sha256:file.checksum_sha256,
+        };
+        if validate_attachment_insert(&insert).is_err()||!status_valid{
+            inbox_metadata_errors+=1;
+        }
+    }
+    let managed_identity_collisions:i64=connection.query_row(
+        "SELECT COUNT(*) FROM attachments attachment
+         JOIN inbox_files inbox
+           ON attachment.id=inbox.id OR attachment.stored_name=inbox.stored_name",
+        [],|row|row.get(0)
+    )?;
+    let immutable_owner_trigger:i64=connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type='trigger' AND name='attachments_owner_immutable'",
+        [],|row|row.get(0)
+    )?;
     let template_ids={let mut statement=connection.prepare("SELECT id FROM templates ORDER BY id")?;
         let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
         let collected=rows.collect::<Result<Vec<_>,_>>()?;
@@ -2510,6 +2944,11 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
         AuditCheck{name:"Typed values and resolved links".to_string(),valid:type_errors==0,detail:format!("{type_errors} typed storage violation(s)")},
         AuditCheck{name:"Attachment metadata and order".to_string(),valid:attachment_metadata_errors==0&&attachment_order_errors==0,
             detail:format!("{attachment_metadata_errors} invalid metadata record(s), {attachment_order_errors} non-contiguous attachment order group(s)")},
+        AuditCheck{name:"Inbox file metadata and order".to_string(),
+            valid:inbox_metadata_errors==0&&inbox_order_errors==0&&managed_identity_collisions==0,
+            detail:format!("{inbox_metadata_errors} invalid metadata record(s), {inbox_order_errors} non-contiguous Inbox order group(s), {managed_identity_collisions} cross-lifecycle identity collision(s)")},
+        AuditCheck{name:"Immutable attachment ownership".to_string(),valid:immutable_owner_trigger==1,
+            detail:format!("{immutable_owner_trigger} immutable-owner trigger(s) installed")},
         AuditCheck{name:"Derived completion consistency".to_string(),valid:completion_errors==0,
             detail:format!("{completion_errors} Instance(s) whose stored completion differs from their complete effective Field contract")},
     ];
@@ -2626,13 +3065,51 @@ mod tests{
             connection.query_row("SELECT MAX(version) FROM schema_migrations",[],|row|row.get(0)).unwrap(),
             connection.query_row("SELECT allowed_target_template_id FROM fields WHERE id='field_legacy'",[],|row|row.get(0)).unwrap(),
         );
-        assert_eq!(version,3);
+        assert_eq!(version,4);
         assert_eq!(target,None);
         let attachment_table:i64=connection.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='attachments'",
             [],|row|row.get(0)
         ).unwrap();
         assert_eq!(attachment_table,1);
+        let inbox_table:i64=connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='inbox_files'",
+            [],|row|row.get(0)
+        ).unwrap();
+        let immutable_owner_trigger:i64=connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='attachments_owner_immutable'",
+            [],|row|row.get(0)
+        ).unwrap();
+        assert_eq!((inbox_table,immutable_owner_trigger),(1,1));
+    }
+
+    #[test]
+    fn schema_three_to_four_migration_preserves_owned_attachments_and_adds_an_empty_inbox(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template=template(&mut repository,"Migrated Owner",None);
+        let owner=instance(&mut repository,&template,"Migrated Instance");
+        let insert=AttachmentInsert{
+            id:format!("attachment_{}","6".repeat(32)),original_name:"retained.pdf".to_string(),
+            stored_name:format!("attachment_{}.pdf","6".repeat(32)),mime_type:"application/pdf".to_string(),
+            size_bytes:8,checksum_sha256:"7".repeat(64),
+        };
+        let revision=repository.get_workspace_state().unwrap().workspace.revision;
+        repository.insert_attachments(&owner,std::slice::from_ref(&insert),revision).unwrap();
+        repository.connection.execute_batch(
+            "DROP TRIGGER attachments_owner_immutable;
+             DROP TABLE inbox_files;
+             DELETE FROM schema_migrations WHERE version=4;"
+        ).unwrap();
+        apply_migrations(&mut repository.connection).unwrap();
+        let state=repository.get_workspace_state().unwrap();
+        assert_eq!(state.attachments.len(),1);
+        assert_eq!(state.attachments[0].id,insert.id);
+        assert_eq!(state.attachments[0].instance_id,owner);
+        assert!(state.inbox_files.is_empty());
+        assert_eq!(repository.connection.query_row(
+            "SELECT MAX(version) FROM schema_migrations",[],|row|row.get::<_,i64>(0)
+        ).unwrap(),4);
+        assert!(repository.integrity_audit().unwrap().valid);
     }
 
     #[test]
@@ -3115,6 +3592,126 @@ mod tests{
         commit(&mut repository,Operation::UpdateInstance{instance_id:instance.clone(),name:Some("Reclassified Record".to_string()),notes:None,
             completed:None,template_id:Some(child.clone())});
         let record=repository.get_workspace_state().unwrap().instances.into_iter().find(|item|item.id==instance).unwrap();assert_eq!(record.template_id,child);
+    }
+
+    #[test]
+    fn inbox_files_are_unowned_archivable_claimed_once_and_keep_their_stable_identity(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template=template(&mut repository,"Inbox Owner",None);
+        let first_owner=instance(&mut repository,&template,"First Owner");
+        let second_owner=instance(&mut repository,&template,"Second Owner");
+        let workspace=repository.get_workspace_state().unwrap().workspace;
+        let insert=AttachmentInsert{
+            id:format!("attachment_{}","2".repeat(32)),
+            original_name:"incoming.pdf".to_string(),
+            stored_name:format!("attachment_{}.pdf","2".repeat(32)),
+            mime_type:"application/pdf".to_string(),size_bytes:11,checksum_sha256:"3".repeat(64),
+        };
+        let state=repository.insert_inbox_files(
+            std::slice::from_ref(&insert),&workspace.id,workspace.revision
+        ).unwrap();
+        assert_eq!(state.inbox_files.len(),1);
+        assert_eq!(state.inbox_files[0].status,"inbox");
+        assert_eq!(state.inbox_files[0].id,insert.id);
+        assert!(state.attachments.is_empty());
+
+        let state=repository.set_inbox_file_status(
+            &insert.id,"archived",&workspace.id,state.workspace.revision
+        ).unwrap();
+        assert_eq!(state.inbox_files[0].status,"archived");
+        let state=repository.set_inbox_file_status(
+            &insert.id,"inbox",&workspace.id,state.workspace.revision
+        ).unwrap();
+        let state=repository.attach_inbox_file(
+            &insert.id,&first_owner,&workspace.id,state.workspace.revision
+        ).unwrap();
+        assert!(state.inbox_files.is_empty());
+        assert_eq!(state.attachments[0].id,insert.id);
+        assert_eq!(state.attachments[0].instance_id,first_owner);
+        let ownership_change=repository.connection.execute(
+            "UPDATE attachments SET instance_id=?1 WHERE id=?2",
+            params![&second_owner,&insert.id],
+        );
+        assert!(ownership_change.is_err());
+        assert_eq!(repository.get_attachment(&insert.id).unwrap().instance_id,first_owner);
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn inbox_batch_claim_is_ordered_atomic_and_validates_every_identity_before_mutation(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template=template(&mut repository,"Batch Inbox Owner",None);
+        let owner=instance(&mut repository,&template,"Batch Owner");
+        let workspace=repository.get_workspace_state().unwrap().workspace;
+        let inserts=(0..3).map(|index|{
+            let token=match index{0=>'a',1=>'b',_=>'c'};
+            AttachmentInsert{
+                id:format!("attachment_{}",token.to_string().repeat(32)),
+                original_name:format!("batch-{index}.pdf"),
+                stored_name:format!("attachment_{}.pdf",token.to_string().repeat(32)),
+                mime_type:"application/pdf".to_string(),size_bytes:index+1,
+                checksum_sha256:token.to_string().repeat(64),
+            }
+        }).collect::<Vec<_>>();
+        let state=repository.insert_inbox_files(
+            &inserts,&workspace.id,workspace.revision
+        ).unwrap();
+        let unchanged_revision=state.workspace.revision;
+        let invalid=vec![
+            inserts[0].id.clone(),format!("attachment_{}","d".repeat(32)),
+        ];
+        assert!(repository.attach_inbox_files(
+            &invalid,&owner,&workspace.id,unchanged_revision
+        ).is_err());
+        assert_eq!(repository.get_workspace_state().unwrap().workspace.revision,unchanged_revision);
+        assert_eq!(repository.get_workspace_state().unwrap().inbox_files.len(),3);
+        assert!(repository.get_workspace_state().unwrap().attachments.is_empty());
+        assert!(repository.attach_inbox_files(
+            &[inserts[0].id.clone(),inserts[0].id.clone()],
+            &owner,&workspace.id,unchanged_revision
+        ).is_err());
+
+        let selected=vec![inserts[2].id.clone(),inserts[0].id.clone()];
+        let state=repository.attach_inbox_files(
+            &selected,&owner,&workspace.id,unchanged_revision
+        ).unwrap();
+        assert_eq!(
+            state.attachments.iter().map(|record|record.id.as_str()).collect::<Vec<_>>(),
+            selected.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        assert_eq!(state.attachments.iter().map(|record|record.ordinal).collect::<Vec<_>>(),vec![0,1]);
+        assert_eq!(state.inbox_files.len(),1);
+        assert_eq!(state.inbox_files[0].id,inserts[1].id);
+        assert_eq!(state.inbox_files[0].ordinal,0);
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn archived_inbox_files_delete_without_becoming_owned_and_context_mismatch_is_non_mutating(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let workspace=repository.get_workspace_state().unwrap().workspace;
+        let insert=AttachmentInsert{
+            id:format!("attachment_{}","4".repeat(32)),
+            original_name:"unclaimed.txt".to_string(),
+            stored_name:format!("attachment_{}.txt","4".repeat(32)),
+            mime_type:"text/plain".to_string(),size_bytes:4,checksum_sha256:"5".repeat(64),
+        };
+        assert!(repository.insert_inbox_files(
+            std::slice::from_ref(&insert),"workspace_ffffffffffffffffffffffffffffffff",workspace.revision
+        ).is_err());
+        assert_eq!(repository.get_workspace_state().unwrap().workspace.revision,workspace.revision);
+        let state=repository.insert_inbox_files(
+            std::slice::from_ref(&insert),&workspace.id,workspace.revision
+        ).unwrap();
+        let state=repository.set_inbox_file_status(
+            &insert.id,"archived",&workspace.id,state.workspace.revision
+        ).unwrap();
+        let state=repository.delete_archived_inbox_file(
+            &insert.id,&workspace.id,state.workspace.revision
+        ).unwrap();
+        assert!(state.inbox_files.is_empty());
+        assert!(state.attachments.is_empty());
+        assert!(repository.integrity_audit().unwrap().valid);
     }
 
     #[test]

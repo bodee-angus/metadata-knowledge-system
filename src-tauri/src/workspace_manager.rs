@@ -176,7 +176,11 @@ impl WorkspaceManager {
             attachment_storage.ensure_workspace(workspace_id).map_err(WorkspaceManagerError::Governance)?;
         }
         attachment_storage
-            .reconcile(&catalog.active_workspace_id, &repository.list_attachments()?)
+            .reconcile(
+                &catalog.active_workspace_id,
+                &repository.list_attachments()?,
+                &repository.list_inbox_files()?,
+            )
             .map_err(WorkspaceManagerError::Governance)?;
         Ok(Self {
             workspaces_directory,
@@ -190,6 +194,13 @@ impl WorkspaceManager {
     }
 
     pub fn get_workspace_state(&self) -> Result<WorkspaceState, WorkspaceManagerError> {
+        Ok(self.repository.get_workspace_state()?)
+    }
+
+    pub fn get_workspace_state_for_context(
+        &self,workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        self.repository.validate_workspace_context(workspace_id,expected_revision)?;
         Ok(self.repository.get_workspace_state()?)
     }
 
@@ -255,7 +266,11 @@ impl WorkspaceManager {
             )));
         }
         self.attachment_storage
-            .reconcile(workspace_id, &repository.list_attachments()?)
+            .reconcile(
+                workspace_id,
+                &repository.list_attachments()?,
+                &repository.list_inbox_files()?,
+            )
             .map_err(WorkspaceManagerError::Governance)?;
 
         let mut next_catalog = self.catalog.clone();
@@ -507,6 +522,184 @@ impl WorkspaceManager {
         }
     }
 
+    pub fn import_inbox_files_from_paths(
+        &mut self,
+        source_paths:Vec<PathBuf>,
+        expected_workspace_id:&str,
+        expected_revision:i64,
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        self.repository
+            .validate_inbox_import(expected_workspace_id,expected_revision)?;
+        let prepared=self.attachment_storage
+            .prepare_inbox_import(expected_workspace_id,&source_paths)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let inserts=prepared.records.iter().map(|record|AttachmentInsert{
+            id:record.id.clone(),
+            original_name:record.original_name.clone(),
+            stored_name:record.stored_name.clone(),
+            mime_type:record.mime_type.clone(),
+            size_bytes:record.size_bytes,
+            checksum_sha256:record.checksum_sha256.clone(),
+        }).collect::<Vec<_>>();
+        if let Err(error)=self.attachment_storage.publish_import(&prepared){
+            self.attachment_storage.rollback_import(&prepared);
+            return Err(WorkspaceManagerError::Governance(error));
+        }
+        match self.repository.insert_inbox_files(
+            &inserts,expected_workspace_id,expected_revision
+        ){
+            Ok(state)=>{
+                let _=self.attachment_storage.finish_import(&prepared);
+                Ok(state)
+            }
+            Err(error)=>{
+                self.attachment_storage.rollback_import(&prepared);
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn attach_inbox_file(
+        &mut self,file_id:&str,instance_id:&str,expected_workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        self.attach_inbox_files(
+            vec![file_id.to_string()],instance_id,expected_workspace_id,expected_revision
+        )
+    }
+
+    pub fn attach_inbox_files(
+        &mut self,file_ids:Vec<String>,instance_id:&str,
+        expected_workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        // Validate the entire ordered selection and its proposed owner before
+        // any managed byte moves. Repository validation is repeated inside the
+        // one SQLite ownership transaction.
+        let records=self.repository.validate_inbox_file_claims(
+            &file_ids,expected_workspace_id,expected_revision
+        )?;
+        // Resolve the proposed owner before moving managed bytes. The metadata
+        // transaction repeats this check, preserving the same fail-closed
+        // contract on both sides of the filesystem/SQLite boundary.
+        self.repository
+            .validate_attachment_import(instance_id,expected_revision)?;
+        self.attachment_storage.claim_inbox_files(expected_workspace_id,&records)
+            .map_err(WorkspaceManagerError::Governance)?;
+        match self.repository.attach_inbox_files(
+            &file_ids,instance_id,expected_workspace_id,expected_revision
+        ){
+            Ok(state)=>Ok(state),
+            Err(error)=>{
+                if let Err(rollback)=self.attachment_storage
+                    .rollback_inbox_claim_batch(expected_workspace_id,&records)
+                {
+                    return Err(WorkspaceManagerError::Governance(format!(
+                        "{error} The Inbox batch rollback also failed: {rollback}"
+                    )));
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn archive_inbox_file(
+        &mut self,file_id:&str,expected_workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        self.change_inbox_file_status(
+            file_id,"inbox","archived",expected_workspace_id,expected_revision
+        )
+    }
+
+    pub fn restore_inbox_file(
+        &mut self,file_id:&str,expected_workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        self.change_inbox_file_status(
+            file_id,"archived","inbox",expected_workspace_id,expected_revision
+        )
+    }
+
+    pub fn permanently_delete_inbox_file(
+        &mut self,file_id:&str,expected_workspace_id:&str,expected_revision:i64
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        let record=self.repository.validate_inbox_file_transition(
+            file_id,"archived",expected_workspace_id,expected_revision
+        )?;
+        let staged=self.attachment_storage
+            .stage_inbox_permanent_delete(expected_workspace_id,&record)
+            .map_err(WorkspaceManagerError::Governance)?;
+        match self.repository.delete_archived_inbox_file(
+            file_id,expected_workspace_id,expected_revision
+        ){
+            Ok(state)=>{
+                let _=self.attachment_storage.finish_permanent_delete(&staged);
+                Ok(state)
+            }
+            Err(error)=>{
+                if let Err(rollback)=self.attachment_storage.rollback_inbox_permanent_delete(
+                    expected_workspace_id,&record,&staged
+                ){
+                    return Err(WorkspaceManagerError::Governance(format!(
+                        "{error} The Inbox deletion rollback also failed: {rollback}"
+                    )));
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn inbox_file_path(
+        &self,file_id:&str,expected_workspace_id:&str
+    )->Result<PathBuf,WorkspaceManagerError>{
+        self.require_active_workspace_id(expected_workspace_id)?;
+        let record=self.repository.get_inbox_file(file_id)?;
+        self.attachment_storage.inbox_file_path(expected_workspace_id,&record)
+            .map_err(WorkspaceManagerError::Governance)
+    }
+
+    pub fn open_inbox_file(
+        &self,file_id:&str,expected_workspace_id:&str
+    )->Result<(),WorkspaceManagerError>{
+        let path=self.inbox_file_path(file_id,expected_workspace_id)?;
+        open_managed_file(&path).map_err(WorkspaceManagerError::Governance)
+    }
+
+    pub fn reveal_inbox_file(
+        &self,file_id:&str,expected_workspace_id:&str
+    )->Result<(),WorkspaceManagerError>{
+        let path=self.inbox_file_path(file_id,expected_workspace_id)?;
+        reveal_managed_file(&path).map_err(WorkspaceManagerError::Governance)
+    }
+
+    fn change_inbox_file_status(
+        &mut self,file_id:&str,expected_status:&str,next_status:&str,
+        expected_workspace_id:&str,expected_revision:i64,
+    )->Result<WorkspaceState,WorkspaceManagerError>{
+        let record=self.repository.validate_inbox_file_transition(
+            file_id,expected_status,expected_workspace_id,expected_revision
+        )?;
+        if next_status=="archived"{
+            self.attachment_storage.move_inbox_to_archive(expected_workspace_id,&record)
+                .map_err(WorkspaceManagerError::Governance)?;
+        }else{
+            self.attachment_storage.restore_inbox_from_archive(expected_workspace_id,&record)
+                .map_err(WorkspaceManagerError::Governance)?;
+        }
+        match self.repository.set_inbox_file_status(
+            file_id,next_status,expected_workspace_id,expected_revision
+        ){
+            Ok(state)=>Ok(state),
+            Err(error)=>{
+                if let Err(rollback)=self.attachment_storage.rollback_inbox_state_move(
+                    expected_workspace_id,&record,next_status
+                ){
+                    return Err(WorkspaceManagerError::Governance(format!(
+                        "{error} The Inbox state rollback also failed: {rollback}"
+                    )));
+                }
+                Err(error.into())
+            }
+        }
+    }
+
     pub fn reorder_attachments(
         &mut self,
         instance_id: &str,
@@ -630,15 +823,19 @@ impl WorkspaceManager {
     pub fn integrity_audit(&self) -> Result<AuditReport, WorkspaceManagerError> {
         let mut report = self.repository.integrity_audit()?;
         let attachments = self.repository.list_attachments()?;
+        let inbox_files = self.repository.list_inbox_files()?;
         let failures = self
             .attachment_storage
-            .deep_audit(&self.catalog.active_workspace_id, &attachments)
+            .deep_audit(&self.catalog.active_workspace_id, &attachments, &inbox_files)
             .map_err(WorkspaceManagerError::Governance)?;
         report.checks.push(AuditCheck {
             name: "Attachment files and checksums".to_string(),
             valid: failures.is_empty(),
             detail: if failures.is_empty() {
-                format!("{} managed attachment(s) verified", attachments.len())
+                format!(
+                    "{} owned attachment(s) and {} Inbox file(s) verified",
+                    attachments.len(),inbox_files.len()
+                )
             } else {
                 failures.join("; ")
             },
@@ -700,6 +897,16 @@ impl WorkspaceManager {
             return Err(WorkspaceManagerError::Governance(format!(
                 "Workspace {workspace_id} is not registered in this application."
             )));
+        }
+        Ok(())
+    }
+
+    fn require_active_workspace_id(&self,workspace_id:&str)->Result<(),WorkspaceManagerError>{
+        self.require_catalog_workspace(workspace_id)?;
+        if self.catalog.active_workspace_id!=workspace_id{
+            return Err(WorkspaceManagerError::Governance(
+                "The requested workspace is no longer active. No file path was disclosed.".to_string()
+            ));
         }
         Ok(())
     }
@@ -1400,50 +1607,6 @@ fn deletion_staging_path(database_path: &Path) -> Result<PathBuf, WorkspaceManag
     Ok(database_path.with_file_name(staged_name))
 }
 
-pub fn choose_attachment_files() -> Result<Vec<PathBuf>, WorkspaceManagerError> {
-    #[cfg(target_os = "windows")]
-    {
-        let script = r#"
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-Add-Type -AssemblyName System.Windows.Forms
-$dialog = New-Object System.Windows.Forms.OpenFileDialog
-$dialog.Multiselect = $true
-$dialog.CheckFileExists = $true
-$dialog.CheckPathExists = $true
-$dialog.Title = 'Attach files to this Instance'
-if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::Out.Write('[]')
-  exit 0
-}
-[Console]::Out.Write((ConvertTo-Json -InputObject @($dialog.FileNames) -Compress))
-"#;
-        let output = Command::new("powershell.exe")
-            .args(["-NoLogo", "-NoProfile", "-STA", "-NonInteractive", "-Command", script])
-            .output()?;
-        if !output.status.success() {
-            return Err(WorkspaceManagerError::Governance(
-                "The Windows file picker could not be opened.".to_string(),
-            ));
-        }
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        let paths = match value {
-            serde_json::Value::Array(values) => values
-                .into_iter()
-                .filter_map(|value| value.as_str().map(PathBuf::from))
-                .collect(),
-            serde_json::Value::String(path) => vec![PathBuf::from(path)],
-            _ => Vec::new(),
-        };
-        return Ok(paths);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err(WorkspaceManagerError::Governance(
-            "The native attachment picker is available in the Windows application.".to_string(),
-        ))
-    }
-}
-
 fn move_managed_directory(
     workspaces_directory: &Path,
     source: &Path,
@@ -2108,6 +2271,126 @@ mod tests {
             "Renamed Inline"
         );
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn inbox_file_lifecycle_preserves_identity_owner_and_workspace_boundaries(){
+        let directory=temporary_app_data("inbox-files");
+        let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
+        let first_workspace=manager.get_workspace_state().unwrap().workspace.id;
+        let template_id=create_template(&mut manager,"Inbox Owner");
+        let revision=manager.get_workspace_state().unwrap().workspace.revision;
+        let result=manager.commit_operation(
+            Operation::CreateInstance{
+                template_id,name:"Inbox Target".to_string(),notes:String::new(),
+            },revision,
+        ).unwrap();
+        let instance_id=result.state.instances[0].id.clone();
+        let source_claim=directory.join("claim.pdf");
+        let source_delete=directory.join("discard.txt");
+        fs::write(&source_claim,b"claim bytes").unwrap();
+        fs::write(&source_delete,b"discard bytes").unwrap();
+        let state=manager.import_inbox_files_from_paths(
+            vec![source_claim.clone(),source_delete.clone()],
+            &first_workspace,result.state.workspace.revision,
+        ).unwrap();
+        assert_eq!(state.inbox_files.len(),2);
+        assert!(state.attachments.is_empty());
+        assert_eq!(fs::read(&source_claim).unwrap(),b"claim bytes");
+        let claim_id=state.inbox_files.iter().find(|file|file.original_name=="claim.pdf").unwrap().id.clone();
+        let delete_id=state.inbox_files.iter().find(|file|file.original_name=="discard.txt").unwrap().id.clone();
+        let revision_after_import=state.workspace.revision;
+
+        // Cancellation returns the same context without mutation; stale or
+        // switched contexts are rejected rather than returning another workspace.
+        let cancelled=manager.get_workspace_state_for_context(
+            &first_workspace,revision_after_import
+        ).unwrap();
+        assert_eq!(cancelled.workspace.revision,revision_after_import);
+        assert!(manager.get_workspace_state_for_context(
+            &first_workspace,revision_after_import-1
+        ).is_err());
+
+        let second_workspace=manager.create_workspace("Inbox Isolation").unwrap().state.workspace.id;
+        assert!(manager.inbox_file_path(&claim_id,&first_workspace).is_err());
+        assert!(manager.inbox_file_path(&claim_id,&second_workspace).is_err());
+        manager.open_workspace(&first_workspace).unwrap();
+        assert!(manager.inbox_file_path(&claim_id,&first_workspace).unwrap().is_file());
+
+        let revision=manager.get_workspace_state().unwrap().workspace.revision;
+        let state=manager.archive_inbox_file(&delete_id,&first_workspace,revision).unwrap();
+        let archived_path=manager.inbox_file_path(&delete_id,&first_workspace).unwrap();
+        assert!(archived_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("inbox-archive")));
+        let state=manager.permanently_delete_inbox_file(
+            &delete_id,&first_workspace,state.workspace.revision
+        ).unwrap();
+        assert!(!archived_path.exists());
+
+        let state=manager.archive_inbox_file(
+            &claim_id,&first_workspace,state.workspace.revision
+        ).unwrap();
+        let state=manager.restore_inbox_file(
+            &claim_id,&first_workspace,state.workspace.revision
+        ).unwrap();
+        let state=manager.attach_inbox_file(
+            &claim_id,&instance_id,&first_workspace,state.workspace.revision
+        ).unwrap();
+        assert!(state.inbox_files.is_empty());
+        let attachment=state.attachments.iter().find(|item|item.id==claim_id).unwrap();
+        assert_eq!(attachment.instance_id,instance_id);
+        assert!(manager.attachment_file_path(&claim_id).unwrap().is_file());
+        assert!(manager.integrity_audit().unwrap().valid);
+        let _=fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn batch_inbox_claim_is_end_to_end_atomic_and_keeps_the_requested_order(){
+        let directory=temporary_app_data("batch-inbox-claim");
+        let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
+        let workspace_id=manager.get_workspace_state().unwrap().workspace.id;
+        let template_id=create_template(&mut manager,"Batch Claim Owner");
+        let revision=manager.get_workspace_state().unwrap().workspace.revision;
+        let result=manager.commit_operation(
+            Operation::CreateInstance{
+                template_id,name:"Batch Claim Target".to_string(),notes:String::new(),
+            },revision,
+        ).unwrap();
+        let instance_id=result.state.instances[0].id.clone();
+        let first=directory.join("first-claim.pdf");
+        let second=directory.join("second-claim.pdf");
+        fs::write(&first,b"first claim").unwrap();
+        fs::write(&second,b"second claim").unwrap();
+        let state=manager.import_inbox_files_from_paths(
+            vec![first,second],&workspace_id,result.state.workspace.revision
+        ).unwrap();
+        let first_id=state.inbox_files.iter()
+            .find(|file|file.original_name=="first-claim.pdf").unwrap().id.clone();
+        let second_id=state.inbox_files.iter()
+            .find(|file|file.original_name=="second-claim.pdf").unwrap().id.clone();
+        let unchanged_revision=state.workspace.revision;
+        assert!(manager.attach_inbox_files(
+            vec![first_id.clone(),format!("attachment_{}","f".repeat(32))],
+            &instance_id,&workspace_id,unchanged_revision
+        ).is_err());
+        let unchanged=manager.get_workspace_state().unwrap();
+        assert_eq!(unchanged.workspace.revision,unchanged_revision);
+        assert_eq!(unchanged.inbox_files.len(),2);
+        assert!(unchanged.attachments.is_empty());
+        assert!(manager.inbox_file_path(&first_id,&workspace_id).unwrap().is_file());
+
+        let requested=vec![second_id.clone(),first_id.clone()];
+        let state=manager.attach_inbox_files(
+            requested.clone(),&instance_id,&workspace_id,unchanged_revision
+        ).unwrap();
+        assert!(state.inbox_files.is_empty());
+        assert_eq!(
+            state.attachments.iter().map(|attachment|attachment.id.as_str()).collect::<Vec<_>>(),
+            requested.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        assert!(manager.attachment_file_path(&first_id).unwrap().is_file());
+        assert!(manager.attachment_file_path(&second_id).unwrap().is_file());
+        assert!(manager.integrity_audit().unwrap().valid);
+        let _=fs::remove_dir_all(directory);
     }
 
     #[test]

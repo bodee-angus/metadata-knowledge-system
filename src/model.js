@@ -82,12 +82,13 @@ export function emptyWorkspaceState(overrides = {}) {
     instances: [],
     values: [],
     attachments: [],
+    inboxFiles: [],
     sources: [],
     history: [],
     ...collectionOverrides,
     workspace: {
       id: "workspace-local",
-      name: "Metadata Knowledge System",
+      name: "Clade",
       revision: 0,
       databasePath: "",
       persistent: false,
@@ -226,6 +227,18 @@ export function normalizeWorkspaceState(input) {
     updatedAt: text(attachment.updatedAt ?? attachment.updated_at),
   })).filter((entry) => entry.id && entry.originalName && ["active", "archived"].includes(entry.status));
 
+  const inboxFiles = array(root.inboxFiles ?? root.inbox_files).map((file) => ({
+    id: text(file.id),
+    originalName: text(file.originalName ?? file.original_name ?? file.name),
+    mimeType: text(file.mimeType ?? file.mime_type ?? file.mime),
+    sizeBytes: Number(file.sizeBytes ?? file.size_bytes ?? file.size ?? 0),
+    checksumSha256: text(file.checksumSha256 ?? file.checksum_sha256 ?? file.checksum),
+    ordinal: Number(file.ordinal ?? file.position ?? 0),
+    status: text(file.status, "inbox").toLowerCase(),
+    createdAt: text(file.createdAt ?? file.created_at),
+    updatedAt: text(file.updatedAt ?? file.updated_at),
+  })).filter((entry) => entry.id && entry.originalName && ["inbox", "archived"].includes(entry.status));
+
   const history = array(root.auditEntries ?? root.history ?? root.auditLog ?? root.audit_log).map((entry, index) => ({
     id: String(entry.id ?? `history-${index}`),
     action: text(entry.action ?? entry.operation, "Change"),
@@ -238,7 +251,7 @@ export function normalizeWorkspaceState(input) {
   return emptyWorkspaceState({
     workspace: {
       id: text(rawWorkspace.id, "workspace-local"),
-      name: text(rawWorkspace.name, "Metadata Knowledge System"),
+      name: text(rawWorkspace.name, "Clade"),
       revision: Number(rawWorkspace.revision ?? root.revision ?? 0),
       databasePath: text(rawWorkspace.databasePath ?? rawWorkspace.database_path ?? root.databasePath),
       persistent: bool(rawWorkspace.persistent ?? root.persistent),
@@ -251,6 +264,7 @@ export function normalizeWorkspaceState(input) {
     instances,
     values,
     attachments,
+    inboxFiles,
     sources,
     history,
   });
@@ -265,6 +279,7 @@ export const indexWorkspace = (state) => ({
   fields: new Map(state.fields.map((entry) => [entry.id, entry])),
   instances: new Map(state.instances.map((entry) => [entry.id, entry])),
   attachments: new Map(state.attachments.map((entry) => [entry.id, entry])),
+  inboxFiles: new Map(state.inboxFiles.map((entry) => [entry.id, entry])),
   sources: new Map(state.sources.map((entry) => [entry.id, entry])),
 });
 

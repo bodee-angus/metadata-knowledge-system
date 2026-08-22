@@ -1,12 +1,13 @@
-# Metadata Knowledge System Desktop
+# Clade
 
-Metadata Knowledge System is a dedicated Windows application for creating and operating a live, governed metadata system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, attachments, and transactional operations.
+Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.5.0
+## Version 0.6.0
 
-Version 0.5.0 turns the application into a relational metadata workspace rather than a collection of forms:
+Version 0.6.0 establishes the Clade product identity and turns the application into a quieter, more complete relational workspace:
 
 - a more restrained Apple-inspired interface with readable secondary text, light and dark themes, and a configurable application-wide accent colour;
+- the monochrome Structural Rail mark, native Clade installer identity, and a collapsible metadata Inspector that stays out of the primary workflow;
 - a horizontally resizable sidebar and a collapsible Template tree drawn with conventional parent/child connector lines;
 - one keyboard-accessible searchable picker everywhere the user chooses from a list;
 - adaptive searchable dialogs that expand within the available viewport, reserve scrolling for long result lists, and return to their natural size when the picker closes;
@@ -17,7 +18,9 @@ Version 0.5.0 turns the application into a relational metadata workspace rather 
 - safe movement of a Field's direct introduction between Templates without losing populated values;
 - automatic Instance completion derived from the complete effective Field contract;
 - **Create Instance** on every Template detail page;
-- any number of exclusively owned managed attachments on every Instance, with inline media, Windows open/reveal controls, ordering, Archive, restore, and deliberate permanent deletion.
+- a first-class **Files** workspace with an unowned Inbox, owned attachments, and a recoverable Archive;
+- any number of exclusively owned managed attachments on every Instance, with inline media, Windows open/reveal controls, ordering, restore, and deliberate permanent deletion;
+- a hardware-accelerated WebGL2 **Graph** with live Template inheritance, Template-to-Instance governance, and Instance Link relationships.
 
 A fresh installation creates one blank workspace. Every newly created workspace also begins with exactly:
 
@@ -45,6 +48,7 @@ The application provides:
 - typed value editing and ID-backed single and ordered-list Links;
 - a workspace-wide grouped Instance index, live recursive Template Bases, and derived inbound relationship views;
 - clickable structured labels, stable-ID routes, Back and Forward history, and `Ctrl+K` search;
+- a searchable, navigable 3D force graph whose nodes and edges are projected from the same live workspace state;
 - impact review and confirmation for structural and destructive changes;
 - transactional SQLite persistence, referential restrictions, integrity checks, managed file storage, and audit history.
 
@@ -79,15 +83,27 @@ The global **Instances** destination applies the same pruning, exact-Template gr
 
 When an Instance is the actual target of one or more Link values, its detail page automatically shows nonempty embedded inbound Bases. These are grouped by the Template where the linking Field enters the source lineage, use the same recursive table behavior, combine multiple linking Fields from the same source branch, and deduplicate source Instances. The authoritative relationship remains the outbound Link value; no second backlink is stored or edited.
 
-## Managed attachments
+## Files and managed attachments
 
-Every Instance may own any number of attachments. Import uses the native Windows multi-file picker and copies each selected file into the active workspace's managed storage while leaving the original file untouched.
+The Files workspace restores the former To Sort concept as a governed Inbox. Import uses Tauri's native Windows multi-file picker, without a PowerShell or console intermediary, and copies each selected file into the active workspace's managed storage while leaving the original untouched.
+
+An Inbox file is unowned and may be opened, revealed in File Explorer, archived, attached to an existing Instance, or used while creating a new wrapper Instance. Claiming it is atomic: the same immutable file ID moves from Inbox to the chosen Instance and cannot then be offered to another Instance.
 
 Each managed attachment has one immutable owning Instance. It is not a shareable source object and cannot be attached or reassigned to another Instance. The application preserves the original filename, records size and SHA-256 checksum, and keeps an explicit display order.
 
 Instance pages render images, PDFs, audio, and video inline when supported. Other file types receive a fallback card. Every attachment can be opened in its Windows default application or revealed in File Explorer, and active attachments can be reordered.
 
 Removing an attachment from an Instance sends it to the application-wide **Archive**. Archived files remain owned and recoverable. They can be opened, revealed, restored to their owner, or permanently deleted after a separate confirmation. An Instance cannot be deleted while it owns active or archived attachments.
+
+## 3D knowledge graph
+
+Graph is a first-class workspace destination. It renders every current Template and Instance without fixture data, with three relationship families:
+
+- Template inheritance;
+- Template-to-Instance governance;
+- Instance-to-Instance Link and List of Links values.
+
+The view uses a WebGL2 renderer with a high-performance GPU preference and a deterministic damped force simulation. It supports orbit, pan, zoom, pause/resume, reset, search, focus, selection, hit testing, and direct navigation to the selected Template or Instance. If WebGL2 is unavailable, Clade shows a clear unsupported-hardware state rather than a broken canvas.
 
 ## Discrete workspaces
 
@@ -105,9 +121,9 @@ Deleting a workspace is blocked when it is active or is the final workspace. An 
 
 Theme, accent colour, and sidebar width are application presentation preferences and intentionally remain the same when switching workspaces. They are not workspace domain data.
 
-## Upgrade preservation and schema v3
+## Upgrade preservation and schema v4
 
-Version 0.5.0 uses workspace schema version 3. Existing managed workspaces are migrated transactionally to add Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
+Version 0.6.0 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
 
 On the first catalog-aware launch, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before current repository code opens them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
 
@@ -115,7 +131,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Metadata-Knowledge-System-Windows-Product-Test-0.5.0`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.0`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -125,9 +141,9 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Metadata Knowledge System_0.5.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
-Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, attachment, workspace-isolation, navigation, rollback, and accessibility tests.
+Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 
 ## Browser preview
 
@@ -149,7 +165,7 @@ npm ci
 npm test
 ```
 
-Run the governed SQLite, schema-v3, attachment-storage, and workspace-manager tests:
+Run the governed SQLite, schema-v4, managed-file-storage, and workspace-manager tests:
 
 ```bash
 cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -161,7 +177,7 @@ Build the Windows installer on a configured Windows machine:
 npm run tauri:build -- --bundles nsis -- --locked
 ```
 
-The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, nonempty inbound embedded Bases, attachment ownership and lifecycle, sidebar and accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v3 migration, package-version consistency, and locked release provenance.
+The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, nonempty inbound embedded Bases, Inbox and attachment ownership lifecycles, WebGL2 graph projection and simulation, sidebar/Inspector/accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v4 migration, package-version consistency, and locked release provenance.
 
 ## Current limits
 
@@ -182,7 +198,7 @@ npm ci
 npm run tauri:dev
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the identity, inheritance, relationship, completion, Base, attachment, transaction, workspace, migration, and privacy contracts.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the identity, inheritance, relationship, completion, Base, Files Inbox, attachment, Graph, transaction, workspace, migration, and privacy contracts.
 
 ## Repository boundary
 

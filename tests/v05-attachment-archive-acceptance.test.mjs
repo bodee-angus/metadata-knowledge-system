@@ -20,20 +20,38 @@ test("the desktop boundary exposes the exclusive managed-attachment lifecycle", 
   assert.doesNotMatch(desktop, /assignAttachment|attachExisting|moveAttachmentToInstance/);
 });
 
-test("Archive is a first-class application-wide destination", () => {
-  assert.match(index, /href="#\/archive"[^>]*data-view="archive"/);
-  assert.match(index, /id="archive-count"/);
-  assert.match(navigation, /workspaceViews = new Set\(\[[^\]]*"archive"/);
-  assert.match(navigation, /archive: "Archive"/);
-  assert.match(application, /archive: renderArchive/);
-  assert.match(application, /#archive-count/);
+test("Files is a first-class application-wide destination with an Inbox and Archive", () => {
+  assert.match(index, /href="#\/files"[^>]*data-view="files"/);
+  assert.match(index, /id="file-count"/);
+  assert.match(navigation, /workspaceViews = new Set\(\[[^\]]*"files"/);
+  assert.match(navigation, /files: "Files"/);
+  assert.match(application, /files: renderFiles/);
+  assert.match(application, /#file-count/);
+  assert.match(application, /function renderFiles\(/);
+  assert.match(application, />Inbox</);
+  assert.match(application, />Attached</);
+  assert.match(application, />Archive</);
+});
+
+test("the desktop boundary exposes workspace-scoped unowned Inbox files", () => {
+  assert.match(desktop, /export function importInboxFiles\(expectedWorkspaceId, expectedRevision\)/);
+  assert.match(desktop, /invoke\("import_inbox_files", \{ expectedWorkspaceId, expectedRevision \}\)/);
+  assert.match(desktop, /export function attachInboxFile\(fileId, instanceId, expectedWorkspaceId, expectedRevision\)/);
+  assert.match(desktop, /invoke\("attach_inbox_file", \{ fileId, instanceId, expectedWorkspaceId, expectedRevision \}\)/);
+  assert.match(desktop, /archive_inbox_file/);
+  assert.match(desktop, /restore_inbox_file/);
+  assert.match(desktop, /permanently_delete_inbox_file/);
+  assert.match(desktop, /open_inbox_file/);
+  assert.match(desktop, /reveal_inbox_file/);
+  assert.match(desktop, /inbox_file_path/);
 });
 
 test("every Instance can import and render any number of owned attachments", () => {
   assert.match(application, /importAttachments/);
   assert.match(application, /function attachmentsForInstance\(instanceId, status = "active"\)[\s\S]*entry\.instanceId === instanceId && entry\.status === status/);
   assert.match(application, /renderInstanceDetail[\s\S]*renderAttachments\(instance\)/);
-  assert.match(application, /button\("Add attachments", "import-attachments"/);
+  assert.match(application, /button\("Import from Computer", "import-attachments"/);
+  assert.match(application, /button\("Choose from Inbox", "choose-inbox-files"/);
   assert.match(application, /attachmentFileUrl\(/);
   assert.match(application, /const mime = attachment\.mimeType\.toLowerCase\(\)/);
   assert.match(application, /mime\.startsWith\(["']image\//);
@@ -60,13 +78,14 @@ test("active attachment controls support order, archive, native open, and Explor
 });
 
 test("the Archive offers restoration and confirmed permanent deletion without sharing files", () => {
-  assert.match(application, /function renderArchive\(/);
+  assert.match(application, /function renderFiles\(/);
   assert.match(application, /state\.attachments\.filter\([^\n]*status[^\n]*archived/);
   assert.match(application, /restoreAttachment/);
   assert.match(application, /permanentlyDeleteAttachment/);
-  assert.match(application, /button\("Restore", "restore-attachment"/);
-  assert.match(application, /button\("Delete permanently", "review-permanent-attachment-delete"/);
+  assert.match(application, /button\("Restore", owned \? "restore-attachment" : "restore-inbox-file"/);
+  assert.match(application, /button\("Delete permanently", owned \? "review-permanent-attachment-delete" : "review-permanent-inbox-delete"/);
   assert.match(application, /button\("Delete permanently", "confirm-permanent-attachment-delete"/);
+  assert.match(application, /button\("Delete permanently", "confirm-permanent-inbox-delete"/);
   assert.match(application, /permanent(?:ly)? delete|cannot be undone/i);
   assert.match(application, /semanticName\("instance"/);
   assert.doesNotMatch(application, /attach-existing|share-attachment/);

@@ -31,11 +31,17 @@ jobs:
       - name: Verify generated bundle is current
         run: git diff --exit-code -- src/bundle.js
 
-      - name: Run workspace, navigation, privacy, and release tests
-        run: npm test
-
       - name: Select stable Rust
         run: rustup default stable
+
+      # Dependency-bootstrap step for the 0.6.0 pull-request build. The
+      # generated lockfile is included in the artifact and committed before
+      # the final locked release run.
+      - name: Resolve the 0.6 Rust dependency lock
+        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+
+      - name: Run workspace, navigation, privacy, and release tests
+        run: npm test
 
       - name: Run governed repository tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -58,7 +64,7 @@ jobs:
         run: |
           $version = node -p "require('./package.json').version"
           $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe")
-          $artifactName = "Metadata-Knowledge-System-Windows-Product-Test-$version"
+          $artifactName = "Clade-Windows-Product-Test-$version"
           $stage = "release/$artifactName"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $installers[0].FullName $stage
@@ -77,7 +83,7 @@ jobs:
             $sourceCommit = $env:GITHUB_SHA
           }
           @(
-            "Product: Metadata Knowledge System"
+            "Product: Clade"
             "Version: $version"
             "Source commit: $sourceCommit"
             "Build ref commit: $env:GITHUB_SHA"
@@ -94,19 +100,19 @@ jobs:
             "Unsigned: true"
           ) | Set-Content "$stage/BUILD-PROVENANCE.txt" -Encoding utf8
           @(
-            "Product: Metadata Knowledge System"
+            "Product: Clade"
             "Version: $version"
             "Installer: $($installers[0].Name)"
             "Workspace catalog: workspace-catalog.json"
             "Workspace databases: workspaces/<opaque-workspace-id>.sqlite3"
-            "Managed attachments: workspaces/<opaque-workspace-id>.attachments"
+            "Managed files: workspaces/<opaque-workspace-id>.attachments"
             "Fresh or newly created workspace content: 0 Templates; 0 Fields; 0 Instances"
             "Legacy 0.3 workspace: copied into one isolated catalog workspace when present"
             "Legacy 0.3 rollback backup retained byte-for-byte when present: metadata-knowledge-system-v3.sqlite3"
             "Data shared between workspaces: false"
             "Snapshot or demonstration data bundled: false"
             "Attachment ownership shared between Instances: false"
-            "Interface: Apple-inspired native system visual language; searchable selectors; resizable connector tree; global accent; recursive and embedded Bases"
+            "Interface: Apple-inspired native system visual language; searchable selectors; resizable connector tree; collapsible Inspector; global accent; recursive and embedded Bases; Files Inbox; WebGL2 Graph"
           ) | Set-Content "$stage/RELEASE-MANIFEST.txt" -Encoding utf8
           "artifact_name=$artifactName" | Add-Content $env:GITHUB_OUTPUT
           "stage=$stage" | Add-Content $env:GITHUB_OUTPUT

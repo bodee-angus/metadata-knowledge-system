@@ -3,11 +3,12 @@ mod repository;
 mod workspace_manager;
 
 use repository::{AuditReport, ImpactPreview, Operation, OperationResult, WorkspaceState};
+use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 use workspace_manager::{
-    choose_attachment_files, WorkspaceCatalog, WorkspaceDeletePreview, WorkspaceLifecycleResult,
-    WorkspaceManager,
+    WorkspaceCatalog, WorkspaceDeletePreview, WorkspaceLifecycleResult, WorkspaceManager,
 };
 
 struct AppState {
@@ -16,6 +17,21 @@ struct AppState {
 
 fn lock_error() -> String {
     "The local workspace lock was poisoned.".to_string()
+}
+
+fn pick_managed_files(window: &WebviewWindow) -> Result<Vec<PathBuf>, String> {
+    window
+        .dialog()
+        .file()
+        .blocking_pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|path| {
+            path.into_path().map_err(|error| {
+                format!("The selected native file path is unavailable: {error}")
+            })
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -122,21 +138,140 @@ fn export_workspace_json(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command(rename_all = "camelCase")]
-fn import_attachments(
+async fn import_attachments(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     instance_id: String,
     expected_revision: i64,
 ) -> Result<WorkspaceState, String> {
-    // Selection occurs before taking the repository mutex so cancelling or
-    // leaving the Windows picker open never blocks other read-only commands.
-    let paths = choose_attachment_files().map_err(|error| error.to_string())?;
+    // Capture and validate the active workspace before showing the picker,
+    // then release the mutex so an open Windows dialog never blocks commands.
+    // The same context is validated again after the dialog closes.
+    let expected_workspace_id = {
+        let manager = state.manager.lock().map_err(|_| lock_error())?;
+        let workspace_id = manager
+            .get_workspace_state()
+            .map_err(|error| error.to_string())?
+            .workspace
+            .id;
+        manager
+            .get_workspace_state_for_context(&workspace_id, expected_revision)
+            .map_err(|error| error.to_string())?;
+        workspace_id
+    };
+    let paths = pick_managed_files(&window)?;
     let mut manager = state.manager.lock().map_err(|_| lock_error())?;
     if paths.is_empty() {
-        return manager.get_workspace_state().map_err(|error| error.to_string());
+        return manager
+            .get_workspace_state_for_context(&expected_workspace_id, expected_revision)
+            .map_err(|error| error.to_string());
     }
+    manager
+        .get_workspace_state_for_context(&expected_workspace_id, expected_revision)
+        .map_err(|error| error.to_string())?;
     manager
         .import_attachments_from_paths(&instance_id, paths, expected_revision)
         .map_err(|error| error.to_string())
+}
+
+
+#[tauri::command(rename_all = "camelCase")]
+async fn import_inbox_files(
+    window:WebviewWindow,
+    state:State<'_,AppState>,
+    expected_workspace_id:String,
+    expected_revision:i64,
+)->Result<WorkspaceState,String>{
+    let paths=pick_managed_files(&window)?;
+    let mut manager=state.manager.lock().map_err(|_|lock_error())?;
+    if paths.is_empty(){
+        return manager.get_workspace_state_for_context(
+            &expected_workspace_id,expected_revision
+        ).map_err(|error|error.to_string());
+    }
+    manager.import_inbox_files_from_paths(
+        paths,&expected_workspace_id,expected_revision
+    ).map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn attach_inbox_file(
+    state:State<'_,AppState>,file_id:String,instance_id:String,
+    expected_workspace_id:String,expected_revision:i64,
+)->Result<WorkspaceState,String>{
+    let mut manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.attach_inbox_file(
+        &file_id,&instance_id,&expected_workspace_id,expected_revision
+    ).map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn attach_inbox_files(
+    state:State<'_,AppState>,file_ids:Vec<String>,instance_id:String,
+    expected_workspace_id:String,expected_revision:i64,
+)->Result<WorkspaceState,String>{
+    let mut manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.attach_inbox_files(
+        file_ids,&instance_id,&expected_workspace_id,expected_revision
+    ).map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn archive_inbox_file(
+    state:State<'_,AppState>,file_id:String,expected_workspace_id:String,expected_revision:i64,
+)->Result<WorkspaceState,String>{
+    let mut manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.archive_inbox_file(
+        &file_id,&expected_workspace_id,expected_revision
+    ).map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn restore_inbox_file(
+    state:State<'_,AppState>,file_id:String,expected_workspace_id:String,expected_revision:i64,
+)->Result<WorkspaceState,String>{
+    let mut manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.restore_inbox_file(
+        &file_id,&expected_workspace_id,expected_revision
+    ).map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn permanently_delete_inbox_file(
+    state:State<'_,AppState>,file_id:String,expected_workspace_id:String,expected_revision:i64,
+)->Result<WorkspaceState,String>{
+    let mut manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.permanently_delete_inbox_file(
+        &file_id,&expected_workspace_id,expected_revision
+    ).map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn inbox_file_path(
+    state:State<'_,AppState>,file_id:String,expected_workspace_id:String,
+)->Result<String,String>{
+    let manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.inbox_file_path(&file_id,&expected_workspace_id)
+        .map(|path|path.to_string_lossy().into_owned())
+        .map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn open_inbox_file(
+    state:State<'_,AppState>,file_id:String,expected_workspace_id:String,
+)->Result<(),String>{
+    let manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.open_inbox_file(&file_id,&expected_workspace_id)
+        .map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn reveal_inbox_file(
+    state:State<'_,AppState>,file_id:String,expected_workspace_id:String,
+)->Result<(),String>{
+    let manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.reveal_inbox_file(&file_id,&expected_workspace_id)
+        .map_err(|error|error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -220,6 +355,7 @@ fn reveal_attachment(state: State<'_, AppState>, attachment_id: String) -> Resul
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app_data_directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_directory)?;
@@ -244,6 +380,15 @@ pub fn run() {
             run_integrity_audit,
             export_workspace_json,
             import_attachments,
+            import_inbox_files,
+            attach_inbox_file,
+            attach_inbox_files,
+            archive_inbox_file,
+            restore_inbox_file,
+            permanently_delete_inbox_file,
+            inbox_file_path,
+            open_inbox_file,
+            reveal_inbox_file,
             reorder_attachments,
             archive_attachment,
             restore_attachment,
@@ -253,5 +398,5 @@ pub fn run() {
             reveal_attachment,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running the Metadata Knowledge System application");
+        .expect("error while running Clade");
 }

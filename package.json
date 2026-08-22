@@ -1,9 +1,9 @@
 {
-  "name": "metadata-knowledge-system",
-  "version": "0.5.0",
+  "name": "clade-desktop",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
-  "description": "Purpose-built desktop application for the Metadata Knowledge System.",
+  "description": "Clade — a live, governed knowledge system for Windows.",
   "scripts": {
     "build:preview": "node scripts/build-preview.mjs",
     "build": "node scripts/build-preview.mjs",

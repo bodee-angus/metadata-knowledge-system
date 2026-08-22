@@ -2,9 +2,9 @@
 
 ## Product boundary
 
-Metadata Knowledge System is a dedicated, local Windows application for designing and operating a governed metadata system. It is not a Markdown editor and does not depend on an Obsidian vault.
+Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.5.0 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
+Version 0.6.0 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
 
 ## Current stack
 
@@ -12,13 +12,15 @@ Version 0.5.0 does not bundle or import the user's Snapshot, Templates, Fields, 
 - The renderer is plain HTML, CSS, and JavaScript.
 - Rust owns the privileged command boundary, workspace lifecycle, native file selection, managed attachment storage, Windows shell integration, and SQLite access.
 - SQLite is the metadata source of truth within each workspace.
-- Each workspace has one managed attachment directory beside its database.
+- Each workspace has one managed file directory beside its database, containing Inbox, active attachment, Archive, and deletion-staging areas.
 - A small JSON catalog stores only workspace IDs and the active workspace ID.
 - The browser preview uses one isolated in-memory adapter and is never represented as persistent.
 
 ## Visual and interaction system
 
-The 0.5.0 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, readable secondary text, quiet surfaces, light and dark themes, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; the application is a Windows product and is not an Apple product.
+The 0.6.0 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, readable secondary text, quiet surfaces, light and dark themes, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+
+The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata—stable identity, timestamps, governance, completion, and relationship counts—and disappears when the current route has nothing useful to inspect. Its application-wide collapsed state is stored as a presentation preference.
 
 Decorative object-type glyphs are not used as structural punctuation. The collapsible Template hierarchy uses conventional vertical and horizontal connector lines so ancestry and branch splits remain legible. Its width is adjustable with pointer dragging or keyboard controls and persists locally within bounded limits.
 
@@ -178,7 +180,7 @@ An Instance is complete when:
 1. its effective Template contract contains at least one Field; and
 2. every effective Field has a nonblank value.
 
-Blank text, `null`, and empty lists are incomplete. Numeric zero and checkbox `false` are populated. Completion is recomputed after value, contract, Field-introduction, and classification changes and when an older workspace opens under schema v3. Adding an unfilled inherited Field reopens affected Instances; filling the final value completes them automatically.
+Blank text, `null`, and empty lists are incomplete. Numeric zero and checkbox `false` are populated. Completion is recomputed after value, contract, Field-introduction, and classification changes and when an older workspace opens under schema v4. Adding an unfilled inherited Field reopens affected Instances; filling the final value completes them automatically.
 
 ## Bases
 
@@ -212,13 +214,15 @@ For each matching source value, the renderer determines the Template where that 
 
 Each embedded Base uses the same recursive hierarchy, newest-first exact groups, and selected-effective-column rules as a full Base, filtered to only the source Instances that actually link to the current target. Panels with no matching rows do not exist. Removing the final authoritative Link removes the panel on refresh.
 
-## Instances and attachments
+## Files Inbox, Instances, and attachments
 
 An Instance belongs to one Template by ID. The editor derives Fields from the effective contract and writes values by `(instance_id, field_id)`. It cannot manufacture a local Field definition disconnected from the Registry.
 
 Every Instance can own zero or more attachments. There is no separate wrapper class: adding the first file gives an ordinary Instance managed file content without changing its Template identity.
 
-Attachment import follows this lifecycle:
+The workspace-level Files Inbox is an unowned staging area analogous to the former To Sort folder. The native Windows picker copies external files into `inbox` storage without modifying the originals. An Inbox file can be opened, revealed, archived, or atomically claimed by exactly one existing or newly created Instance. Claiming preserves its immutable file ID, removes it from Inbox, and creates the attachment ownership record in the same governed operation. It is never offered as attachable again.
+
+Direct Computer-to-Instance import follows this lifecycle:
 
 1. Open the native Windows multi-file picker before taking the repository lock.
 2. Validate the expected revision and owning Instance.
@@ -228,7 +232,7 @@ Attachment import follows this lifecycle:
 6. Insert every attachment record for the one owner in one SQLite transaction and audit the batch.
 7. Roll back copied bytes if the metadata transaction fails.
 
-A managed attachment has exactly one immutable owner and is never exposed as a selectable, shareable object. The external source remains untouched; the application thereafter operates on its managed copy. Active and archived order are explicit and contiguous.
+A managed attachment has exactly one immutable owner and is never exposed as a selectable, shareable object. The external source remains untouched; the application thereafter operates on its managed copy. Active and archived order are explicit and contiguous. SQLite schema v4 also enforces immutable non-null ownership at the database boundary.
 
 Images, PDFs, audio, and video receive inline Instance-page renderers through a scoped Tauri asset URL. Unsupported types receive a fallback card. **Open** delegates to the Windows default application. **Show in Explorer** selects or reveals the managed file in File Explorer after validating that it remains inside the active workspace root.
 
@@ -247,7 +251,15 @@ Structured objects use typed stable-ID routes:
 #/base/<template-id>
 ```
 
-Workspace-level destinations include Overview, Templates, Bases, Fields, Instances, Archive, and History. Clickable labels never infer identity from display text. Navigation history and search retain object kind and ID, so renames do not invalidate routes. Switching workspaces returns to Overview rather than retaining a route that may not exist in the newly active database.
+Workspace-level destinations include Overview, Templates, Bases, Fields, Instances, Graph, Files, and History. Files contains Inbox, Attached, and Archive sections. Clickable labels never infer identity from display text. Navigation history and search retain object kind and ID, so renames do not invalidate routes. Switching workspaces returns to Overview rather than retaining a route that may not exist in the newly active database.
+
+## Hardware-accelerated graph
+
+`#/graph` projects the current workspace into Template and Instance nodes. Edges represent Template inheritance, Template-to-Instance governance, and populated Instance Link/List of Links values. The projection deduplicates identical semantic edges without merging distinct canonical Fields.
+
+The renderer requests WebGL2 with `powerPreference: high-performance`, uploads positions into dynamic GPU buffers, and draws inside `requestAnimationFrame`. A fixed-timestep damped force simulation combines relation springs, spatial-grid repulsion, centering, cooling, and bounded velocity. Camera orbit, pan, and zoom remain independent of physics. Pause stops both simulation and rendering; resume and reset reheat deterministically.
+
+Search, focus, selection, pointer hit testing, hover, and direct stable-ID navigation are part of the graph view. The graph never contains generated fixture nodes. Unsupported WebGL2 produces an explicit fallback panel and leaves the rest of Clade functional.
 
 ## Transaction and integrity model
 
@@ -277,15 +289,15 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.5.0. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
+Snapshot import is deliberately absent from 0.6.0. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.5.0 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.6.0 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.5.0 does not provide:
+Version 0.6.0 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;

@@ -1,6 +1,6 @@
 /*
- * Generated browser bundle for the MKS desktop prototype.
- * Edit src/model.js, src/navigation.js, src/desktop.js, or src/app.js, then run npm run build:preview.
+ * Generated browser bundle for Clade.
+ * Edit src/model.js, src/navigation.js, src/desktop.js, src/graph.js, or src/app.js, then run npm run build:preview.
  */
 const FIELD_TYPES = Object.freeze([
   { value: "text", label: "Text" },
@@ -86,12 +86,13 @@ function emptyWorkspaceState(overrides = {}) {
     instances: [],
     values: [],
     attachments: [],
+    inboxFiles: [],
     sources: [],
     history: [],
     ...collectionOverrides,
     workspace: {
       id: "workspace-local",
-      name: "Metadata Knowledge System",
+      name: "Clade",
       revision: 0,
       databasePath: "",
       persistent: false,
@@ -230,6 +231,18 @@ function normalizeWorkspaceState(input) {
     updatedAt: text(attachment.updatedAt ?? attachment.updated_at),
   })).filter((entry) => entry.id && entry.originalName && ["active", "archived"].includes(entry.status));
 
+  const inboxFiles = array(root.inboxFiles ?? root.inbox_files).map((file) => ({
+    id: text(file.id),
+    originalName: text(file.originalName ?? file.original_name ?? file.name),
+    mimeType: text(file.mimeType ?? file.mime_type ?? file.mime),
+    sizeBytes: Number(file.sizeBytes ?? file.size_bytes ?? file.size ?? 0),
+    checksumSha256: text(file.checksumSha256 ?? file.checksum_sha256 ?? file.checksum),
+    ordinal: Number(file.ordinal ?? file.position ?? 0),
+    status: text(file.status, "inbox").toLowerCase(),
+    createdAt: text(file.createdAt ?? file.created_at),
+    updatedAt: text(file.updatedAt ?? file.updated_at),
+  })).filter((entry) => entry.id && entry.originalName && ["inbox", "archived"].includes(entry.status));
+
   const history = array(root.auditEntries ?? root.history ?? root.auditLog ?? root.audit_log).map((entry, index) => ({
     id: String(entry.id ?? `history-${index}`),
     action: text(entry.action ?? entry.operation, "Change"),
@@ -242,7 +255,7 @@ function normalizeWorkspaceState(input) {
   return emptyWorkspaceState({
     workspace: {
       id: text(rawWorkspace.id, "workspace-local"),
-      name: text(rawWorkspace.name, "Metadata Knowledge System"),
+      name: text(rawWorkspace.name, "Clade"),
       revision: Number(rawWorkspace.revision ?? root.revision ?? 0),
       databasePath: text(rawWorkspace.databasePath ?? rawWorkspace.database_path ?? root.databasePath),
       persistent: bool(rawWorkspace.persistent ?? root.persistent),
@@ -255,6 +268,7 @@ function normalizeWorkspaceState(input) {
     instances,
     values,
     attachments,
+    inboxFiles,
     sources,
     history,
   });
@@ -269,6 +283,7 @@ const indexWorkspace = (state) => ({
   fields: new Map(state.fields.map((entry) => [entry.id, entry])),
   instances: new Map(state.instances.map((entry) => [entry.id, entry])),
   attachments: new Map(state.attachments.map((entry) => [entry.id, entry])),
+  inboxFiles: new Map(state.inboxFiles.map((entry) => [entry.id, entry])),
   sources: new Map(state.sources.map((entry) => [entry.id, entry])),
 });
 
@@ -788,7 +803,7 @@ const OBJECT_KINDS = Object.freeze({
   CONCEPT: "concept",
 });
 
-const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "archive", "history"]);
+const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "graph", "files", "history"]);
 
 function routeHash(kind, id = "") {
   if (kind === OBJECT_KINDS.WORKSPACE) return `#/${workspaceViews.has(id) ? id : "home"}`;
@@ -819,7 +834,8 @@ function titleForRoute(state, route) {
     bases: "Bases",
     fields: "Field Registry",
     instances: "Instances",
-    archive: "Archive",
+    graph: "Graph",
+    files: "Files",
     history: "History",
   }[route.id] ?? state.workspace.name;
   if (route.kind === OBJECT_KINDS.BASE) return `${state.templates.find((entry) => entry.id === route.id)?.name ?? "Template"} Base`;
@@ -905,6 +921,48 @@ function importAttachments(instanceId, expectedRevision) {
   return invoke("import_attachments", { instanceId, expectedRevision });
 }
 
+/** Copies one or more computer files into the active workspace Inbox without assigning an owner. */
+function importInboxFiles(expectedWorkspaceId, expectedRevision) {
+  return invoke("import_inbox_files", { expectedWorkspaceId, expectedRevision });
+}
+
+/** Claims an Inbox file for exactly one Instance while preserving the managed file's stable ID. */
+function attachInboxFile(fileId, instanceId, expectedWorkspaceId, expectedRevision) {
+  return invoke("attach_inbox_file", { fileId, instanceId, expectedWorkspaceId, expectedRevision });
+}
+
+/** Claims a selected batch atomically; either every file receives the owner or none do. */
+function attachInboxFiles(fileIds, instanceId, expectedWorkspaceId, expectedRevision) {
+  return invoke("attach_inbox_files", { fileIds, instanceId, expectedWorkspaceId, expectedRevision });
+}
+
+function archiveInboxFile(fileId, expectedWorkspaceId, expectedRevision) {
+  return invoke("archive_inbox_file", { fileId, expectedWorkspaceId, expectedRevision });
+}
+
+function restoreInboxFile(fileId, expectedWorkspaceId, expectedRevision) {
+  return invoke("restore_inbox_file", { fileId, expectedWorkspaceId, expectedRevision });
+}
+
+function permanentlyDeleteInboxFile(fileId, expectedWorkspaceId, expectedRevision) {
+  return invoke("permanently_delete_inbox_file", { fileId, expectedWorkspaceId, expectedRevision });
+}
+
+function openInboxFile(fileId, expectedWorkspaceId) {
+  return invoke("open_inbox_file", { fileId, expectedWorkspaceId });
+}
+
+function revealInboxFile(fileId, expectedWorkspaceId) {
+  return invoke("reveal_inbox_file", { fileId, expectedWorkspaceId });
+}
+
+async function inboxFileUrl(fileId, expectedWorkspaceId) {
+  const path = await invoke("inbox_file_path", { fileId, expectedWorkspaceId });
+  const convert = window.__TAURI__?.core?.convertFileSrc;
+  if (typeof convert !== "function") throw new Error("The managed file renderer is unavailable.");
+  return convert(path);
+}
+
 /** Reorders the complete active or archived attachment list for one Instance. */
 function reorderAttachments(instanceId, attachmentIds, status, expectedRevision) {
   return invoke("reorder_attachments", { instanceId, attachmentIds, status, expectedRevision });
@@ -938,11 +996,1092 @@ async function attachmentFileUrl(attachmentId) {
   return convert(path);
 }
 
+/**
+ * Hardware-accelerated knowledge-graph view.
+ *
+ * This module deliberately owns no application state and performs no routing.
+ * Callers provide a workspace-shaped value and receive stable Template/Instance
+ * identities in selection and navigation callbacks.
+ */
+
+const TEMPLATE = "template";
+const INSTANCE = "instance";
+const LINK_TYPES = new Set(["link", "linklist", "listoflinks"]);
+const TWO_PI = Math.PI * 2;
+
+const graphList = (value) => Array.isArray(value) ? value : [];
+const graphText = (value) => typeof value === "string" ? value : "";
+const objectId = (value) => graphText(value?.id);
+const templateParentId = (value) => graphText(value?.parentId ?? value?.parentTemplateId ?? value?.parent_id ?? value?.parent_template_id);
+const instanceTemplateId = (value) => graphText(value?.templateId ?? value?.template_id ?? value?.template?.id);
+const valueInstanceId = (value) => graphText(value?.instanceId ?? value?.instance_id);
+const valueFieldId = (value) => graphText(value?.fieldId ?? value?.field_id);
+
+function normalizedFieldType(field) {
+  return graphText(field?.type ?? field?.fieldType ?? field?.field_type)
+    .replaceAll("_", "")
+    .replaceAll(" ", "")
+    .toLocaleLowerCase();
+}
+
+function stableHash(value) {
+  let hash = 2166136261;
+  for (const character of String(value ?? "")) {
+    hash ^= character.codePointAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function stableCompare(left, right) {
+  return String(left).localeCompare(String(right), "en", { numeric: true, sensitivity: "base" })
+    || String(left).localeCompare(String(right));
+}
+
+function graphKey(kind, id) {
+  return `${kind}:${id}`;
+}
+
+function edgeKey(type, source, target, fieldId = "") {
+  return `${type}:${source}>${target}${fieldId ? `:${fieldId}` : ""}`;
+}
+
+function fieldValueTargets(value) {
+  if (Array.isArray(value)) return value.map(String).filter(Boolean);
+  if (value === null || value === undefined || value === "") return [];
+  return [String(value)];
+}
+
+function templateDepths(templates) {
+  const byId = new Map(templates.map((template) => [template.id, template]));
+  const cache = new Map();
+  const visit = (template, path = new Set()) => {
+    if (cache.has(template.id)) return cache.get(template.id);
+    if (path.has(template.id)) return 0;
+    const parent = byId.get(template.parentId);
+    if (!parent) {
+      cache.set(template.id, 0);
+      return 0;
+    }
+    const nextPath = new Set(path).add(template.id);
+    const depth = visit(parent, nextPath) + 1;
+    cache.set(template.id, depth);
+    return depth;
+  };
+  for (const template of templates) visit(template);
+  return cache;
+}
+
+function deterministicLayout(nodes, templates, instances) {
+  const nodeByKey = new Map(nodes.map((node) => [node.key, node]));
+  const depths = templateDepths(templates);
+  const depthGroups = new Map();
+  for (const template of templates) {
+    const depth = depths.get(template.id) ?? 0;
+    const group = depthGroups.get(depth) ?? [];
+    group.push(template);
+    depthGroups.set(depth, group);
+  }
+  const maxDepth = Math.max(0, ...depthGroups.keys());
+  for (const [depth, group] of [...depthGroups].sort(([left], [right]) => left - right)) {
+    group.sort((left, right) => stableCompare(left.id, right.id));
+    const radius = group.length <= 1 ? 0 : Math.max(3.4, group.length * 1.15);
+    const phase = (stableHash(`template-depth:${depth}`) / 0xffffffff) * TWO_PI;
+    group.forEach((template, index) => {
+      const angle = phase + ((index / Math.max(1, group.length)) * TWO_PI);
+      const node = nodeByKey.get(graphKey(TEMPLATE, template.id));
+      node.position = [
+        Number((Math.cos(angle) * radius).toFixed(6)),
+        Number((((maxDepth - depth) * 3.8) - (maxDepth * 1.9)).toFixed(6)),
+        Number((Math.sin(angle) * radius).toFixed(6)),
+      ];
+      node.depth = depth;
+    });
+  }
+
+  const instancesByTemplate = new Map();
+  const ungoverned = [];
+  for (const instance of instances) {
+    if (!nodeByKey.has(graphKey(TEMPLATE, instance.templateId))) {
+      ungoverned.push(instance);
+      continue;
+    }
+    const group = instancesByTemplate.get(instance.templateId) ?? [];
+    group.push(instance);
+    instancesByTemplate.set(instance.templateId, group);
+  }
+  for (const [templateId, group] of [...instancesByTemplate].sort(([left], [right]) => stableCompare(left, right))) {
+    group.sort((left, right) => stableCompare(left.id, right.id));
+    const anchor = nodeByKey.get(graphKey(TEMPLATE, templateId)).position;
+    const phase = (stableHash(`instances:${templateId}`) / 0xffffffff) * TWO_PI;
+    group.forEach((instance, index) => {
+      const tier = Math.floor(index / 10);
+      const slot = index % 10;
+      const slots = Math.min(10, group.length - (tier * 10));
+      const angle = phase + ((slot / Math.max(1, slots)) * TWO_PI);
+      const radius = 1.65 + (tier * 0.95);
+      const node = nodeByKey.get(graphKey(INSTANCE, instance.id));
+      node.position = [
+        Number((anchor[0] + (Math.cos(angle) * radius)).toFixed(6)),
+        Number((anchor[1] - 1.65 - (tier * 0.45)).toFixed(6)),
+        Number((anchor[2] + (Math.sin(angle) * radius)).toFixed(6)),
+      ];
+      node.depth = (depths.get(templateId) ?? 0) + 1;
+    });
+  }
+  ungoverned.sort((left, right) => stableCompare(left.id, right.id));
+  ungoverned.forEach((instance, index) => {
+    const angle = (index / Math.max(1, ungoverned.length)) * TWO_PI;
+    const node = nodeByKey.get(graphKey(INSTANCE, instance.id));
+    node.position = [
+      Number((Math.cos(angle) * 4.5).toFixed(6)),
+      Number((-(maxDepth + 2) * 3.8).toFixed(6)),
+      Number((Math.sin(angle) * 4.5).toFixed(6)),
+    ];
+    node.depth = maxDepth + 2;
+  });
+
+  if (!nodes.length) return;
+  const center = nodes.reduce((sum, node) => [
+    sum[0] + node.position[0],
+    sum[1] + node.position[1],
+    sum[2] + node.position[2],
+  ], [0, 0, 0]).map((axis) => axis / nodes.length);
+  for (const node of nodes) {
+    node.position = node.position.map((axis, index) => Number((axis - center[index]).toFixed(6)));
+  }
+}
+
+/**
+ * Build the canonical graph projection without touching the input workspace.
+ * Display names are labels only; all node and edge identities use stable IDs.
+ */
+function buildKnowledgeGraph(workspace = {}) {
+  const templates = graphList(workspace.templates).map((template) => ({
+    id: objectId(template),
+    name: graphText(template?.name) || objectId(template),
+    parentId: templateParentId(template),
+  })).filter((template) => template.id)
+    .sort((left, right) => stableCompare(left.id, right.id));
+  const templateIds = new Set(templates.map((template) => template.id));
+  const instances = graphList(workspace.instances).map((instance) => ({
+    id: objectId(instance),
+    name: graphText(instance?.name) || objectId(instance),
+    templateId: instanceTemplateId(instance),
+    completed: Boolean(instance?.completed ?? instance?.completedNote ?? instance?.completed_note),
+  })).filter((instance) => instance.id)
+    .sort((left, right) => stableCompare(left.id, right.id));
+  const instanceIds = new Set(instances.map((instance) => instance.id));
+  const fields = new Map(graphList(workspace.fields).map((field) => [objectId(field), {
+    id: objectId(field),
+    name: graphText(field?.name) || objectId(field),
+    type: normalizedFieldType(field),
+  }]).filter(([id]) => id));
+
+  const nodes = [
+    ...templates.map((template) => ({
+      key: graphKey(TEMPLATE, template.id),
+      kind: TEMPLATE,
+      id: template.id,
+      name: template.name,
+      parentId: template.parentId,
+      position: [0, 0, 0],
+      depth: 0,
+      degree: 0,
+    })),
+    ...instances.map((instance) => ({
+      key: graphKey(INSTANCE, instance.id),
+      kind: INSTANCE,
+      id: instance.id,
+      name: instance.name,
+      templateId: instance.templateId,
+      completed: instance.completed,
+      position: [0, 0, 0],
+      depth: 0,
+      degree: 0,
+    })),
+  ];
+  deterministicLayout(nodes, templates, instances);
+
+  const edges = [];
+  const seenEdges = new Set();
+  const addEdge = (type, source, target, extra = {}) => {
+    const key = edgeKey(type, source, target, extra.fieldId);
+    if (seenEdges.has(key)) return;
+    seenEdges.add(key);
+    edges.push({ key, type, source, target, directed: true, ...extra });
+  };
+
+  for (const template of templates) {
+    if (template.parentId && templateIds.has(template.parentId)) {
+      addEdge(
+        "inheritance",
+        graphKey(TEMPLATE, template.parentId),
+        graphKey(TEMPLATE, template.id),
+      );
+    }
+  }
+  for (const instance of instances) {
+    if (templateIds.has(instance.templateId)) {
+      addEdge(
+        "governance",
+        graphKey(TEMPLATE, instance.templateId),
+        graphKey(INSTANCE, instance.id),
+      );
+    }
+  }
+  for (const record of graphList(workspace.values ?? workspace.instanceValues ?? workspace.instance_values)) {
+    const sourceId = valueInstanceId(record);
+    const fieldId = valueFieldId(record);
+    const field = fields.get(fieldId);
+    if (!instanceIds.has(sourceId) || !field || !LINK_TYPES.has(field.type)) continue;
+    const rawValue = record?.value ?? record?.valueJson ?? record?.value_json;
+    for (const targetId of fieldValueTargets(rawValue)) {
+      if (!instanceIds.has(targetId)) continue;
+      addEdge(
+        "link",
+        graphKey(INSTANCE, sourceId),
+        graphKey(INSTANCE, targetId),
+        { fieldId, fieldName: field.name },
+      );
+    }
+  }
+
+  edges.sort((left, right) => stableCompare(left.key, right.key));
+  const nodeByKey = new Map(nodes.map((node) => [node.key, node]));
+  for (const edge of edges) {
+    const source = nodeByKey.get(edge.source);
+    const target = nodeByKey.get(edge.target);
+    if (source) source.degree += 1;
+    if (target && target !== source) target.degree += 1;
+  }
+  const orderedNodes = nodes.sort((left, right) => stableCompare(left.key, right.key));
+  return {
+    nodes: orderedNodes,
+    edges,
+    counts: {
+      templates: templates.length,
+      instances: instances.length,
+      inheritanceEdges: edges.filter((edge) => edge.type === "inheritance").length,
+      governanceEdges: edges.filter((edge) => edge.type === "governance").length,
+      linkEdges: edges.filter((edge) => edge.type === "link").length,
+    },
+  };
+}
+
+const GRAPH_SIMULATION_DEFAULTS = Object.freeze({
+  fixedStep: 1 / 60,
+  springStrength: 0.78,
+  repulsionStrength: 7.5,
+  centeringStrength: 0.055,
+  damping: 0.84,
+  cooling: 0.992,
+  minimumTemperature: 0.006,
+  maximumVelocity: 4.8,
+  repulsionCellSize: 5.5,
+});
+
+const EDGE_SPRINGS = Object.freeze({
+  inheritance: Object.freeze({ length: 4.4, strength: 1 }),
+  governance: Object.freeze({ length: 2.5, strength: 0.72 }),
+  link: Object.freeze({ length: 5.2, strength: 0.46 }),
+});
+
+function deterministicUnitVector(key) {
+  const first = (stableHash(`${key}:x`) / 0xffffffff) - 0.5;
+  const second = (stableHash(`${key}:y`) / 0xffffffff) - 0.5;
+  const third = (stableHash(`${key}:z`) / 0xffffffff) - 0.5;
+  return normalizeVector([first, second, third]);
+}
+
+function simulationVelocity(state, key) {
+  const existing = state.velocities.get(key);
+  if (existing) return existing;
+  const velocity = [0, 0, 0];
+  state.velocities.set(key, velocity);
+  return velocity;
+}
+
+function maximumSimulationSpeed(graph, state) {
+  return graph.nodes.reduce((maximum, node) => Math.max(maximum, Math.hypot(...simulationVelocity(state, node.key))), 0);
+}
+
+/**
+ * Advance one deterministic, bounded force-simulation step. The graph's node
+ * positions and the supplied simulation state are intentionally mutated; the
+ * canonical workspace and buildKnowledgeGraph inputs remain untouched.
+ */
+function stepKnowledgeGraphSimulation(graph, simulationState = {}, options = {}) {
+  const settings = { ...GRAPH_SIMULATION_DEFAULTS, ...options };
+  const state = simulationState;
+  if (!(state.velocities instanceof Map)) state.velocities = new Map();
+  if (!Number.isFinite(state.temperature)) state.temperature = 1;
+  if (!Number.isFinite(state.tick)) state.tick = 0;
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  if (!nodes.length) {
+    state.temperature = 0;
+    return { moved: false, temperature: 0, maximumSpeed: 0 };
+  }
+  const temperature = Math.max(0, Math.min(1.5, state.temperature));
+  const priorMaximumSpeed = maximumSimulationSpeed(graph, state);
+  if (temperature <= settings.minimumTemperature && priorMaximumSpeed < 0.0005) {
+    state.temperature = 0;
+    return { moved: false, temperature: 0, maximumSpeed: priorMaximumSpeed };
+  }
+
+  const forces = nodes.map(() => [0, 0, 0]);
+  const nodeIndex = new Map(nodes.map((node, index) => [node.key, index]));
+  const addForce = (index, x, y, z) => {
+    forces[index][0] += x;
+    forces[index][1] += y;
+    forces[index][2] += z;
+  };
+
+  // Hooke springs retain the meaning of each edge while permitting the three
+  // edge families to settle at visibly different natural lengths.
+  for (const edge of edges) {
+    const sourceIndex = nodeIndex.get(edge.source);
+    const targetIndex = nodeIndex.get(edge.target);
+    if (sourceIndex === undefined || targetIndex === undefined || sourceIndex === targetIndex) continue;
+    const source = nodes[sourceIndex].position;
+    const target = nodes[targetIndex].position;
+    let delta = target.map((axis, index) => axis - source[index]);
+    let distance = Math.hypot(...delta);
+    if (distance < 0.0001) {
+      delta = deterministicUnitVector(edge.key);
+      distance = 0.0001;
+    } else {
+      delta = delta.map((axis) => axis / distance);
+    }
+    const spring = EDGE_SPRINGS[edge.type] ?? EDGE_SPRINGS.link;
+    const magnitude = (distance - spring.length) * settings.springStrength * spring.strength * temperature;
+    const force = delta.map((axis) => axis * magnitude);
+    addForce(sourceIndex, force[0], force[1], force[2]);
+    addForce(targetIndex, -force[0], -force[1], -force[2]);
+  }
+
+  // A deterministic spatial grid keeps local repulsion bounded for large
+  // workspaces instead of performing an unbounded all-pairs calculation.
+  const cellSize = Math.max(0.5, settings.repulsionCellSize);
+  const cells = new Map();
+  const cellCoordinates = nodes.map((node) => node.position.map((axis) => Math.floor(axis / cellSize)));
+  cellCoordinates.forEach((coordinates, index) => {
+    const key = coordinates.join(":");
+    const members = cells.get(key) ?? [];
+    members.push(index);
+    cells.set(key, members);
+  });
+  for (let sourceIndex = 0; sourceIndex < nodes.length; sourceIndex += 1) {
+    const [cellX, cellY, cellZ] = cellCoordinates[sourceIndex];
+    for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
+      for (let offsetY = -1; offsetY <= 1; offsetY += 1) {
+        for (let offsetZ = -1; offsetZ <= 1; offsetZ += 1) {
+          const members = cells.get(`${cellX + offsetX}:${cellY + offsetY}:${cellZ + offsetZ}`) ?? [];
+          for (const targetIndex of members) {
+            if (targetIndex <= sourceIndex) continue;
+            const source = nodes[sourceIndex].position;
+            const target = nodes[targetIndex].position;
+            let delta = source.map((axis, index) => axis - target[index]);
+            let distanceSquared = delta.reduce((total, axis) => total + (axis * axis), 0);
+            if (distanceSquared < 0.0001) {
+              delta = deterministicUnitVector(`${nodes[sourceIndex].key}:${nodes[targetIndex].key}`);
+              distanceSquared = 0.0001;
+            } else {
+              const distance = Math.sqrt(distanceSquared);
+              delta = delta.map((axis) => axis / distance);
+            }
+            const magnitude = Math.min(3.2, (settings.repulsionStrength * temperature * temperature) / (distanceSquared + 0.18));
+            const force = delta.map((axis) => axis * magnitude);
+            addForce(sourceIndex, force[0], force[1], force[2]);
+            addForce(targetIndex, -force[0], -force[1], -force[2]);
+          }
+        }
+      }
+    }
+  }
+
+  const step = Math.max(1 / 240, Math.min(1 / 20, Number(options.dt) || settings.fixedStep));
+  const damping = Math.pow(Math.max(0, Math.min(0.9999, settings.damping)), step * 60);
+  const velocityLimit = Math.max(0.1, settings.maximumVelocity);
+  let maximumSpeed = 0;
+  let moved = false;
+  nodes.forEach((node, index) => {
+    const velocity = simulationVelocity(state, node.key);
+    for (let axis = 0; axis < 3; axis += 1) {
+      const centering = -node.position[axis] * settings.centeringStrength * temperature;
+      velocity[axis] = (velocity[axis] + ((forces[index][axis] + centering) * step)) * damping;
+    }
+    const speed = Math.hypot(...velocity);
+    if (speed > velocityLimit) {
+      const scale = velocityLimit / speed;
+      for (let axis = 0; axis < 3; axis += 1) velocity[axis] *= scale;
+    }
+    const boundedSpeed = Math.hypot(...velocity);
+    maximumSpeed = Math.max(maximumSpeed, boundedSpeed);
+    if (boundedSpeed > 0.00001) {
+      for (let axis = 0; axis < 3; axis += 1) node.position[axis] += velocity[axis] * step;
+      moved = true;
+    }
+  });
+  state.temperature = temperature <= settings.minimumTemperature
+    ? 0
+    : temperature * Math.pow(Math.max(0, Math.min(0.99999, settings.cooling)), step * 60);
+  state.tick += 1;
+  return { moved, temperature: state.temperature, maximumSpeed };
+}
+
+function identityMatrix() {
+  return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+}
+
+function perspectiveMatrix(fieldOfView, aspect, near, far) {
+  const result = new Float32Array(16);
+  const scale = 1 / Math.tan(fieldOfView / 2);
+  result[0] = scale / aspect;
+  result[5] = scale;
+  result[10] = (far + near) / (near - far);
+  result[11] = -1;
+  result[14] = (2 * far * near) / (near - far);
+  return result;
+}
+
+function normalizeVector(vector) {
+  const length = Math.hypot(...vector) || 1;
+  return vector.map((component) => component / length);
+}
+
+function cross(left, right) {
+  return [
+    (left[1] * right[2]) - (left[2] * right[1]),
+    (left[2] * right[0]) - (left[0] * right[2]),
+    (left[0] * right[1]) - (left[1] * right[0]),
+  ];
+}
+
+function lookAtMatrix(eye, target, up = [0, 1, 0]) {
+  const z = normalizeVector(eye.map((axis, index) => axis - target[index]));
+  const x = normalizeVector(cross(up, z));
+  const y = cross(z, x);
+  const result = identityMatrix();
+  result[0] = x[0]; result[1] = y[0]; result[2] = z[0];
+  result[4] = x[1]; result[5] = y[1]; result[6] = z[1];
+  result[8] = x[2]; result[9] = y[2]; result[10] = z[2];
+  result[12] = -((x[0] * eye[0]) + (x[1] * eye[1]) + (x[2] * eye[2]));
+  result[13] = -((y[0] * eye[0]) + (y[1] * eye[1]) + (y[2] * eye[2]));
+  result[14] = -((z[0] * eye[0]) + (z[1] * eye[1]) + (z[2] * eye[2]));
+  return result;
+}
+
+function multiplyMatrices(left, right) {
+  const result = new Float32Array(16);
+  for (let column = 0; column < 4; column += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      let value = 0;
+      for (let index = 0; index < 4; index += 1) value += left[(index * 4) + row] * right[(column * 4) + index];
+      result[(column * 4) + row] = value;
+    }
+  }
+  return result;
+}
+
+function transformPoint(matrix, position) {
+  const [x, y, z] = position;
+  return [
+    (matrix[0] * x) + (matrix[4] * y) + (matrix[8] * z) + matrix[12],
+    (matrix[1] * x) + (matrix[5] * y) + (matrix[9] * z) + matrix[13],
+    (matrix[2] * x) + (matrix[6] * y) + (matrix[10] * z) + matrix[14],
+    (matrix[3] * x) + (matrix[7] * y) + (matrix[11] * z) + matrix[15],
+  ];
+}
+
+function compileShader(gl, type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const message = gl.getShaderInfoLog(shader) || "WebGL shader compilation failed.";
+    gl.deleteShader(shader);
+    throw new Error(message);
+  }
+  return shader;
+}
+
+function createProgram(gl, vertexSource, fragmentSource) {
+  const vertex = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
+  const fragment = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
+  const program = gl.createProgram();
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.linkProgram(program);
+  gl.deleteShader(vertex);
+  gl.deleteShader(fragment);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const message = gl.getProgramInfoLog(program) || "WebGL program linking failed.";
+    gl.deleteProgram(program);
+    throw new Error(message);
+  }
+  return program;
+}
+
+const NODE_VERTEX_SHADER = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec4 a_color;
+uniform mat4 u_mvp;
+uniform float u_point_size;
+out vec4 v_color;
+void main() {
+  gl_Position = u_mvp * vec4(a_position, 1.0);
+  gl_PointSize = u_point_size;
+  v_color = a_color;
+}`;
+
+const NODE_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec4 v_color;
+out vec4 out_color;
+void main() {
+  vec2 offset = (gl_PointCoord * 2.0) - 1.0;
+  float radius = dot(offset, offset);
+  if (radius > 1.0) discard;
+  float edge = 1.0 - smoothstep(0.72, 1.0, radius);
+  out_color = vec4(v_color.rgb, v_color.a * edge);
+}`;
+
+const EDGE_VERTEX_SHADER = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec4 a_color;
+uniform mat4 u_mvp;
+out vec4 v_color;
+void main() {
+  gl_Position = u_mvp * vec4(a_position, 1.0);
+  v_color = a_color;
+}`;
+
+const EDGE_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec4 v_color;
+out vec4 out_color;
+void main() { out_color = v_color; }`;
+
+function colorBytes(color) {
+  return color.map((component, index) => index < 3
+    ? Math.max(0, Math.min(255, Math.round(component * 255)))
+    : Math.max(0, Math.min(255, Math.round(component * 255))));
+}
+
+const DEFAULT_COLORS = Object.freeze({
+  background: [0.035, 0.039, 0.05, 1],
+  template: [0.35, 0.68, 1, 1],
+  instance: [0.72, 0.76, 0.84, 0.95],
+  selected: [1, 0.72, 0.2, 1],
+  inheritance: [0.35, 0.68, 1, 0.5],
+  governance: [0.48, 0.52, 0.62, 0.32],
+  link: [0.45, 0.92, 0.7, 0.58],
+});
+
+function mergeGraphColors(current, updates = {}) {
+  const merged = {};
+  for (const key of Object.keys(DEFAULT_COLORS)) {
+    const fallback = current?.[key] ?? DEFAULT_COLORS[key];
+    const candidate = updates?.[key];
+    const valid = Array.isArray(candidate) && candidate.length === 4 && candidate.every(Number.isFinite);
+    merged[key] = (valid ? candidate : fallback).map((component) => Math.max(0, Math.min(1, component)));
+  }
+  return merged;
+}
+
+function animationApi() {
+  const request = globalThis.requestAnimationFrame?.bind(globalThis)
+    ?? ((callback) => globalThis.setTimeout(() => callback(performance.now()), 16));
+  const cancel = globalThis.cancelAnimationFrame?.bind(globalThis) ?? globalThis.clearTimeout.bind(globalThis);
+  return { request, cancel };
+}
+
+class WebGLKnowledgeGraph {
+  constructor(canvas, workspace, options = {}) {
+    this.canvas = canvas;
+    this.options = options;
+    this.graph = buildKnowledgeGraph(workspace);
+    this.nodeByKey = new Map(this.graph.nodes.map((node) => [node.key, node]));
+    this.colors = mergeGraphColors(DEFAULT_COLORS, options.colors);
+    this.camera = { yaw: 0.72, pitch: 0.38, distance: 22, target: [0, 0, 0] };
+    this.selectedKey = null;
+    this.hoveredKey = null;
+    this.running = false;
+    this.destroyed = false;
+    this.frame = 0;
+    this.pointer = null;
+    this.moved = false;
+    this.lastMvp = identityMatrix();
+    this.animation = animationApi();
+    this.simulationOptions = { ...GRAPH_SIMULATION_DEFAULTS, ...(options.simulation ?? {}) };
+    this.simulation = { velocities: new Map(), temperature: 1, tick: 0 };
+    this.physicsAccumulator = 0;
+    this.lastPhysicsTime = null;
+    this.gl = canvas.getContext("webgl2", {
+      alpha: false,
+      antialias: true,
+      depth: true,
+      desynchronized: true,
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: false,
+    });
+    if (!this.gl) throw new Error("WebGL2 is unavailable. Update the graphics driver or enable hardware acceleration.");
+    this.initializeGraphics();
+    this.installInteraction();
+    this.resize();
+    this.resetCamera({ render: false });
+    if (options.startPaused) {
+      this.renderOnce();
+      this.options.onRunningChange?.(false);
+    } else this.resume();
+  }
+
+  initializeGraphics() {
+    const gl = this.gl;
+    this.nodeProgram = createProgram(gl, NODE_VERTEX_SHADER, NODE_FRAGMENT_SHADER);
+    this.edgeProgram = createProgram(gl, EDGE_VERTEX_SHADER, EDGE_FRAGMENT_SHADER);
+    this.nodeMvp = gl.getUniformLocation(this.nodeProgram, "u_mvp");
+    this.edgeMvp = gl.getUniformLocation(this.edgeProgram, "u_mvp");
+    this.nodePointSize = gl.getUniformLocation(this.nodeProgram, "u_point_size");
+    this.nodeVao = gl.createVertexArray();
+    this.nodePositionBuffer = gl.createBuffer();
+    this.nodeColorBuffer = gl.createBuffer();
+    this.edgeVao = gl.createVertexArray();
+    this.edgePositionBuffer = gl.createBuffer();
+    this.edgeColorBuffer = gl.createBuffer();
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    this.uploadGraph();
+  }
+
+  uploadGraph() {
+    const gl = this.gl;
+    this.dynamicNodePositions = new Float32Array(this.graph.nodes.length * 3);
+    this.graph.nodes.forEach((node, index) => this.dynamicNodePositions.set(node.position, index * 3));
+    const nodeColors = new Uint8Array(this.graph.nodes.flatMap((node) => colorBytes(this.nodeDisplayColor(node))));
+    gl.bindVertexArray(this.nodeVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.nodePositionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.dynamicNodePositions, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.nodeColorBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, nodeColors, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+
+    this.dynamicEdgePositions = new Float32Array(this.graph.edges.length * 6);
+    const colors = [];
+    let edgeOffset = 0;
+    for (const edge of this.graph.edges) {
+      const source = this.nodeByKey.get(edge.source);
+      const target = this.nodeByKey.get(edge.target);
+      if (!source || !target) continue;
+      this.dynamicEdgePositions.set(source.position, edgeOffset);
+      this.dynamicEdgePositions.set(target.position, edgeOffset + 3);
+      edgeOffset += 6;
+      const color = colorBytes(this.colors[edge.type] ?? this.colors.governance);
+      colors.push(...color, ...color);
+    }
+    this.edgeVertexCount = edgeOffset / 3;
+    if (edgeOffset !== this.dynamicEdgePositions.length) this.dynamicEdgePositions = this.dynamicEdgePositions.slice(0, edgeOffset);
+    gl.bindVertexArray(this.edgeVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.edgePositionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.dynamicEdgePositions, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeColorBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(colors), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.bindVertexArray(null);
+  }
+
+  updateDynamicGeometry() {
+    const gl = this.gl;
+    this.graph.nodes.forEach((node, index) => this.dynamicNodePositions.set(node.position, index * 3));
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.nodePositionBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.dynamicNodePositions);
+    let edgeOffset = 0;
+    for (const edge of this.graph.edges) {
+      const source = this.nodeByKey.get(edge.source);
+      const target = this.nodeByKey.get(edge.target);
+      if (!source || !target) continue;
+      this.dynamicEdgePositions.set(source.position, edgeOffset);
+      this.dynamicEdgePositions.set(target.position, edgeOffset + 3);
+      edgeOffset += 6;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.edgePositionBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.dynamicEdgePositions);
+  }
+
+  updateNodeColors() {
+    const colors = new Uint8Array(this.graph.nodes.flatMap((node) => colorBytes(this.nodeDisplayColor(node))));
+    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.nodeColorBuffer);
+    this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, colors);
+  }
+
+  nodeDisplayColor(node) {
+    if (node.key === this.selectedKey) return this.colors.selected;
+    if (node.key !== this.hoveredKey) return this.colors[node.kind];
+    return this.colors.selected.map((value, index) => index < 3 ? (value + this.colors[node.kind][index]) / 2 : value);
+  }
+
+  setColors(colors = {}) {
+    this.colors = mergeGraphColors(this.colors, colors);
+    this.uploadGraph();
+    if (!this.running) this.renderOnce();
+    return { ...this.colors };
+  }
+
+  cameraEye() {
+    const { yaw, pitch, distance, target } = this.camera;
+    const horizontal = Math.cos(pitch) * distance;
+    return [
+      target[0] + (Math.sin(yaw) * horizontal),
+      target[1] + (Math.sin(pitch) * distance),
+      target[2] + (Math.cos(yaw) * horizontal),
+    ];
+  }
+
+  projectionView() {
+    const aspect = Math.max(0.001, this.canvas.width / Math.max(1, this.canvas.height));
+    const projection = perspectiveMatrix(Math.PI / 4, aspect, 0.05, 2000);
+    const view = lookAtMatrix(this.cameraEye(), this.camera.target);
+    return multiplyMatrices(projection, view);
+  }
+
+  advanceSimulation(timestamp) {
+    const now = Number.isFinite(timestamp)
+      ? timestamp
+      : (globalThis.performance?.now?.() ?? Date.now());
+    if (this.lastPhysicsTime === null) {
+      this.lastPhysicsTime = now;
+      return false;
+    }
+    const elapsed = Math.max(0, Math.min(0.05, (now - this.lastPhysicsTime) / 1000));
+    this.lastPhysicsTime = now;
+    this.physicsAccumulator += elapsed;
+    const fixedStep = Math.max(
+      1 / 240,
+      Math.min(1 / 20, Number(this.simulationOptions.fixedStep) || GRAPH_SIMULATION_DEFAULTS.fixedStep),
+    );
+    let moved = false;
+    let substeps = 0;
+    while (this.physicsAccumulator >= fixedStep && substeps < 4) {
+      const result = stepKnowledgeGraphSimulation(this.graph, this.simulation, {
+        ...this.simulationOptions,
+        dt: fixedStep,
+      });
+      moved ||= result.moved;
+      this.physicsAccumulator -= fixedStep;
+      substeps += 1;
+    }
+    if (substeps === 4) this.physicsAccumulator = Math.min(this.physicsAccumulator, fixedStep);
+    if (moved) this.updateDynamicGeometry();
+    return moved;
+  }
+
+  render = (timestamp) => {
+    if (!this.running || this.destroyed) return;
+    this.resize();
+    this.advanceSimulation(timestamp);
+    const gl = this.gl;
+    const background = this.colors.background;
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clearColor(background[0], background[1], background[2], background[3]);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    this.lastMvp = this.projectionView();
+
+    gl.useProgram(this.edgeProgram);
+    gl.uniformMatrix4fv(this.edgeMvp, false, this.lastMvp);
+    gl.bindVertexArray(this.edgeVao);
+    gl.drawArrays(gl.LINES, 0, this.edgeVertexCount);
+
+    gl.useProgram(this.nodeProgram);
+    gl.uniformMatrix4fv(this.nodeMvp, false, this.lastMvp);
+    gl.uniform1f(this.nodePointSize, Math.max(9, Math.min(24, 15 * this.pixelRatio())));
+    gl.bindVertexArray(this.nodeVao);
+    gl.drawArrays(gl.POINTS, 0, this.graph.nodes.length);
+    gl.bindVertexArray(null);
+    this.frame = this.animation.request(this.render);
+  };
+
+  pixelRatio() {
+    return Math.max(1, Math.min(2.5, Number(globalThis.devicePixelRatio) || 1));
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    const ratio = this.pixelRatio();
+    const width = Math.max(1, Math.round(rect.width * ratio));
+    const height = Math.max(1, Math.round(rect.height * ratio));
+    if (this.canvas.width !== width) this.canvas.width = width;
+    if (this.canvas.height !== height) this.canvas.height = height;
+  }
+
+  pause({ notify = true } = {}) {
+    if (!this.running) return;
+    this.running = false;
+    if (this.frame) this.animation.cancel(this.frame);
+    this.frame = 0;
+    this.lastPhysicsTime = null;
+    if (notify) this.options.onRunningChange?.(false);
+  }
+
+  resume() {
+    if (this.running || this.destroyed) return;
+    this.running = true;
+    this.lastPhysicsTime = null;
+    this.frame = this.animation.request(this.render);
+    this.options.onRunningChange?.(true);
+  }
+
+  reheat(temperature = 1) {
+    this.simulation.temperature = Math.max(this.simulation.temperature, Math.max(0, Math.min(1.5, Number(temperature) || 0)));
+    this.lastPhysicsTime = null;
+    this.physicsAccumulator = 0;
+    return this.simulation.temperature;
+  }
+
+  resetCamera({ render = true } = {}) {
+    const radius = this.graph.nodes.reduce((largest, node) => Math.max(largest, Math.hypot(...node.position)), 1);
+    this.camera = { yaw: 0.72, pitch: 0.38, distance: Math.max(10, radius * 2.55), target: [0, 0, 0] };
+    if (render && !this.running) this.renderOnce();
+  }
+
+  renderOnce() {
+    if (this.destroyed || this.running) return;
+    this.running = true;
+    this.render(globalThis.performance?.now?.() ?? Date.now());
+    this.pause({ notify: false });
+  }
+
+  setWorkspace(workspace) {
+    this.graph = buildKnowledgeGraph(workspace);
+    this.nodeByKey = new Map(this.graph.nodes.map((node) => [node.key, node]));
+    this.simulation = { velocities: new Map(), temperature: 1, tick: 0 };
+    this.physicsAccumulator = 0;
+    this.lastPhysicsTime = null;
+    if (!this.nodeByKey.has(this.selectedKey)) this.selectedKey = null;
+    this.uploadGraph();
+    if (!this.running) this.renderOnce();
+    return this.graph;
+  }
+
+  node(kind, id) {
+    return this.nodeByKey.get(graphKey(kind, id)) ?? null;
+  }
+
+  search(query, { kinds = [TEMPLATE, INSTANCE], limit = 50 } = {}) {
+    const needle = String(query ?? "").trim().toLocaleLowerCase();
+    if (!needle) return [];
+    const allowed = new Set(kinds);
+    const rank = (node) => {
+      const name = node.name.toLocaleLowerCase();
+      if (name === needle) return 0;
+      if (name.startsWith(needle)) return 1;
+      if (name.includes(needle)) return 2;
+      return 99;
+    };
+    const results = this.graph.nodes.filter((node) => allowed.has(node.kind) && rank(node) < 99)
+      .sort((left, right) => rank(left) - rank(right) || stableCompare(left.name, right.name) || stableCompare(left.key, right.key))
+      .slice(0, Math.max(0, limit));
+    this.options.onSearchResults?.(results, String(query ?? ""));
+    return results;
+  }
+
+  focusNode(kind, id, { select = true } = {}) {
+    const node = this.node(kind, id);
+    if (!node) return false;
+    this.camera.target = [...node.position];
+    this.camera.distance = Math.min(this.camera.distance, 12);
+    if (select) this.selectNode(node);
+    if (!this.running) this.renderOnce();
+    return true;
+  }
+
+  selectNode(nodeOrKey, { notify = true } = {}) {
+    const node = typeof nodeOrKey === "string" ? this.nodeByKey.get(nodeOrKey) : nodeOrKey;
+    this.selectedKey = node?.key ?? null;
+    this.updateNodeColors();
+    if (notify) this.options.onSelect?.(node ?? null);
+    if (!this.running) this.renderOnce();
+    return node ?? null;
+  }
+
+  navigateSelection() {
+    const node = this.nodeByKey.get(this.selectedKey);
+    if (node) this.options.onNavigate?.(node);
+    return node ?? null;
+  }
+
+  hitTest(clientX, clientY, radius = 18) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const mvp = this.projectionView();
+    let closest = null;
+    let closestDistance = radius;
+    let closestDepth = Infinity;
+    for (const node of this.graph.nodes) {
+      const clip = transformPoint(mvp, node.position);
+      if (clip[3] <= 0) continue;
+      const x = rect.left + (((clip[0] / clip[3]) + 1) * 0.5 * rect.width);
+      const y = rect.top + ((1 - ((clip[1] / clip[3]) + 1) * 0.5) * rect.height);
+      const distance = Math.hypot(clientX - x, clientY - y);
+      const depth = clip[2] / clip[3];
+      if (distance <= closestDistance && (distance < closestDistance || depth < closestDepth)) {
+        closest = node;
+        closestDistance = distance;
+        closestDepth = depth;
+      }
+    }
+    return closest;
+  }
+
+  installInteraction() {
+    const canvas = this.canvas;
+    if (!canvas.hasAttribute?.("tabindex")) canvas.setAttribute?.("tabindex", "0");
+    canvas.setAttribute?.("role", "application");
+    canvas.setAttribute?.("aria-label", this.options.ariaLabel ?? "Interactive three-dimensional knowledge graph");
+    if (canvas.style) canvas.style.touchAction = "none";
+    this.handlers = {
+      pointerdown: (event) => {
+        this.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, button: event.button, pan: event.button === 1 || event.button === 2 || event.shiftKey };
+        this.moved = false;
+        canvas.setPointerCapture?.(event.pointerId);
+        event.preventDefault();
+      },
+      pointermove: (event) => {
+        if (!this.pointer || this.pointer.id !== event.pointerId) {
+          const hovered = this.hitTest(event.clientX, event.clientY);
+          const key = hovered?.key ?? null;
+          if (key !== this.hoveredKey) {
+            this.hoveredKey = key;
+            this.updateNodeColors();
+            this.options.onHover?.(hovered ?? null);
+          }
+          return;
+        }
+        const dx = event.clientX - this.pointer.x;
+        const dy = event.clientY - this.pointer.y;
+        if (Math.hypot(dx, dy) > 2) this.moved = true;
+        this.pointer.x = event.clientX;
+        this.pointer.y = event.clientY;
+        if (this.pointer.pan) {
+          const scale = this.camera.distance * 0.0017;
+          const right = [Math.cos(this.camera.yaw), 0, -Math.sin(this.camera.yaw)];
+          const up = [0, 1, 0];
+          this.camera.target = this.camera.target.map((value, index) => value - (right[index] * dx * scale) + (up[index] * dy * scale));
+        } else {
+          this.camera.yaw -= dx * 0.006;
+          this.camera.pitch = Math.max(-1.45, Math.min(1.45, this.camera.pitch + (dy * 0.006)));
+        }
+        event.preventDefault();
+      },
+      pointerup: (event) => {
+        if (!this.pointer || this.pointer.id !== event.pointerId) return;
+        if (!this.moved && this.pointer.button === 0) this.selectNode(this.hitTest(event.clientX, event.clientY));
+        canvas.releasePointerCapture?.(event.pointerId);
+        this.pointer = null;
+      },
+      pointercancel: () => { this.pointer = null; },
+      wheel: (event) => {
+        this.camera.distance = Math.max(2.5, Math.min(500, this.camera.distance * Math.exp(event.deltaY * 0.0012)));
+        event.preventDefault();
+      },
+      dblclick: (event) => {
+        const node = this.hitTest(event.clientX, event.clientY);
+        if (node) {
+          this.selectNode(node);
+          this.options.onNavigate?.(node);
+        }
+      },
+      keydown: (event) => {
+        if (event.key === "Enter") { this.navigateSelection(); event.preventDefault(); }
+        else if (event.key === "Escape") { this.selectNode(null); event.preventDefault(); }
+        else if (event.key === " " || event.key.toLocaleLowerCase() === "p") { this.running ? this.pause() : this.resume(); event.preventDefault(); }
+        else if (event.key === "0" || event.key.toLocaleLowerCase() === "r") { this.resetCamera(); event.preventDefault(); }
+        else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+          const direction = event.key === "ArrowLeft" ? [-1, 0] : event.key === "ArrowRight" ? [1, 0] : event.key === "ArrowUp" ? [0, -1] : [0, 1];
+          this.camera.yaw += direction[0] * 0.08;
+          this.camera.pitch = Math.max(-1.45, Math.min(1.45, this.camera.pitch + (direction[1] * 0.08)));
+          event.preventDefault();
+        }
+      },
+      contextmenu: (event) => event.preventDefault(),
+    };
+    for (const [name, handler] of Object.entries(this.handlers)) canvas.addEventListener(name, handler, name === "wheel" ? { passive: false } : undefined);
+    this.resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => this.resize()) : null;
+    this.resizeObserver?.observe(canvas);
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.pause();
+    this.destroyed = true;
+    this.resizeObserver?.disconnect();
+    for (const [name, handler] of Object.entries(this.handlers ?? {})) this.canvas.removeEventListener(name, handler);
+    const gl = this.gl;
+    for (const buffer of [this.nodePositionBuffer, this.nodeColorBuffer, this.edgePositionBuffer, this.edgeColorBuffer]) if (buffer) gl.deleteBuffer(buffer);
+    for (const vertexArray of [this.nodeVao, this.edgeVao]) if (vertexArray) gl.deleteVertexArray(vertexArray);
+    for (const program of [this.nodeProgram, this.edgeProgram]) if (program) gl.deleteProgram(program);
+    this.nodeByKey.clear();
+    this.options.onDestroy?.();
+  }
+}
+
+/**
+ * Mount a WebGL2 graph on a canvas. Unsupported hardware is a normal result,
+ * not an exception, so the caller can render a useful fallback view.
+ */
+function createKnowledgeGraphView(canvas, workspace = {}, options = {}) {
+  if (!canvas || typeof canvas.getContext !== "function") {
+    return { supported: false, reason: "A canvas element is required.", destroy() {} };
+  }
+  let view;
+  try {
+    view = new WebGLKnowledgeGraph(canvas, workspace, options);
+  } catch (error) {
+    return {
+      supported: false,
+      reason: error?.message || "WebGL2 initialization failed.",
+      error,
+      destroy() {},
+    };
+  }
+  return {
+    supported: true,
+    get graph() { return view.graph; },
+    get running() { return view.running; },
+    get selected() { return view.nodeByKey.get(view.selectedKey) ?? null; },
+    pause: () => view.pause(),
+    resume: () => view.resume(),
+    reheat: (temperature) => view.reheat(temperature),
+    setColors: (colors) => view.setColors(colors),
+    reset: () => view.resetCamera(),
+    resize: () => view.resize(),
+    search: (query, searchOptions) => view.search(query, searchOptions),
+    focus: (kind, id, focusOptions) => view.focusNode(kind, id, focusOptions),
+    select: (kind, id) => view.selectNode(view.node(kind, id)),
+    navigate: () => view.navigateSelection(),
+    hitTest: (clientX, clientY, radius) => view.hitTest(clientX, clientY, radius),
+    setWorkspace: (nextWorkspace) => view.setWorkspace(nextWorkspace),
+    destroy: () => view.destroy(),
+  };
+}
+
 const contentPanel = document.querySelector("#content-panel");
 const contextPanel = document.querySelector("#context-panel");
 const modalLayer = document.querySelector("#modal-layer");
 const toastStack = document.querySelector("#toast-stack");
 const sidebarResizer = document.querySelector("#sidebar-resizer");
+const inspectorButton = document.querySelector("#inspector-button");
 
 let state = emptyWorkspaceState();
 let workspaceCatalog = { activeWorkspaceId: state.workspace.id, workspaces: [] };
@@ -955,17 +2094,20 @@ let modalReturnFocus = null;
 const expandedTemplates = new Set();
 let pickerSequence = 0;
 let adaptivePickerFrame = 0;
+let graphView = null;
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 520;
 const SIDEBAR_STORAGE_KEY = "mks-sidebar-width";
 const THEME_STORAGE_KEY = "mks-theme";
 const ACCENT_STORAGE_KEY = "mks-accent-color";
+const INSPECTOR_STORAGE_KEY = "clade-inspector-expanded";
 const DEFAULT_ACCENT = "#0A84FF";
 const PICKER_DIALOG_MAX_HEIGHT = 820;
 const PICKER_RESULTS_MAX_HEIGHT = 420;
 const PICKER_RESULTS_MIN_HEIGHT = 72;
 const MODAL_VIEWPORT_GUTTER = 48;
 let currentAccent = DEFAULT_ACCENT;
+let inspectorExpanded = localStorage.getItem(INSPECTOR_STORAGE_KEY) !== "false";
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
 const escapeAttr = escapeHtml;
@@ -1010,6 +2152,74 @@ function systemTimeHeaders() {
 
 function systemTimeCells(record) {
   return `<td class="system-time-cell">${escapeHtml(formatTime(record?.createdAt) || "Not recorded")}</td><td class="system-time-cell">${escapeHtml(formatTime(record?.updatedAt) || "Not recorded")}</td>`;
+}
+
+function inspectorRow(label, value, options = {}) {
+  return `<div class="inspector-row"><span>${escapeHtml(label)}</span><div>${value || '<span class="quiet-copy">None</span>'}${options.copy ? `<button class="inspector-copy" type="button" data-action="copy-text" data-copy-value="${escapeAttr(options.copy)}">Copy</button>` : ""}</div></div>`;
+}
+
+function setInspector(content = "") {
+  const hasContent = Boolean(String(content).trim());
+  inspectorButton.hidden = !hasContent;
+  inspectorButton.setAttribute("aria-expanded", String(hasContent && inspectorExpanded));
+  document.body.classList.toggle("inspector-collapsed", !hasContent || !inspectorExpanded);
+  contextPanel.hidden = !hasContent || !inspectorExpanded;
+  contextPanel.innerHTML = hasContent
+    ? `<header class="inspector-header"><h2>Inspector</h2><button class="icon-button" type="button" data-action="toggle-inspector" aria-label="Close Inspector"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg></button></header><div class="inspector-content">${content}</div>`
+    : "";
+}
+
+function toggleInspector() {
+  inspectorExpanded = !inspectorExpanded;
+  localStorage.setItem(INSPECTOR_STORAGE_KEY, String(inspectorExpanded));
+  renderInspectorForRoute();
+}
+
+function inboundRelationshipCount(instanceId) {
+  return state.values.reduce((count, record) => {
+    const field = state.fields.find((entry) => entry.id === record.fieldId);
+    if (!field || !["link", "linkList"].includes(field.type)) return count;
+    const values = Array.isArray(record.value) ? record.value : [record.value];
+    return count + (values.map(String).includes(String(instanceId)) ? 1 : 0);
+  }, 0);
+}
+
+function renderInspectorForRoute() {
+  if (route.kind === OBJECT_KINDS.WORKSPACE && route.id === "home") {
+    setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(state.workspace.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(state.workspace.updatedAt) || "Not recorded"))}${inspectorRow("Revision", escapeHtml(state.workspace.revision))}${inspectorRow("Stable ID", `<code>${escapeHtml(state.workspace.id)}</code>`, { copy: state.workspace.id })}</section>`);
+    return;
+  }
+  if (route.kind === OBJECT_KINDS.TEMPLATE || route.kind === OBJECT_KINDS.BASE) {
+    const template = state.templates.find((entry) => entry.id === route.id);
+    if (!template) return setInspector();
+    const scope = baseScope(state, template.id);
+    const parent = state.templates.find((entry) => entry.id === template.parentId);
+    setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(template.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(template.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(template.id)}</code>`, { copy: template.id })}${inspectorRow("Parent", parent ? semanticName("template", parent, { editable: false }) : "Root Template")}${inspectorRow("Branch", `${scope.templates.length.toLocaleString()} Templates · ${scope.instances.length.toLocaleString()} Instances`)}</section>`);
+    return;
+  }
+  if (route.kind === OBJECT_KINDS.FIELD) {
+    const field = state.fields.find((entry) => entry.id === route.id);
+    if (!field) return setInspector();
+    const usage = fieldUsage(state, field.id);
+    setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(field.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(field.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(field.id)}</code>`, { copy: field.id })}${inspectorRow("Introduced on", usage.directTemplates.map((entry) => semanticName("template", entry, { editable: false })).join(" ") || "None")}${inspectorRow("Reach", `${usage.templates.length.toLocaleString()} Templates · ${usage.instances.length.toLocaleString()} Instances`)}</section>`);
+    return;
+  }
+  if (route.kind === OBJECT_KINDS.INSTANCE) {
+    const instance = state.instances.find((entry) => entry.id === route.id);
+    if (!instance) return setInspector();
+    const template = state.templates.find((entry) => entry.id === instance.templateId);
+    const outbound = state.values.filter((record) => record.instanceId === instance.id && !isBlank(record.value) && ["link", "linkList"].includes(state.fields.find((field) => field.id === record.fieldId)?.type)).length;
+    const inbound = inboundRelationshipCount(instance.id);
+    const attachments = state.attachments.filter((entry) => entry.instanceId === instance.id && entry.status === "active").length;
+    setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(instance.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(instance.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(instance.id)}</code>`, { copy: instance.id })}${inspectorRow("Template", template ? semanticName("template", template, { editable: false }) : "Missing")}${inspectorRow("Completion", instance.completed ? '<span class="badge complete">Complete</span>' : '<span class="badge incomplete">Incomplete</span>')}${inspectorRow("Relationships", `${inbound.toLocaleString()} inbound · ${outbound.toLocaleString()} outbound`)}${inspectorRow("Attachments", attachments.toLocaleString())}</section>`);
+    return;
+  }
+  if (route.kind === OBJECT_KINDS.WORKSPACE && route.id === "graph") {
+    const graph = buildKnowledgeGraph(state);
+    setInspector(`<section class="inspector-section">${inspectorRow("Templates", graph.counts.templates.toLocaleString())}${inspectorRow("Instances", graph.counts.instances.toLocaleString())}${inspectorRow("Inheritance", graph.counts.inheritanceEdges.toLocaleString())}${inspectorRow("Governance", graph.counts.governanceEdges.toLocaleString())}${inspectorRow("Instance links", graph.counts.linkEdges.toLocaleString())}</section>`);
+    return;
+  }
+  setInspector();
 }
 
 function normalizeAccent(value) {
@@ -1090,6 +2300,7 @@ function applyAccent(value, { persist = true } = {}) {
   document.documentElement.dataset.accent = normalized;
   if (persist) localStorage.setItem(ACCENT_STORAGE_KEY, normalized);
   syncAppearanceControls();
+  graphView?.setColors?.(graphColors());
   return true;
 }
 
@@ -1136,7 +2347,9 @@ function semanticName(kind, object, options = {}) {
   const editable = options.editable !== false && ["workspace", "template", "field", "instance"].includes(kind);
   const href = kind === "workspace" ? routeHash("workspace", "home") : routeHash(kind, id);
   const classes = ["semantic-name", editable ? "renameable" : "", options.className ?? ""].filter(Boolean).join(" ");
-  return `<a class="${classes}" href="${escapeAttr(href)}" data-route data-kind="${escapeAttr(kind)}" data-id="${escapeAttr(id)}"${editable ? ` data-inline-rename="${escapeAttr(kind)}" title="Open. Select the rename control or press F2 to rename everywhere."` : ""}><span class="name-text">${escapeHtml(object.name)}</span>${editable ? '<span class="rename-hint" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m3.25 11.75-.5 2.5 2.5-.5 7.4-7.4-2-2-7.4 7.4Z"/><path d="m9.75 5.25 2 2"/></svg></span>' : ""}</a>`;
+  const link = `<a class="${classes}" href="${escapeAttr(href)}" data-route data-kind="${escapeAttr(kind)}" data-id="${escapeAttr(id)}"${editable ? ` data-inline-rename="${escapeAttr(kind)}" title="Open this record. Press F2 to rename it everywhere."` : ""}><span class="name-text">${escapeHtml(object.name)}</span></a>`;
+  if (!editable) return link;
+  return `<span class="semantic-name-group">${link}<button class="rename-hint" type="button" aria-label="Rename ${escapeAttr(object.name)} everywhere" title="Rename everywhere"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.25 11.75-.5 2.5 2.5-.5 7.4-7.4-2-2-7.4 7.4Z"/><path d="m9.75 5.25 2 2"/></svg></button></span>`;
 }
 
 function pageHeader(title, options = {}) {
@@ -1150,8 +2363,8 @@ function button(label, action, options = {}) {
   return `<button class="button ${options.primary ? "primary" : ""} ${options.danger ? "danger" : ""} ${options.quiet ? "quiet" : ""}" type="button" data-action="${escapeAttr(action)}"${options.id ? ` data-id="${escapeAttr(options.id)}"` : ""}${options.extra ?? ""}>${options.icon ? `<span aria-hidden="true">${options.icon}</span>` : ""}${escapeHtml(label)}</button>`;
 }
 
-function emptyState({ eyebrow = "Ready when you are", title, body, action = "", compact = false }) {
-  return `<section class="empty-state ${compact ? "compact" : ""}"><p class="eyebrow">${escapeHtml(eyebrow)}</p><h2>${escapeHtml(title)}</h2><p>${escapeHtml(body)}</p>${action ? `<div class="empty-actions">${action}</div>` : ""}</section>`;
+function emptyState({ title, body, action = "", compact = false }) {
+  return `<section class="empty-state ${compact ? "compact" : ""}"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(body)}</p>${action ? `<div class="empty-actions">${action}</div>` : ""}</section>`;
 }
 
 function toast(message, tone = "success") {
@@ -1468,7 +2681,7 @@ function handlePickerKeydown(event) {
 }
 
 function modalHeader(title, body = "") {
-  return `<header class="modal-header"><div><p class="eyebrow">Governed operation</p><h2>${escapeHtml(title)}</h2>${body ? `<p>${escapeHtml(body)}</p>` : ""}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">×</button></header>`;
+  return `<header class="modal-header"><div><h2>${escapeHtml(title)}</h2>${body ? `<p>${escapeHtml(body)}</p>` : ""}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg></button></header>`;
 }
 
 function formField(label, control, hint = "") {
@@ -1476,7 +2689,7 @@ function formField(label, control, hint = "") {
   return `<label class="form-field"><span>${escapeHtml(label)}</span>${control}${hint ? `<small>${escapeHtml(hint)}</small>` : ""}</label>`;
 }
 
-function searchablePicker({ name, items, selected = "", blankLabel = "None", required = false, multiple = false, dataAttributes = "", searchLabel = "Search options" }) {
+function searchablePicker({ name, items = [], selected = "", blankLabel = "None", required = false, multiple = false, dataAttributes = "", searchLabel = "Search options" }) {
   const id = `picker-${++pickerSequence}`;
   const normalized = items.map((entry) => ({
     value: String(entry.value ?? entry.id),
@@ -1507,19 +2720,34 @@ function searchablePicker({ name, items, selected = "", blankLabel = "None", req
   </div>`;
 }
 
+function templatePickerItems({ excludeIds = new Set() } = {}) {
+  return state.templates
+    .filter((template) => !excludeIds.has(template.id))
+    .map((template) => {
+      const lineage = templateLineage(state, template.id);
+      return {
+        value: template.id,
+        label: template.name,
+        detail: lineage.map((entry) => entry.name).join(" › "),
+      };
+    })
+    .sort((left, right) => left.detail.localeCompare(right.detail) || left.label.localeCompare(right.label));
+}
+
 function updateChrome() {
   document.querySelector("#workspace-name").textContent = state.workspace.name;
   document.querySelector("#template-count").textContent = state.templates.length;
   document.querySelector("#base-count").textContent = state.templates.length;
   document.querySelector("#field-count").textContent = state.fields.length;
   document.querySelector("#instance-count").textContent = state.instances.length;
-  document.querySelector("#archive-count").textContent = state.attachments.filter((entry) => entry.status === "archived").length;
+  const managedFiles = state.attachments.length + (state.inboxFiles?.length ?? 0);
+  document.querySelector("#file-count").textContent = managedFiles;
   document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? "Local SQLite workspace" : "Browser preview";
   document.querySelector("#repository-status").textContent = runtime.error ? "Repository error" : runtime.ready ? runtime.persistent ? "Saved locally" : "Preview session" : "Connecting";
   document.querySelector("#revision-label").textContent = runtime.ready ? `Revision ${state.workspace.revision}` : "Opening workspace";
   document.querySelector("#status-dot").className = `status-dot ${runtime.error ? "error" : runtime.ready ? "ready" : ""}`;
   document.querySelectorAll(".nav-item").forEach((node) => node.classList.toggle("active", node.dataset.view === (route.kind === OBJECT_KINDS.WORKSPACE ? route.id : owningWorkspace(route.kind))));
-  document.title = `${titleForRoute(state, route)} · Metadata Knowledge System`;
+  document.title = `${titleForRoute(state, route)} · Clade`;
   renderTree();
 }
 
@@ -1528,7 +2756,7 @@ function renderTreeNode(template, depth = 0, isLast = false) {
   const open = expandedTemplates.has(template.id);
   return `<div class="tree-branch ${isLast ? "is-last" : ""}">
     <div class="tree-node" role="treeitem" aria-level="${depth + 1}"${children.length ? ` aria-expanded="${open}"` : ""}>
-      ${children.length ? `<button class="tree-toggle" type="button" data-action="toggle-tree" data-id="${escapeAttr(template.id)}" aria-expanded="${open}" aria-label="${open ? "Collapse" : "Expand"} ${escapeAttr(template.name)}"><span aria-hidden="true">${open ? "-" : "+"}</span></button>` : '<span class="tree-spacer" aria-hidden="true"></span>'}
+      ${children.length ? `<button class="tree-toggle" type="button" data-action="toggle-tree" data-id="${escapeAttr(template.id)}" aria-expanded="${open}" aria-label="${open ? "Collapse" : "Expand"} ${escapeAttr(template.name)}"><span aria-hidden="true"></span></button>` : '<span class="tree-spacer" aria-hidden="true"></span>'}
       ${semanticName("template", template, { className: `tree-link ${route.id === template.id && ["template", "base"].includes(route.kind) ? "active" : ""}` })}
       <a class="tree-base" href="${escapeAttr(routeHash("base", template.id))}" data-route aria-label="Open ${escapeAttr(template.name)} Base" title="Open Base">Base</a>
     </div>
@@ -1542,8 +2770,39 @@ function renderTree() {
     container.innerHTML = '<p class="tree-empty">No Templates yet</p>';
     return;
   }
+  if ([OBJECT_KINDS.TEMPLATE, OBJECT_KINDS.BASE].includes(route.kind)) {
+    for (const ancestor of templateLineage(state, route.id).slice(0, -1)) expandedTemplates.add(ancestor.id);
+  }
   const roots = hierarchyRoots(state);
   container.innerHTML = roots.map((template, index) => renderTreeNode(template, 0, index === roots.length - 1)).join("");
+}
+
+function handleTreeKeydown(event) {
+  const control = event.target.closest?.(".tree-link, .tree-toggle");
+  if (!control || !["ArrowLeft", "ArrowRight"].includes(event.key)) return false;
+  const node = control.closest(".tree-node");
+  const toggle = node?.querySelector(":scope > .tree-toggle");
+  if (event.key === "ArrowRight") {
+    if (toggle?.getAttribute("aria-expanded") === "false") {
+      event.preventDefault();
+      toggle.click();
+      requestAnimationFrame(() => node.querySelector(".tree-link")?.focus());
+      return true;
+    }
+    const child = node?.parentElement?.querySelector(":scope > .tree-children > .tree-branch > .tree-node .tree-link");
+    if (child) { event.preventDefault(); child.focus(); return true; }
+  }
+  if (event.key === "ArrowLeft") {
+    if (toggle?.getAttribute("aria-expanded") === "true") {
+      event.preventDefault();
+      toggle.click();
+      requestAnimationFrame(() => node.querySelector(".tree-link")?.focus());
+      return true;
+    }
+    const parent = node?.parentElement?.parentElement?.closest(".tree-branch")?.querySelector(":scope > .tree-node .tree-link");
+    if (parent) { event.preventDefault(); parent.focus(); return true; }
+  }
+  return false;
 }
 
 function renderOverview() {
@@ -1621,7 +2880,7 @@ function contractRow(template, field, index, directIndex, directTotal) {
   const origin = state.templates.find((entry) => entry.id === field.originTemplateId);
   return `<div class="contract-row">
     <span class="order-number">${index + 1}</span>
-    <div class="contract-identity">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)} · ${conceptLink("field-role", field.role)}${field.required ? " · Required" : ""}</small></div>
+    <div class="contract-identity">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)} · ${conceptLink("field-role", field.role)}</small></div>
     <div class="contract-origin">${field.inherited ? `<span class="badge inherited">Inherited</span>${origin ? semanticName("template", origin, { editable: false }) : ""}` : '<span class="badge direct">Defined here</span>'}</div>
     <div class="row-actions">${field.inherited ? "" : `<button class="mini-action" type="button" data-action="move-field" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}" data-position="${directIndex - 1}" ${directIndex <= 0 ? "disabled" : ""} aria-label="Move up among direct Fields">↑</button><button class="mini-action" type="button" data-action="move-field" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}" data-position="${directIndex + 1}" ${directIndex >= directTotal - 1 ? "disabled" : ""} aria-label="Move down among direct Fields">↓</button><button class="mini-action danger-text" type="button" data-action="remove-field-from-template" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}">Remove</button>`}</div>
   </div>`;
@@ -1653,7 +2912,7 @@ function renderFieldDetail(field) {
     subtitle: field.definition || "No definition yet.",
     actions: button("Edit Field", "edit-field", { id: field.id, primary: true }),
   })}
-    <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong></div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Required</span><strong>${field.required ? "Yes" : "No"}</strong></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
+    <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong></div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Completion</span><strong>Value required</strong><small>Every Field in an Instance contract contributes to automatic completion.</small></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
     <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Structural ownership</p><h2>Direct introductions</h2><p>Move an introduction only when every populated value will remain governed.</p></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
     <section class="two-column-section"><div><div class="section-heading"><div><p class="eyebrow">Reverse usage</p><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><p class="eyebrow">Reach</p><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
     <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Definition</p><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
@@ -1685,6 +2944,158 @@ function renderInstances() {
   contentPanel.innerHTML = `${pageHeader("Instances", { subtitle: "A workspace-wide Base grouped by exact Template lineage", actions: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template first", "create-template", { primary: true, icon: "+" }) })}
     ${state.instances.length ? globalInstancesTable(groups) : emptyState({ title: canCreate ? "No Instances have been created" : "Instances need a Template", body: canCreate ? "Create an Instance from one of your Templates and its effective Field contract will appear automatically." : "Begin by creating a Template, then return here to create structured Instances.", action: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
   contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Workspace Base</p><h3>Every populated branch</h3><p>Root Template branches and descendants are grouped recursively. Empty branches are hidden, and Instances are sorted newest first inside their exact Template group.</p></section><section class="context-card subtle"><h3>Universal columns</h3><p>This cross-system view shows identity, exact Template, completion, creation time, and last edit time. Open a dedicated Base for that Template’s shared Field columns.</p></section>`;
+}
+
+function graphSelectionMarkup(node) {
+  if (!node) return '<p>Select a node to inspect it. Double-click a node to open its record.</p>';
+  const object = objectByKind(state, node.kind, node.id);
+  if (!object) return '<p>The selected node is no longer available.</p>';
+  return `<div><span>${escapeHtml(node.kind === "template" ? "Template" : "Instance")}</span><strong>${escapeHtml(object.name)}</strong></div><a class="button" href="${escapeAttr(routeHash(node.kind, node.id))}" data-route>Open record</a>`;
+}
+
+function updateGraphSelection(node) {
+  const panel = document.querySelector("#graph-selection");
+  if (panel) panel.innerHTML = graphSelectionMarkup(node);
+}
+
+function renderGraphSearchResults(query) {
+  const results = document.querySelector("#graph-search-results");
+  const input = document.querySelector("[data-graph-search]");
+  if (!results || !input || !graphView?.supported) return;
+  const hasQuery = Boolean(query.trim());
+  const matches = graphView.search(query, { limit: 12 });
+  results.hidden = !hasQuery;
+  input.setAttribute("aria-expanded", String(hasQuery));
+  input.removeAttribute("aria-activedescendant");
+  results.innerHTML = matches.length
+    ? matches.map((node, index) => `<button id="graph-search-result-${index}" type="button" role="option" tabindex="-1" aria-selected="false" data-graph-search-option data-action="focus-graph-node" data-kind="${escapeAttr(node.kind)}" data-id="${escapeAttr(node.id)}"><span>${escapeHtml(node.name)}</span><small>${escapeHtml(node.kind === "template" ? "Template" : "Instance")}</small></button>`).join("")
+    : '<p role="option" aria-disabled="true">No matching nodes</p>';
+}
+
+function dismissGraphSearch({ restoreFocus = false } = {}) {
+  const results = document.querySelector("#graph-search-results");
+  const input = document.querySelector("[data-graph-search]");
+  if (results) {
+    results.hidden = true;
+    results.querySelectorAll("[data-graph-search-option]").forEach((option) => option.setAttribute("aria-selected", "false"));
+  }
+  if (input) {
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    if (restoreFocus) input.focus();
+  }
+}
+
+function activateGraphSearchOption(options, index) {
+  if (!options.length) return;
+  const next = ((index % options.length) + options.length) % options.length;
+  options.forEach((option, optionIndex) => option.setAttribute("aria-selected", String(optionIndex === next)));
+  const input = document.querySelector("[data-graph-search]");
+  input?.setAttribute("aria-activedescendant", options[next].id);
+  options[next].scrollIntoView({ block: "nearest" });
+}
+
+function handleGraphSearchKeydown(event) {
+  const input = event.target.closest?.("[data-graph-search]");
+  if (!input) return false;
+  const results = document.querySelector("#graph-search-results");
+  if (!results || results.hidden) {
+    if (event.key === "Escape") { dismissGraphSearch(); event.preventDefault(); return true; }
+    return false;
+  }
+  const options = [...results.querySelectorAll("[data-graph-search-option]")];
+  const active = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
+  if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && options.length) {
+    event.preventDefault();
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? options.length - 1
+        : event.key === "ArrowDown" ? active + 1
+          : active < 0 ? options.length - 1 : active - 1;
+    activateGraphSearchOption(options, next);
+    return true;
+  }
+  if (event.key === "Enter" && options.length) {
+    event.preventDefault();
+    options[active < 0 ? 0 : active].click();
+    return true;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    dismissGraphSearch({ restoreFocus: true });
+    return true;
+  }
+  return false;
+}
+
+function graphPrefersReducedMotion() {
+  return typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function syncGraphMotionUi(running) {
+  const control = document.querySelector("[data-action='toggle-graph-motion']");
+  if (!control) return;
+  const paused = !running;
+  control.textContent = paused ? "Resume" : "Pause";
+  control.setAttribute("aria-pressed", String(paused));
+  control.setAttribute("aria-label", `${paused ? "Resume" : "Pause"} graph motion`);
+}
+
+function graphColors() {
+  const light = document.documentElement.dataset.theme === "light";
+  const accent = readableAccent(accentRgb(currentAccent), light ? "light" : "dark").map((channel) => channel / 255);
+  return {
+    background: light ? [0.965, 0.968, 0.975, 1] : [0.028, 0.03, 0.038, 1],
+    template: [...accent, 1],
+    instance: light ? [0.22, 0.24, 0.29, 0.92] : [0.78, 0.8, 0.86, 0.94],
+    selected: light ? [0.96, 0.51, 0.08, 1] : [1, 0.72, 0.2, 1],
+    inheritance: [...accent, 0.56],
+    governance: light ? [0.25, 0.27, 0.32, 0.28] : [0.64, 0.67, 0.74, 0.3],
+    link: light ? [0.08, 0.58, 0.4, 0.66] : [0.35, 0.9, 0.64, 0.68],
+  };
+}
+
+function mountGraphView() {
+  const canvas = document.querySelector("#knowledge-graph-canvas");
+  if (!canvas) return;
+  graphView = createKnowledgeGraphView(canvas, state, {
+    colors: graphColors(),
+    startPaused: graphPrefersReducedMotion(),
+    onSelect: updateGraphSelection,
+    onNavigate: (node) => { window.location.hash = routeHash(node.kind, node.id); },
+    onRunningChange: syncGraphMotionUi,
+  });
+  if (!graphView.supported) {
+    const fallback = document.querySelector("#graph-fallback");
+    const toolbar = document.querySelector("#graph-toolbar");
+    if (toolbar) {
+      toolbar.hidden = true;
+      toolbar.querySelectorAll("button, input").forEach((control) => { control.disabled = true; });
+    }
+    if (fallback) {
+      fallback.hidden = false;
+      fallback.innerHTML = `<strong>3D graph unavailable</strong><p>${escapeHtml(graphView.reason)}</p><p>Clade requires WebGL2 and hardware acceleration for this view. Your records remain fully available elsewhere.</p>`;
+      requestAnimationFrame(() => { if (fallback.isConnected) fallback.focus({ preventScroll: true }); });
+    }
+    canvas.hidden = true;
+    canvas.setAttribute("aria-hidden", "true");
+  }
+}
+
+function renderGraph() {
+  const graph = buildKnowledgeGraph(state);
+  const hasNodes = graph.nodes.length > 0;
+  const startsPaused = graphPrefersReducedMotion();
+  contentPanel.innerHTML = `${pageHeader("Graph", { subtitle: "A hardware-accelerated 3D view of this workspace" })}
+    ${hasNodes ? `<section class="graph-workspace">
+      <div class="graph-toolbar" id="graph-toolbar">
+        <label class="graph-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.75"/><path d="m12 12 4 4"/></svg><span class="visually-hidden">Find a graph node</span><input type="search" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="graph-search-results" data-graph-search placeholder="Find a Template or Instance…" autocomplete="off"></label>
+        <div class="graph-toolbar-actions"><button class="button" type="button" data-action="toggle-graph-motion" aria-pressed="${startsPaused}" aria-label="${startsPaused ? "Resume" : "Pause"} graph motion">${startsPaused ? "Resume" : "Pause"}</button><button class="button" type="button" data-action="reset-graph-camera">Reset view</button></div>
+        <div class="graph-search-results" id="graph-search-results" role="listbox" aria-label="Graph search results" hidden></div>
+      </div>
+      <div class="graph-stage"><canvas id="knowledge-graph-canvas"></canvas><div class="graph-fallback" id="graph-fallback" role="status" tabindex="-1" hidden></div><div class="graph-selection" id="graph-selection">${graphSelectionMarkup(null)}</div></div>
+      <footer class="graph-footer"><div class="graph-legend"><span class="template-node">Template</span><span class="instance-node">Instance</span><span class="inheritance-edge">Inheritance</span><span class="governance-edge">Governance</span><span class="link-edge">Instance link</span></div><p>Drag to orbit · Shift-drag or middle-drag to pan · Scroll to zoom · Double-click to open</p></footer>
+    </section>` : emptyState({ title: "Nothing to graph yet", body: "Templates and Instances will appear here automatically as you build this workspace.", action: button("Create Template", "create-template", { primary: true }) })}`;
+  if (hasNodes) requestAnimationFrame(mountGraphView);
 }
 
 function formatFileSize(bytes) {
@@ -1721,18 +3132,46 @@ function attachmentCard(attachment, index, total) {
 
 function renderAttachments(instance) {
   const attachments = attachmentsForInstance(instance.id);
-  return `<section class="section-block instance-attachments"><div class="section-heading"><div><p class="eyebrow">Managed files</p><h2>Attachments</h2><p>Files are copied into this workspace and remain exclusively owned by this Instance.</p></div>${button("Add attachments", "import-attachments", { id: instance.id, primary: true, icon: "+" })}</div>${attachments.length ? `<div class="attachment-gallery">${attachments.map((attachment, index) => attachmentCard(attachment, index, attachments.length)).join("")}</div>` : '<div class="attachment-empty"><strong>No attachments</strong><p>Add PDFs, images, audio, video, or other files. The originals remain untouched.</p></div>'}</section>`;
+  const inbox = state.inboxFiles.filter((entry) => entry.status === "inbox");
+  const actions = `${inbox.length ? button("Choose from Inbox", "choose-inbox-files", { id: instance.id }) : ""}${button("Import from Computer", "import-attachments", { id: instance.id, primary: true })}`;
+  return `<section class="section-block instance-attachments"><div class="section-heading"><div><h2>Attachments</h2><p>Managed copies owned exclusively by this Instance.</p></div><div>${actions}</div></div>${attachments.length ? `<div class="attachment-gallery">${attachments.map((attachment, index) => attachmentCard(attachment, index, attachments.length)).join("")}</div>` : '<div class="attachment-empty"><strong>No attachments</strong><p>Choose staged files from the Inbox or import files directly from your computer.</p></div>'}</section>`;
 }
 
-function renderArchive() {
-  const archived = state.attachments.filter((entry) => entry.status === "archived")
-    .sort((left, right) => String(right.updatedAt || right.createdAt).localeCompare(String(left.updatedAt || left.createdAt)) || left.id.localeCompare(right.id));
-  const rows = archived.map((attachment) => {
-    const owner = state.instances.find((entry) => entry.id === attachment.instanceId);
-    return `<article class="archived-attachment"><div class="archived-file-kind">${escapeHtml(attachmentPreviewKind(attachment))}</div><div><h3>${escapeHtml(attachment.originalName)}</h3><p>${formatFileSize(attachment.sizeBytes)} · owned by ${owner ? semanticName("instance", owner, { editable: false }) : '<span class="missing-object">Missing owner</span>'}</p><small>Archived ${escapeHtml(formatTime(attachment.updatedAt) || "time not recorded")}</small></div><div class="archived-attachment-actions">${button("Open", "open-attachment", { id: attachment.id, quiet: true })}${button("Show in Explorer", "reveal-attachment", { id: attachment.id, quiet: true })}${button("Restore", "restore-attachment", { id: attachment.id })}${button("Delete permanently", "review-permanent-attachment-delete", { id: attachment.id, danger: true })}</div></article>`;
-  }).join("");
-  contentPanel.innerHTML = `${pageHeader("Archive", { subtitle: "Recoverable attachments removed from Instance pages" })}${archived.length ? `<section class="archive-list">${rows}</section>` : emptyState({ eyebrow: "Archive empty", title: "No archived attachments", body: "Attachments you archive from an Instance will remain recoverable here until you deliberately delete them forever." })}`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Attachment lifecycle</p><h3>Recoverable by default</h3><p>Archiving does not delete the managed file. Restore it to its exclusive owner or permanently delete it here.</p></section><section class="context-card subtle"><h3>Instance deletion</h3><p>An Instance cannot be deleted while it owns active or archived attachments. This prevents file loss through a cascading delete.</p></section>`;
+function managedFileSort(left, right) {
+  return String(right.createdAt || right.updatedAt).localeCompare(String(left.createdAt || left.updatedAt)) || left.id.localeCompare(right.id);
+}
+
+function archivedFileSort(left, right) {
+  return String(right.updatedAt || right.createdAt).localeCompare(String(left.updatedAt || left.createdAt)) || left.id.localeCompare(right.id);
+}
+
+function inboxFileCard(file) {
+  const kind = attachmentPreviewKind(file);
+  return `<article class="file-card"><div class="file-card-preview ${kind}" data-attachment-preview data-source="inbox" data-id="${escapeAttr(file.id)}" data-kind="${kind}" data-name="${escapeAttr(file.originalName)}"><div class="attachment-preview-loading">Preparing preview…</div></div><div class="file-card-body"><h3>${escapeHtml(file.originalName)}</h3><p>${escapeHtml(file.mimeType || "File")} · ${formatFileSize(file.sizeBytes)}</p><small>Added ${escapeHtml(formatTime(file.createdAt) || "time not recorded")}</small></div><div class="file-card-actions">${button("Open", "open-inbox-file", { id: file.id, quiet: true })}${button("Show in Explorer", "reveal-inbox-file", { id: file.id, quiet: true })}${state.instances.length ? button("Attach to Instance", "attach-inbox-file", { id: file.id, primary: true }) : ""}${state.templates.length ? button("Create Instance", "create-instance-from-inbox", { id: file.id }) : ""}${button("Archive", "archive-inbox-file", { id: file.id, quiet: true })}</div></article>`;
+}
+
+function attachedFileRow(attachment) {
+  const owner = state.instances.find((entry) => entry.id === attachment.instanceId);
+  return `<article class="managed-file-row"><div class="managed-file-kind">${escapeHtml(attachmentPreviewKind(attachment))}</div><div><h3>${escapeHtml(attachment.originalName)}</h3><p>${formatFileSize(attachment.sizeBytes)} · ${owner ? semanticName("instance", owner, { editable: false }) : '<span class="missing-object">Missing owner</span>'}</p><small>Attached ${escapeHtml(formatTime(attachment.createdAt) || "time not recorded")}</small></div><div class="managed-file-actions">${button("Open", "open-attachment", { id: attachment.id, quiet: true })}${button("Show in Explorer", "reveal-attachment", { id: attachment.id, quiet: true })}${button("Archive", "archive-attachment", { id: attachment.id, quiet: true })}</div></article>`;
+}
+
+function archivedFileRow(file, owned) {
+  const owner = owned ? state.instances.find((entry) => entry.id === file.instanceId) : null;
+  return `<article class="managed-file-row archived"><div class="managed-file-kind">${escapeHtml(attachmentPreviewKind(file))}</div><div><h3>${escapeHtml(file.originalName)}</h3><p>${formatFileSize(file.sizeBytes)}${owned ? ` · ${owner ? semanticName("instance", owner, { editable: false }) : "Missing owner"}` : " · Unassigned"}</p><small>Archived ${escapeHtml(formatTime(file.updatedAt) || "time not recorded")}</small></div><div class="managed-file-actions">${button("Open", owned ? "open-attachment" : "open-inbox-file", { id: file.id, quiet: true })}${button("Show in Explorer", owned ? "reveal-attachment" : "reveal-inbox-file", { id: file.id, quiet: true })}${button("Restore", owned ? "restore-attachment" : "restore-inbox-file", { id: file.id })}${button("Delete permanently", owned ? "review-permanent-attachment-delete" : "review-permanent-inbox-delete", { id: file.id, danger: true })}</div></article>`;
+}
+
+function renderFiles() {
+  const inbox = state.inboxFiles.filter((entry) => entry.status === "inbox").sort(managedFileSort);
+  const attached = state.attachments.filter((entry) => entry.status === "active").sort(managedFileSort);
+  const archivedInbox = state.inboxFiles.filter((entry) => entry.status === "archived").sort(archivedFileSort);
+  const archivedOwned = state.attachments.filter((entry) => entry.status === "archived").sort(archivedFileSort);
+  const archived = [...archivedInbox.map((file) => ({ file, owned: false })), ...archivedOwned.map((file) => ({ file, owned: true }))]
+    .sort((left, right) => archivedFileSort(left.file, right.file));
+  contentPanel.innerHTML = `${pageHeader("Files", { subtitle: "A private, workspace-specific staging and attachment system", actions: button("Import to Inbox", "import-inbox-files", { primary: true }) })}
+    <section class="file-lifecycle-summary"><div><strong>${inbox.length}</strong><span>Inbox</span></div><div><strong>${attached.length}</strong><span>Attached</span></div><div><strong>${archived.length}</strong><span>Archived</span></div></section>
+    <section class="files-section"><div class="section-heading"><div><h2>Inbox</h2><p>Staged managed copies that are not yet part of an Instance.</p></div></div>${inbox.length ? `<div class="file-card-grid">${inbox.map(inboxFileCard).join("")}</div>` : emptyState({ compact: true, title: "Inbox empty", body: "Import files here before deciding which Instance should own them.", action: button("Import to Inbox", "import-inbox-files", { primary: true }) })}</section>
+    <section class="files-section"><div class="section-heading"><div><h2>Attached</h2><p>Every active file and its exclusive owner.</p></div></div>${attached.length ? `<div class="managed-file-list">${attached.map(attachedFileRow).join("")}</div>` : '<p class="quiet-copy">No files are attached to an Instance.</p>'}</section>
+    <section class="files-section"><div class="section-heading"><div><h2>Archive</h2><p>Recoverable files, whether staged or owned.</p></div></div>${archived.length ? `<div class="managed-file-list">${archived.map(({ file, owned }) => archivedFileRow(file, owned)).join("")}</div>` : '<p class="quiet-copy">The Archive is empty.</p>'}</section>`;
 }
 
 async function hydrateAttachmentPreviews() {
@@ -1745,7 +3184,9 @@ async function hydrateAttachmentPreviews() {
       continue;
     }
     try {
-      const url = await attachmentFileUrl(preview.dataset.id);
+      const url = preview.dataset.source === "inbox"
+        ? await inboxFileUrl(preview.dataset.id, state.workspace.id)
+        : await attachmentFileUrl(preview.dataset.id);
       let media;
       if (kind === "image") {
         media = document.createElement("img");
@@ -1799,7 +3240,7 @@ function renderInstanceDetail(instance) {
 
 function instanceFieldRow(instance, field) {
   const value = instanceValue(state, instance.id, field.id);
-  return `<div class="instance-field-row ${isBlank(value) ? "blank" : ""}"><div class="instance-field-label">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}${field.required ? " · Required" : ""}</small></div><div class="instance-value"><div class="instance-value-content">${renderValue(field, value)}</div><button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)}">✎</button></div></div>`;
+  return `<div class="instance-field-row ${isBlank(value) ? "blank" : ""}"><div class="instance-field-label">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}</small></div><div class="instance-value"><div class="instance-value-content">${renderValue(field, value)}</div><button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)}">Edit</button></div></div>`;
 }
 
 function baseValueCell(instance, field) {
@@ -2003,10 +3444,12 @@ async function reviewWorkspaceDeletion(workspaceId) {
 }
 
 function render() {
+  graphView?.destroy?.();
+  graphView = null;
   if (!routeExists(state, route)) route = { kind: OBJECT_KINDS.WORKSPACE, id: "home" };
   updateChrome();
   if (route.kind === OBJECT_KINDS.WORKSPACE) {
-    ({ home: renderOverview, templates: renderTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, archive: renderArchive, history: renderHistory }[route.id] ?? renderOverview)();
+    ({ home: renderOverview, templates: renderTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, graph: renderGraph, files: renderFiles, history: renderHistory }[route.id] ?? renderOverview)();
   } else if (route.kind === OBJECT_KINDS.TEMPLATE) {
     const object = objectByKind(state, "template", route.id); object ? renderTemplateDetail(object) : renderNotFound();
   } else if (route.kind === OBJECT_KINDS.BASE) {
@@ -2018,6 +3461,7 @@ function render() {
   } else if (route.kind === OBJECT_KINDS.CONCEPT) {
     renderConcept(route.id);
   }
+  renderInspectorForRoute();
   requestAnimationFrame(() => {
     contentPanel.querySelector("h1")?.focus({ preventScroll: true });
     hydrateAttachmentPreviews();
@@ -2027,14 +3471,14 @@ function render() {
 function openTemplateForm(template = null, parentId = "") {
   const editing = Boolean(template);
   const selectedParent = template?.parentId ?? parentId;
-  const roots = hierarchyRoots(state);
   const root = editing ? templateLineage(state, template.id)[0] : selectedParent ? templateLineage(state, selectedParent)[0] : null;
   const showNaming = !selectedParent && (!editing || !template.parentId);
+  const excludedParents = editing ? new Set([template.id, ...childrenOf(state, template.id).flatMap(function collect(child) { return [child.id, ...childrenOf(state, child.id).flatMap(collect)]; })]) : new Set();
   showModal(`${modalHeader(editing ? "Edit Template" : parentId ? "Create child Template" : "Create Template", editing ? "Change the canonical definition or hierarchy position." : "Define a structure for future Instances.")}
     <form class="modal-form" data-form="template" data-id="${escapeAttr(template?.id ?? "")}">
       ${formField("Name", `<input name="name" value="${escapeAttr(template?.name ?? "")}" required autocomplete="off" autofocus>`, "The visible name may be changed from any Template link later.")}
       ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(template?.definition ?? "")}</textarea>`, "State what this datatype represents.")}
-      ${formField("Parent Template", searchablePicker({ name: "parentTemplateId", items: state.templates.filter((entry) => entry.id !== template?.id), selected: selectedParent, blankLabel: "None · create a root Template", dataAttributes: "data-template-parent", searchLabel: "Search Templates" }), "A child inherits its parent’s Field contract.")}
+      ${formField("Parent Template", searchablePicker({ name: "parentTemplateId", items: templatePickerItems({ excludeIds: excludedParents }), selected: selectedParent, blankLabel: "None · create a root Template", dataAttributes: "data-template-parent", searchLabel: "Search Templates" }), "A child inherits its parent’s Field contract. Descendants are excluded to prevent cycles.")}
       <div data-naming-field ${showNaming ? "" : "hidden"}>${formField("Root naming convention", searchablePicker({ name: "namingConvention", items: NAMING_CONVENTIONS, selected: root?.namingConvention ?? template?.namingConvention ?? "unique", blankLabel: null, required: true, searchLabel: "Search naming conventions" }), "Descendants inherit this convention.")}</div>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Template" : "Create Template" });
@@ -2047,19 +3491,28 @@ function openFieldForm(field = null, attachTemplateId = "") {
     <form class="modal-form" data-form="field" data-id="${escapeAttr(field?.id ?? "")}" data-attach-template-id="${escapeAttr(attachTemplateId)}">
       ${formField("Name", `<input name="name" value="${escapeAttr(field?.name ?? "")}" required autocomplete="off" autofocus>`, "Names remain globally synchronized by stable Field ID.")}
       <div class="form-grid">${formField("Field type", searchablePicker({ name: "fieldType", items: FIELD_TYPES, selected: field?.type ?? "text", blankLabel: null, required: true, dataAttributes: "data-field-type", searchLabel: "Search Field Types" }))}${formField("Role", searchablePicker({ name: "role", items: FIELD_ROLES, selected: field?.role ?? "ordinary", blankLabel: null, required: true, searchLabel: "Search Field Roles" }))}</div>
-      <div data-link-target-field ${linkType ? "" : "hidden"}>${formField("Allowed target Template", searchablePicker({ name: "allowedTargetTemplateId", items: state.templates.map((template) => ({ ...template, detail: "Includes this Template and every descendant" })), selected: field?.allowedTargetTemplateId ?? "", blankLabel: "Choose a target Template", required: linkType, dataAttributes: "data-allowed-target-template", searchLabel: "Search Templates" }), "Only Instances governed by this Template or one of its descendants can be selected as values.")}</div>
+      <div data-link-target-field ${linkType ? "" : "hidden"}>${formField("Allowed target Template", searchablePicker({ name: "allowedTargetTemplateId", items: templatePickerItems(), selected: field?.allowedTargetTemplateId ?? "", blankLabel: "Choose a target Template", required: linkType, dataAttributes: "data-allowed-target-template", searchLabel: "Search Templates" }), "Only Instances governed by this Template or one of its descendants can be selected as values.")}</div>
       ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(field?.definition ?? "")}</textarea>`, "The definition governs meaning wherever the Field appears.")}
-      <label class="check-field"><input type="checkbox" name="required" ${field?.required ? "checked" : ""}><span><strong>Required value</strong><small>Instances must supply a value before completion.</small></span></label>
+      <p class="form-note">Every Field in an Instance contract must have a value before that Instance is automatically complete.</p>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Field" : "Create Field" });
 }
 
 function updateFieldTargetControl(form, fieldType) {
   const wrapper = form.querySelector("[data-link-target-field]");
-  const picker = wrapper?.querySelector("[data-searchable-picker]");
   const isLink = ["link", "linkList"].includes(fieldType);
   if (wrapper) wrapper.hidden = !isLink;
-  if (picker) picker.dataset.required = String(isLink);
+  if (!wrapper || !isLink) return;
+  const currentValue = wrapper.querySelector("[data-picker-value]")?.value ?? "";
+  wrapper.innerHTML = formField("Allowed target Template", searchablePicker({
+    name: "allowedTargetTemplateId",
+    items: templatePickerItems(),
+    selected: currentValue,
+    blankLabel: "Choose a target Template",
+    required: true,
+    dataAttributes: "data-allowed-target-template",
+    searchLabel: "Search Templates",
+  }), "Only Instances governed by this Template or one of its descendants can be selected as values.");
 }
 
 function openMoveFieldIntroductionForm(fieldId, fromTemplateId) {
@@ -2078,19 +3531,40 @@ function openMoveFieldIntroductionForm(fieldId, fromTemplateId) {
     </form>`, { label: "Move Field introduction" });
 }
 
-function openInstanceForm(instance = null, templateId = "") {
+function openInstanceForm(instance = null, templateId = "", inboxFileId = "") {
   if (!state.templates.length) return openTemplateForm();
   const editing = Boolean(instance);
   const selectedTemplateId = instance?.templateId ?? templateId;
   const selectedRoot = selectedTemplateId ? templateLineage(state, selectedTemplateId)[0] : null;
   const generated = !editing && selectedRoot?.namingConvention === "generated";
   showModal(`${modalHeader(editing ? "Edit Instance" : "Create Instance", editing ? "Rename, reclassify, or update its notes." : "Choose the Template contract this record will follow.")}
-    <form class="modal-form" data-form="instance" data-id="${escapeAttr(instance?.id ?? "")}">
+    <form class="modal-form" data-form="instance" data-id="${escapeAttr(instance?.id ?? "")}" data-inbox-file-id="${escapeAttr(inboxFileId)}">
       <div data-instance-name-field>${formField("Name", `<input name="name" value="${escapeAttr(instance?.name ?? "")}" ${generated ? "disabled" : "required"} autocomplete="off" autofocus placeholder="${generated ? "Generated when committed" : "Enter a unique name"}">`, generated ? "This Template branch generates names. You can rename the committed Instance later." : "The name can be edited from any Instance link later.")}</div>
       ${formField("Template", searchablePicker({ name: "templateId", items: state.templates, selected: selectedTemplateId, blankLabel: "Choose a Template", required: true, dataAttributes: "data-instance-template", searchLabel: "Search Templates" }), editing ? "Changing this reclassifies the Instance after impact review." : "Fields are inherited from this Template.")}
       ${formField("Notes", `<textarea name="notes" rows="5">${escapeHtml(instance?.notes ?? "")}</textarea>`, "Narrative context that does not belong in a structured Field.")}
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Instance" : "Create Instance" });
+}
+
+function openAttachInboxFileForm(fileId) {
+  const file = state.inboxFiles.find((entry) => entry.id === fileId && entry.status === "inbox");
+  if (!file) return;
+  if (!state.instances.length) {
+    toast("Create an Instance before assigning this file.", "error");
+    return;
+  }
+  const items = [...state.instances].sort((left, right) => left.name.localeCompare(right.name)).map((instance) => ({
+    ...instance,
+    detail: state.templates.find((template) => template.id === instance.templateId)?.name ?? "Instance",
+  }));
+  showModal(`${modalHeader("Attach to Instance", `“${file.originalName}” will become exclusively owned by the selected Instance.`)}<form class="modal-form" data-form="attach-inbox-file" data-file-id="${escapeAttr(file.id)}">${formField("Instance", searchablePicker({ name: "instanceId", items, blankLabel: "Choose an Instance", required: true, searchLabel: "Search Instances" }))}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Attach file</button></div></form>`, { label: "Attach Inbox file" });
+}
+
+function openChooseInboxFilesForm(instanceId) {
+  const instance = state.instances.find((entry) => entry.id === instanceId);
+  const files = state.inboxFiles.filter((entry) => entry.status === "inbox").sort(managedFileSort);
+  if (!instance || !files.length) return;
+  showModal(`${modalHeader("Choose from Inbox", `Selected files will become exclusively owned by “${instance.name}”.`)}<form class="modal-form" data-form="attach-inbox-files" data-instance-id="${escapeAttr(instance.id)}">${formField("Files", searchablePicker({ name: "fileIds", items: files.map((file) => ({ id: file.id, name: file.originalName, detail: `${formatFileSize(file.sizeBytes)} · ${file.mimeType || "File"}` })), selected: [], blankLabel: null, required: true, multiple: true, searchLabel: "Search Inbox files" }))}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Attach selected files</button></div></form>`, { label: "Choose Inbox files", wide: true });
 }
 
 function openAddFieldForm(templateId) {
@@ -2172,6 +3646,7 @@ function renderSearchResults(query) {
 }
 
 function inlineRename(link) {
+  if (!link) return;
   if (link.closest(".inline-name-editor")) return;
   const kind = link.dataset.inlineRename;
   const id = link.dataset.id;
@@ -2181,8 +3656,8 @@ function inlineRename(link) {
   form.className = "inline-name-editor";
   form.dataset.kind = kind;
   form.dataset.id = id;
-  form.innerHTML = `<input name="name" aria-label="Rename ${escapeAttr(object.name)} everywhere" value="${escapeAttr(object.name)}"><button type="submit" aria-label="Save name">✓</button><button type="button" data-action="cancel-inline-rename" aria-label="Cancel">×</button>`;
-  link.replaceWith(form);
+  form.innerHTML = `<input name="name" aria-label="Rename ${escapeAttr(object.name)} everywhere" value="${escapeAttr(object.name)}"><div class="inline-name-actions"><button class="inline-name-done" type="submit">Done</button><button class="inline-name-cancel" type="button" data-action="cancel-inline-rename">Cancel</button></div>`;
+  (link.closest(".semantic-name-group") ?? link).replaceWith(form);
   const input = form.querySelector("input");
   input.focus(); input.select();
 }
@@ -2289,10 +3764,54 @@ async function applyAttachmentChange(change, success, { closeDialog = false } = 
   }
 }
 
+async function applyInboxChange(change, success, { closeDialog = false } = {}) {
+  if (busy) return;
+  if (!runtime.desktop) {
+    toast("The Files Inbox is available in the installed desktop application.", "error");
+    return;
+  }
+  busy = true;
+  const before = state;
+  try {
+    state = normalizeWorkspaceState(await change(before.workspace.id, before.workspace.revision));
+    if (closeDialog) closeModal({ restoreFocus: false });
+    render();
+    const message = typeof success === "function" ? success(before, state) : success;
+    if (message) toast(message);
+  } catch (error) {
+    toast(error.message ?? String(error), "error");
+    if (/revision|conflict|workspace|changed/i.test(error.message ?? "")) await refreshFromRepository();
+  } finally {
+    busy = false;
+  }
+}
+
+async function attachInboxFilesToInstance(fileIds, instanceId, { closeDialog = true } = {}) {
+  if (!runtime.desktop || busy) return;
+  busy = true;
+  try {
+    state = normalizeWorkspaceState(await attachInboxFiles(fileIds, instanceId, state.workspace.id, state.workspace.revision));
+    if (closeDialog) closeModal({ restoreFocus: false });
+    render();
+    toast(`${fileIds.length} ${fileIds.length === 1 ? "file" : "files"} attached.`);
+  } catch (error) {
+    toast(error.message ?? String(error), "error");
+    if (/revision|conflict|workspace|changed/i.test(error.message ?? "")) await refreshFromRepository();
+  } finally {
+    busy = false;
+  }
+}
+
 function reviewPermanentAttachmentDelete(attachmentId) {
   const attachment = state.attachments.find((entry) => entry.id === attachmentId && entry.status === "archived");
   if (!attachment) return;
   showModal(`${modalHeader("Delete attachment permanently", "This is the only attachment operation that cannot be undone.")}<div class="permanent-delete-review"><h3>${escapeHtml(attachment.originalName)}</h3><p>The managed copy will be removed from this workspace. The application cannot restore it afterward.</p><dl><div><dt>Size</dt><dd>${formatFileSize(attachment.sizeBytes)}</dd></div><div><dt>Checksum</dt><dd><code>${escapeHtml(attachment.checksumSha256 || "Not recorded")}</code></dd></div></dl></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button>${button("Delete permanently", "confirm-permanent-attachment-delete", { id: attachment.id, danger: true })}</div>`, { label: "Delete attachment permanently" });
+}
+
+function reviewPermanentInboxDelete(fileId) {
+  const file = state.inboxFiles.find((entry) => entry.id === fileId && entry.status === "archived");
+  if (!file) return;
+  showModal(`${modalHeader("Delete file permanently", "This is the only Inbox operation that cannot be undone.")}<div class="permanent-delete-review"><h3>${escapeHtml(file.originalName)}</h3><p>The managed copy will be removed from this workspace. The original file outside Clade is never changed.</p><dl><div><dt>Size</dt><dd>${formatFileSize(file.sizeBytes)}</dd></div><div><dt>Checksum</dt><dd><code>${escapeHtml(file.checksumSha256 || "Not recorded")}</code></dd></div></dl></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button>${button("Delete permanently", "confirm-permanent-inbox-delete", { id: file.id, danger: true })}</div>`, { label: "Delete staged file permanently" });
 }
 
 async function submitInlineRename(form) {
@@ -2331,7 +3850,7 @@ function operationFromForm(form) {
       ...(linkType ? { allowedTargetTemplateId: String(data.get("allowedTargetTemplateId") ?? "") } : existing ? { allowedTargetTemplateId: null } : {}),
       role: String(data.get("role") ?? "ordinary"),
       definition: String(data.get("definition") ?? "").trim(),
-      required: data.get("required") === "on",
+      required: true,
       ...(!existing && attachTemplateId ? { templateId: attachTemplateId } : {}),
     };
   }
@@ -2386,6 +3905,16 @@ async function handleForm(form) {
     if (!runtime.desktop) throw new WorkspaceError("Workspace catalogue changes require the installed desktop application.");
     return applyWorkspaceLifecycle(() => renameWorkspace(form.dataset.workspaceId, name, Number(form.dataset.revision)), `Renamed the workspace to “${name}”.`);
   }
+  if (form.dataset.form === "attach-inbox-file") {
+    const instanceId = String(new FormData(form).get("instanceId") ?? "");
+    if (!instanceId) throw new WorkspaceError("Choose an Instance before continuing.");
+    return attachInboxFilesToInstance([form.dataset.fileId], instanceId);
+  }
+  if (form.dataset.form === "attach-inbox-files") {
+    const fileIds = new FormData(form).getAll("fileIds").map(String).filter(Boolean);
+    if (!fileIds.length) throw new WorkspaceError("Choose at least one Inbox file.");
+    return attachInboxFilesToInstance(fileIds, form.dataset.instanceId);
+  }
   const operation = operationFromForm(form);
   if (!operation.name && ["createTemplate", "updateTemplate", "createField", "updateField"].includes(operation.kind)) throw new WorkspaceError("A name is required.");
   if (!operation.name && operation.kind === "createInstance") {
@@ -2401,6 +3930,7 @@ async function handleForm(form) {
     return;
   }
   const createdName = operation.name;
+  const inboxFileId = form.dataset.inboxFileId ?? "";
   const existingInstanceIds = new Set(state.instances.map((entry) => entry.id));
   await reviewOperation(operation, {
     success: createdName ? `${operation.kind.startsWith("create") ? "Created" : "Updated"} “${createdName}”.` : "Instance created with a generated name.",
@@ -2410,9 +3940,15 @@ async function handleForm(form) {
     } : operation.kind === "createField" && !operation.templateId ? (nextState) => {
       const object = nextState.fields.find((entry) => entry.name === createdName);
       if (object) window.location.hash = routeHash("field", object.id);
-    } : operation.kind === "createInstance" ? (nextState) => {
+    } : operation.kind === "createInstance" ? async (nextState) => {
       const object = nextState.instances.find((entry) => createdName ? entry.name === createdName : !existingInstanceIds.has(entry.id));
-      if (object) window.location.hash = routeHash("instance", object.id);
+      if (!object) return;
+      window.location.hash = routeHash("instance", object.id);
+      if (inboxFileId && runtime.desktop) {
+        state = normalizeWorkspaceState(await attachInboxFiles([inboxFileId], object.id, nextState.workspace.id, nextState.workspace.revision));
+        render();
+        toast("Inbox file attached to the new Instance.");
+      }
     } : null,
   });
 }
@@ -2420,6 +3956,51 @@ async function handleForm(form) {
 async function handleAction(target) {
   const action = target.dataset.action;
   const id = target.dataset.id;
+  if (action === "toggle-inspector") { toggleInspector(); return; }
+  if (action === "copy-text") {
+    try {
+      await navigator.clipboard.writeText(target.dataset.copyValue ?? "");
+      toast("Copied to the clipboard.");
+    } catch {
+      toast("Clade could not copy that value.", "error");
+    }
+    return;
+  }
+  if (action === "toggle-graph-motion") {
+    if (!graphView?.supported) return;
+    if (graphView.running) graphView.pause();
+    else graphView.resume();
+    return;
+  }
+  if (action === "reset-graph-camera") { graphView?.reset?.(); return; }
+  if (action === "focus-graph-node") {
+    graphView?.focus?.(target.dataset.kind, id);
+    dismissGraphSearch();
+    return;
+  }
+  if (action === "import-inbox-files") {
+    const beforeCount = state.inboxFiles.length;
+    return applyInboxChange(
+      (workspaceId, revision) => importInboxFiles(workspaceId, revision),
+      (_before, after) => after.inboxFiles.length === beforeCount ? "No files were selected." : `${after.inboxFiles.length - beforeCount} ${after.inboxFiles.length - beforeCount === 1 ? "file" : "files"} added to the Inbox.`,
+    );
+  }
+  if (action === "choose-inbox-files") { openChooseInboxFilesForm(id); return; }
+  if (action === "attach-inbox-file") { openAttachInboxFileForm(id); return; }
+  if (action === "create-instance-from-inbox") { openInstanceForm(null, "", id); return; }
+  if (action === "archive-inbox-file") return applyInboxChange((workspaceId, revision) => archiveInboxFile(id, workspaceId, revision), "File moved to the Archive.");
+  if (action === "restore-inbox-file") return applyInboxChange((workspaceId, revision) => restoreInboxFile(id, workspaceId, revision), "File restored to the Inbox.");
+  if (action === "review-permanent-inbox-delete") { reviewPermanentInboxDelete(id); return; }
+  if (action === "confirm-permanent-inbox-delete") return applyInboxChange((workspaceId, revision) => permanentlyDeleteInboxFile(id, workspaceId, revision), "File permanently deleted from Clade.", { closeDialog: true });
+  if (["open-inbox-file", "reveal-inbox-file"].includes(action)) {
+    if (!runtime.desktop) { toast("This file action is available in the installed desktop application.", "error"); return; }
+    try {
+      await (action === "open-inbox-file" ? openInboxFile(id, state.workspace.id) : revealInboxFile(id, state.workspace.id));
+    } catch (error) {
+      toast(error.message ?? String(error), "error");
+    }
+    return;
+  }
   if (action === "import-attachments") {
     const beforeCount = state.attachments.length;
     return applyAttachmentChange(
@@ -2514,8 +4095,11 @@ async function handleAction(target) {
 
 document.addEventListener("click", (event) => {
   if (!event.target.closest("[data-searchable-picker]")) closeAllPickers();
+  const graphSearchInput = event.target.closest("[data-graph-search]");
+  if (graphSearchInput?.value.trim()) renderGraphSearchResults(graphSearchInput.value);
+  if (!event.target.closest(".graph-search") && !event.target.closest("#graph-search-results")) dismissGraphSearch();
   const renameHint = event.target.closest(".rename-hint");
-  if (renameHint) { event.preventDefault(); event.stopPropagation(); inlineRename(renameHint.closest("[data-inline-rename]")); return; }
+  if (renameHint) { event.preventDefault(); event.stopPropagation(); inlineRename(renameHint.closest(".semantic-name-group")?.querySelector("[data-inline-rename]")); return; }
   const action = event.target.closest("[data-action]");
   if (action) { event.preventDefault(); handleAction(action); return; }
   const routeLink = event.target.closest("[data-route]");
@@ -2533,6 +4117,8 @@ document.addEventListener("dblclick", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (handleGraphSearchKeydown(event)) return;
+  if (handleTreeKeydown(event)) return;
   if (handlePickerKeydown(event)) return;
   if (trapModalFocus(event)) return;
   if (event.ctrlKey && event.key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
@@ -2548,6 +4134,7 @@ document.addEventListener("input", (event) => {
   if (event.target.id === "search-query") renderSearchResults(event.target.value);
   if (event.target.matches("[data-picker-search]")) filterPicker(event.target.closest("[data-searchable-picker]"), event.target.value);
   if (event.target.matches("[data-accent-color], [data-accent-hex]")) handleAccentControl(event.target);
+  if (event.target.matches("[data-graph-search]")) renderGraphSearchResults(event.target.value);
   if (event.target.matches("[data-workspace-delete-confirmation]")) {
     const confirm = modalLayer.querySelector("[data-action='confirm-delete-catalog-workspace']");
     if (confirm) confirm.disabled = event.target.value !== confirm.dataset.id;
@@ -2569,6 +4156,7 @@ document.querySelector("#new-root-template").addEventListener("click", () => ope
 document.querySelector("#navigate-back").addEventListener("click", () => window.history.back());
 document.querySelector("#navigate-forward").addEventListener("click", () => window.history.forward());
 document.querySelector("#appearance-button").addEventListener("click", openAppearance);
+inspectorButton?.addEventListener("click", toggleInspector);
 sidebarResizer?.addEventListener("pointerdown", beginSidebarResize);
 sidebarResizer?.addEventListener("keydown", (event) => {
   const current = Number(sidebarResizer.getAttribute("aria-valuenow")) || 268;
