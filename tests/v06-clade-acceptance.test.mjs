@@ -40,10 +40,11 @@ test("Link target Template selection is rebuilt from live hierarchy data and sta
 });
 
 test("completion is universal across the effective Field contract", () => {
-  assert.match(app, /Every Field in an Instance contract must have a value/);
+  assert.match(app, /A contract with no Fields is already complete/);
   assert.match(app, /required: true/);
   assert.doesNotMatch(app, /name="required"/);
   assert.match(model, /fields\.every\(\(field\) => !isBlankFieldValue/);
+  assert.doesNotMatch(model, /fields\.length > 0 && fields\.every/);
 });
 
 test("Files supports native staging, exclusive claiming, Explorer reveal, and recoverable archive", () => {

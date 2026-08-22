@@ -2731,7 +2731,6 @@ fn derived_instance_completion(connection:&Connection,instance_id:&str)->Result<
         |row|row.get::<_,String>(0),
     ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Instance ID: {instance_id}")))?;
     let fields=effective_field_ids(connection,&template)?;
-    if fields.is_empty(){return Ok(false);}
     for field in fields{
         if load_value(connection,instance_id,&field)?.map_or(true,|value|is_blank(&value)){
             return Ok(false);
@@ -3521,11 +3520,11 @@ mod tests{
     }
 
     #[test]
-    fn zero_field_instances_remain_incomplete_and_manual_completion_is_rejected(){
+    fn zero_field_instances_are_complete_and_manual_completion_is_rejected(){
         let mut repository=Repository::open_in_memory().unwrap();
         let template=template(&mut repository,"Empty Contract",None);
         let instance=instance(&mut repository,&template,"Empty Record");
-        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        assert!(repository.get_workspace_state().unwrap().instances[0].completed);
         let revision=repository.get_workspace_state().unwrap().workspace.revision;
         let operation=Operation::UpdateInstance{
             instance_id:instance.clone(),name:None,notes:None,completed:Some(true),template_id:None,
@@ -3533,7 +3532,7 @@ mod tests{
         let error=repository.commit_operation(operation,revision).unwrap_err();
         assert!(error.to_string().contains("derived"));
         assert_eq!(repository.get_workspace_state().unwrap().workspace.revision,revision);
-        repository.connection.execute("UPDATE instances SET completed=1 WHERE id=?1",[&instance]).unwrap();
+        repository.connection.execute("UPDATE instances SET completed=0 WHERE id=?1",[&instance]).unwrap();
         let audit=repository.integrity_audit().unwrap();
         assert!(!audit.valid);
         assert!(!audit.checks.iter().find(|check|check.name=="Derived completion consistency").unwrap().valid);
@@ -3566,7 +3565,7 @@ mod tests{
         });
         assert!(repository.get_workspace_state().unwrap().instances[0].completed);
         commit(&mut repository,Operation::ReclassifyInstance{instance_id:instance,template_id:empty});
-        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        assert!(repository.get_workspace_state().unwrap().instances[0].completed);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.6.1 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
+Version 0.6.2 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
 
 ## Current stack
 
@@ -18,7 +18,7 @@ Version 0.6.1 does not bundle or import the user's Snapshot, Templates, Fields, 
 
 ## Visual and interaction system
 
-The 0.6.1 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+The 0.6.2 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
 
 The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata—stable identity, timestamps, governance, completion, and relationship counts—and disappears when the current route has nothing useful to inspect. At narrower supported widths it becomes an overlay drawer instead of being removed. Its application-wide collapsed state is stored as a presentation preference.
 
@@ -293,15 +293,15 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.6.1. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
+Snapshot import is deliberately absent from 0.6.2. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.6.1 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.6.2 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.6.1 does not provide:
+Version 0.6.2 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;

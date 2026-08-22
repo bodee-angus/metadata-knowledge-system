@@ -37,6 +37,40 @@ function relationalWorkspace() {
 function fakeGraphSurface() {
   const handlers = new Map();
   const calls = [];
+  const createElement = (tagName) => {
+    const elementAttributes = new Map();
+    return {
+      tagName: tagName.toUpperCase(),
+      className: "",
+      textContent: "",
+      title: "",
+      style: {},
+      children: [],
+      parentElement: null,
+      setAttribute(name, value) { elementAttributes.set(name, String(value)); },
+      getAttribute(name) { return elementAttributes.get(name) ?? null; },
+      appendChild(child) {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, reference) {
+        child.parentElement = this;
+        const index = this.children.indexOf(reference);
+        this.children.splice(index < 0 ? this.children.length : index, 0, child);
+        return child;
+      },
+      removeChild(child) {
+        const index = this.children.indexOf(child);
+        if (index >= 0) this.children.splice(index, 1);
+        child.parentElement = null;
+        return child;
+      },
+      remove() { this.parentElement?.removeChild(this); },
+    };
+  };
+  const ownerDocument = { createElement };
+  const parent = createElement("div");
   const object = () => ({});
   const gl = {
     VERTEX_SHADER: 1,
@@ -86,8 +120,17 @@ function fakeGraphSurface() {
     removeEventListener: (name) => handlers.delete(name),
     setPointerCapture() {},
     releasePointerCapture() {},
+    ownerDocument,
+    parentElement: parent,
   };
-  return { canvas, calls, handlers };
+  parent.appendChild(canvas);
+  Object.defineProperty(canvas, "nextSibling", {
+    get: () => {
+      const index = parent.children.indexOf(canvas);
+      return parent.children[index + 1] ?? null;
+    },
+  });
+  return { canvas, calls, handlers, parent };
 }
 
 async function withAnimationHarness(run) {
@@ -174,7 +217,7 @@ test("layout and graph ordering are deterministic across input collection order"
   assert.deepEqual(buildKnowledgeGraph(second), buildKnowledgeGraph(first));
 });
 
-test("the damped force simulation moves nodes deterministically and cools", () => {
+test("the force simulation moves deterministically and remains persistently active", () => {
   const first = buildKnowledgeGraph(relationalWorkspace());
   const second = buildKnowledgeGraph(relationalWorkspace());
   const firstState = { velocities: new Map(), temperature: 1, tick: 0 };
@@ -189,8 +232,34 @@ test("the damped force simulation moves nodes deterministically and cools", () =
   assert.notDeepEqual(first.nodes.map((node) => node.position), initial);
   assert.deepEqual(first.nodes, second.nodes);
   assert.deepEqual([...firstState.velocities], [...secondState.velocities]);
-  assert.ok(firstState.temperature > 0 && firstState.temperature < 1);
+  assert.equal(firstState.temperature, 1);
+  assert.ok(GRAPH_SIMULATION_DEFAULTS.springStrength >= 15);
+  assert.ok(GRAPH_SIMULATION_DEFAULTS.repulsionStrength >= 40);
+  assert.equal(GRAPH_SIMULATION_DEFAULTS.cooling, 1);
   assert.ok(first.nodes.every((node) => node.position.every(Number.isFinite)));
+});
+
+test("a dragged node can stay fixed while its linked neighbours respond", () => {
+  const graph = {
+    nodes: [
+      { key: "instance:dragged", position: [-8, 0, 0] },
+      { key: "instance:linked", position: [8, 0, 0] },
+    ],
+    edges: [{ key: "link:dragged>linked:relation", type: "link", source: "instance:dragged", target: "instance:linked" }],
+  };
+  const state = {};
+  const draggedBefore = [...graph.nodes[0].position];
+  const linkedBefore = [...graph.nodes[1].position];
+
+  stepKnowledgeGraphSimulation(graph, state, {
+    fixedNodeKeys: new Set(["instance:dragged"]),
+    repulsionStrength: 0,
+    centeringStrength: 0,
+  });
+
+  assert.deepEqual(graph.nodes[0].position, draggedBefore);
+  assert.ok(graph.nodes[1].position[0] < linkedBefore[0], "The free endpoint should follow the dragged endpoint.");
+  assert.deepEqual(state.velocities.get("instance:dragged"), [0, 0, 0]);
 });
 
 test("simulation velocity is explicitly bounded even from an extreme prior state", () => {
@@ -309,6 +378,85 @@ test("reduced-motion startup is static and live color changes preserve the pause
   });
 });
 
+test("every graph node receives a readable projected label", async () => {
+  await withAnimationHarness(async () => {
+    const surface = fakeGraphSurface();
+    const workspace = relationalWorkspace();
+    workspace.templates[0].name = '<img src=x onerror="unsafe">';
+    const view = createKnowledgeGraphView(surface.canvas, workspace, { startPaused: true });
+    const layer = surface.parent.children.find((child) => child.className === "knowledge-graph-labels");
+
+    assert.equal(view.supported, true);
+    assert.ok(layer);
+    assert.equal(layer.getAttribute("aria-hidden"), "true");
+    assert.equal(layer.style.pointerEvents, "none");
+    assert.equal(layer.children.length, view.graph.nodes.length);
+    assert.deepEqual(
+      layer.children.map((label) => label.textContent).sort(),
+      view.graph.nodes.map((node) => node.name).sort(),
+    );
+    assert.ok(layer.children.every((label) => label.style.fontSize === "12px"));
+    const visibleLabel = layer.children.find((label) => label.style.display === "block");
+    assert.match(visibleLabel?.style.transform ?? "", /^translate3d\(/);
+    assert.ok(layer.children.some((label) => label.textContent === '<img src=x onerror="unsafe">'),
+      "Names must be assigned as literal text rather than interpreted markup.");
+
+    const replacementGraph = view.setWorkspace(relationalWorkspace());
+    const replacement = surface.parent.children.find((child) => child.className === "knowledge-graph-labels");
+    assert.notEqual(replacement, layer);
+    assert.equal(surface.parent.children.includes(layer), false);
+    assert.equal(replacement.children.length, replacementGraph.nodes.length);
+    view.destroy();
+    assert.equal(surface.parent.children.includes(replacement), false);
+  });
+});
+
+test("left-dragging a node moves it in the camera plane and keeps it selected", async () => {
+  await withAnimationHarness(async () => {
+    const surface = fakeGraphSurface();
+    const selections = [];
+    const view = createKnowledgeGraphView(surface.canvas, relationalWorkspace(), {
+      startPaused: true,
+      onSelect: (node) => selections.push(node?.key ?? null),
+    });
+    let hit = null;
+    let point = null;
+    for (let y = 0; y <= 600 && !hit; y += 8) {
+      for (let x = 0; x <= 800 && !hit; x += 8) {
+        hit = view.hitTest(x, y, 10);
+        if (hit) point = { x, y };
+      }
+    }
+    assert.ok(hit && point, "A visible node should be available for pointer interaction.");
+    const before = [...hit.position];
+    const preventDefault = () => {};
+    surface.handlers.get("pointerdown")({
+      pointerId: 7,
+      clientX: point.x,
+      clientY: point.y,
+      button: 0,
+      shiftKey: false,
+      preventDefault,
+    });
+    surface.handlers.get("pointermove")({
+      pointerId: 7,
+      clientX: point.x + 96,
+      clientY: point.y + 24,
+      preventDefault,
+    });
+
+    assert.notDeepEqual(hit.position, before);
+    assert.equal(view.selected?.key, hit.key);
+    assert.deepEqual(selections, [hit.key]);
+    surface.handlers.get("pointerup")({
+      pointerId: 7,
+      clientX: point.x + 96,
+      clientY: point.y + 24,
+    });
+    view.destroy();
+  });
+});
+
 test("the graph module explicitly requires WebGL2 and a requestAnimationFrame render loop", () => {
   const source = fs.readFileSync(new URL("../src/graph.js", import.meta.url), "utf8");
   const build = fs.readFileSync(new URL("../scripts/build-preview.mjs", import.meta.url), "utf8");
@@ -324,6 +472,7 @@ test("the graph module explicitly requires WebGL2 and a requestAnimationFrame re
   assert.match(source, /damping/);
   assert.match(source, /cooling/);
   assert.match(source, /maximumVelocity/);
+  assert.match(source, /maximumRepulsionForce/);
   assert.match(source, /advanceSimulation\(timestamp\)/);
   assert.match(source, /this\.advanceSimulation\(timestamp\)/);
   assert.match(source, /gl\.DYNAMIC_DRAW/);
@@ -334,11 +483,16 @@ test("the graph module explicitly requires WebGL2 and a requestAnimationFrame re
   assert.match(source, /hitTest\(clientX, clientY/);
   assert.match(source, /focusNode\(kind, id/);
   assert.match(source, /setColors\(colors/);
+  assert.match(source, /initializeLabels\(\)/);
+  assert.match(source, /data-graph-node-label/);
+  assert.match(source, /dragNodeByScreenDelta/);
+  assert.match(source, /fixedNodeKeys/);
   assert.match(source, /onRunningChange/);
   assert.match(source, /startPaused/);
   assert.match(source, /destroy\(\)/);
   const interaction = source.slice(source.indexOf("\n  installInteraction() {"), source.indexOf("\n  destroy()"));
-  assert.doesNotMatch(interaction, /reheat\(/, "Camera orbit, pan, and zoom must not perturb node physics.");
+  assert.match(interaction, /this\.pointer\.draggedKey/);
+  assert.match(interaction, /this\.reheat\(1\.25\)/);
   assert.match(build, /src\/graph\.js/);
   assert.match(build, /browserGraph/);
 });

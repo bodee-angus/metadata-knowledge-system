@@ -2,12 +2,17 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.6.1
+## Version 0.6.2
 
-Version 0.6.1 is the product-quality refinement of the complete Clade relational workspace. It preserves the 0.6 feature set while making the application calmer, clearer, more responsive, and more accessible:
+Version 0.6.2 incorporates the first full product-test feedback pass while preserving the complete 0.6 feature set:
 
 - a more restrained Apple-inspired interface with larger body text, connected summary and collection surfaces, light and dark themes, and a configurable contrast-safe accent colour;
-- workflow-ordered navigation, route-aware content widths, sticky table headings, persistent edit affordances, and explicit current-page orientation;
+- icon-free name editing by double-click, automatic save when focus leaves the editor, and F2 keyboard access;
+- completion that treats an empty Field contract as complete and otherwise requires every Field value;
+- continuously rendered force-directed Graph motion, readable node labels, short strong links, strong repulsion, and direct node dragging;
+- visible connector rails on both Template trees, compact aligned Base-directory rows, quieter subtype grouping inside Bases, and cleaner Files headings;
+- a corrected adaptive target-Template picker that always reserves visible candidate space, even in a tall edit form;
+- workflow-ordered navigation, route-aware content widths, sticky table headings, and explicit current-page orientation;
 - visible progress for asynchronous work, dismissible accessible notifications, route-sensitive focus restoration, a keyboard skip link, and a persistent retryable workspace-open error state;
 - a responsive Inspector drawer that remains available at the supported minimum window size instead of disappearing, plus viewport-aware sidebar clamping;
 - the monochrome Structural Rail mark, native Clade installer identity, and a collapsible metadata Inspector that stays out of the primary workflow;
@@ -67,7 +72,7 @@ The Field detail page lists each Template that directly introduces the Field. **
 
 Every Link or List of Links Field must identify one allowed target Template. Its value picker contains only Instances of that Template or any descendant Template. Changing the target constraint is blocked if an existing Link would become invalid.
 
-Completion is not manually set. An Instance with a nonempty contract is complete exactly when every Field in its effective Template contract has a populated value; an Instance whose Template has no Fields remains incomplete. Adding or moving a Field can therefore reopen affected Instances, while filling the final blank value completes them automatically. `false` and `0` are populated values, while blank text and empty lists are not.
+Completion is not manually set. An Instance is complete exactly when every Field in its effective Template contract has a populated value. An empty contract is therefore complete. Adding or moving a Field can reopen affected Instances, while filling the final blank value completes them automatically. `false` and `0` are populated values, while blank text and empty lists are not.
 
 ## Recursive and embedded Bases
 
@@ -106,7 +111,7 @@ Graph is a first-class workspace destination. It renders every current Template 
 - Template-to-Instance governance;
 - Instance-to-Instance Link and List of Links values.
 
-The view uses a WebGL2 renderer with a high-performance GPU preference and a deterministic damped force simulation. It supports orbit, pan, zoom, pause/resume, reset, search, focus, selection, hit testing, and direct navigation to the selected Template or Instance. If WebGL2 is unavailable, Clade shows a clear unsupported-hardware state rather than a broken canvas.
+The view uses a WebGL2 renderer with a high-performance GPU preference and a continuously active deterministic force simulation. Every visible node has a projected text label. Nodes strongly repel one another, short high-strength links pull connected nodes together, and dragging one node lets the rest of the graph respond. The view also supports orbit, pan, zoom, pause/resume, reset, search, focus, selection, hit testing, and direct navigation to the selected Template or Instance. If WebGL2 is unavailable, Clade shows a clear unsupported-hardware state rather than a broken canvas.
 
 ## Discrete workspaces
 
@@ -126,7 +131,7 @@ Theme, accent colour, and sidebar width are application presentation preferences
 
 ## Upgrade preservation and schema v4
 
-Version 0.6.1 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
+Version 0.6.2 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
 
 On the first catalog-aware launch, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before current repository code opens them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
 
@@ -134,7 +139,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.1`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.2`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -144,7 +149,7 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.1_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.2_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
 Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 

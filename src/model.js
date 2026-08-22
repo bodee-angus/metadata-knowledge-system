@@ -381,7 +381,7 @@ export function instanceContractComplete(state, instanceOrId) {
     : instanceOrId;
   if (!instance) return false;
   const fields = effectiveTemplateFields(state, instance.templateId);
-  return fields.length > 0 && fields.every((field) => !isBlankFieldValue(instanceValue(state, instance.id, field.id)));
+  return fields.every((field) => !isBlankFieldValue(instanceValue(state, instance.id, field.id)));
 }
 
 export function baseScope(state, templateId) {

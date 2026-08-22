@@ -208,6 +208,13 @@ test("Instance completion follows every effective Field value and reverses when 
   assert.equal(state.instances[0].completed, true, "zero is a populated numeric value");
 });
 
+test("an Instance with an empty effective Field contract is complete", () => {
+  let state = emptyWorkspaceState();
+  state = applyLocalOperation(state, { kind: "createTemplate", id: "empty", name: "Empty", namingConvention: "unique" });
+  state = applyLocalOperation(state, { kind: "createInstance", id: "record", name: "Record", templateId: "empty" });
+  assert.equal(state.instances[0].completed, true);
+});
+
 test("managed attachment records normalize without becoming shareable source objects", () => {
   const state = normalizeWorkspaceState({
     workspace: { id: "workspace", name: "Files", revision: 3 },

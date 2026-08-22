@@ -273,20 +273,21 @@ export function buildKnowledgeGraph(workspace = {}) {
 
 export const GRAPH_SIMULATION_DEFAULTS = Object.freeze({
   fixedStep: 1 / 60,
-  springStrength: 0.78,
-  repulsionStrength: 7.5,
-  centeringStrength: 0.055,
-  damping: 0.84,
-  cooling: 0.992,
-  minimumTemperature: 0.006,
-  maximumVelocity: 4.8,
+  springStrength: 18,
+  repulsionStrength: 48,
+  centeringStrength: 0.035,
+  damping: 0.82,
+  cooling: 1,
+  minimumTemperature: 0,
+  maximumVelocity: 7.5,
+  maximumRepulsionForce: 42,
   repulsionCellSize: 5.5,
 });
 
 const EDGE_SPRINGS = Object.freeze({
-  inheritance: Object.freeze({ length: 4.4, strength: 1 }),
-  governance: Object.freeze({ length: 2.5, strength: 0.72 }),
-  link: Object.freeze({ length: 5.2, strength: 0.46 }),
+  inheritance: Object.freeze({ length: 1.15, strength: 1 }),
+  governance: Object.freeze({ length: 0.85, strength: 1 }),
+  link: Object.freeze({ length: 1, strength: 1 }),
 });
 
 function deterministicUnitVector(key) {
@@ -321,6 +322,9 @@ export function stepKnowledgeGraphSimulation(graph, simulationState = {}, option
   if (!Number.isFinite(state.tick)) state.tick = 0;
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const fixedNodeKeys = options.fixedNodeKeys instanceof Set
+    ? options.fixedNodeKeys
+    : new Set(Array.isArray(options.fixedNodeKeys) ? options.fixedNodeKeys : []);
   if (!nodes.length) {
     state.temperature = 0;
     return { moved: false, temperature: 0, maximumSpeed: 0 };
@@ -340,8 +344,8 @@ export function stepKnowledgeGraphSimulation(graph, simulationState = {}, option
     forces[index][2] += z;
   };
 
-  // Hooke springs retain the meaning of each edge while permitting the three
-  // edge families to settle at visibly different natural lengths.
+  // Short, high-strength springs let connectivity determine the shape. They
+  // attract stretched endpoints but never push already-close endpoints apart.
   for (const edge of edges) {
     const sourceIndex = nodeIndex.get(edge.source);
     const targetIndex = nodeIndex.get(edge.target);
@@ -357,49 +361,36 @@ export function stepKnowledgeGraphSimulation(graph, simulationState = {}, option
       delta = delta.map((axis) => axis / distance);
     }
     const spring = EDGE_SPRINGS[edge.type] ?? EDGE_SPRINGS.link;
-    const magnitude = (distance - spring.length) * settings.springStrength * spring.strength * temperature;
+    const magnitude = Math.max(0, distance - spring.length) * settings.springStrength * spring.strength * temperature;
     const force = delta.map((axis) => axis * magnitude);
     addForce(sourceIndex, force[0], force[1], force[2]);
     addForce(targetIndex, -force[0], -force[1], -force[2]);
   }
 
-  // A deterministic spatial grid keeps local repulsion bounded for large
-  // workspaces instead of performing an unbounded all-pairs calculation.
-  const cellSize = Math.max(0.5, settings.repulsionCellSize);
-  const cells = new Map();
-  const cellCoordinates = nodes.map((node) => node.position.map((axis) => Math.floor(axis / cellSize)));
-  cellCoordinates.forEach((coordinates, index) => {
-    const key = coordinates.join(":");
-    const members = cells.get(key) ?? [];
-    members.push(index);
-    cells.set(key, members);
-  });
+  // Every node repels every other node. Exact pairwise repulsion is deliberately
+  // quadratic: it preserves global force behaviour and remains practical for
+  // the workspace-scale interactive graphs this view targets. Capping the
+  // singularity prevents coincident nodes from destabilizing a frame.
   for (let sourceIndex = 0; sourceIndex < nodes.length; sourceIndex += 1) {
-    const [cellX, cellY, cellZ] = cellCoordinates[sourceIndex];
-    for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
-      for (let offsetY = -1; offsetY <= 1; offsetY += 1) {
-        for (let offsetZ = -1; offsetZ <= 1; offsetZ += 1) {
-          const members = cells.get(`${cellX + offsetX}:${cellY + offsetY}:${cellZ + offsetZ}`) ?? [];
-          for (const targetIndex of members) {
-            if (targetIndex <= sourceIndex) continue;
-            const source = nodes[sourceIndex].position;
-            const target = nodes[targetIndex].position;
-            let delta = source.map((axis, index) => axis - target[index]);
-            let distanceSquared = delta.reduce((total, axis) => total + (axis * axis), 0);
-            if (distanceSquared < 0.0001) {
-              delta = deterministicUnitVector(`${nodes[sourceIndex].key}:${nodes[targetIndex].key}`);
-              distanceSquared = 0.0001;
-            } else {
-              const distance = Math.sqrt(distanceSquared);
-              delta = delta.map((axis) => axis / distance);
-            }
-            const magnitude = Math.min(3.2, (settings.repulsionStrength * temperature * temperature) / (distanceSquared + 0.18));
-            const force = delta.map((axis) => axis * magnitude);
-            addForce(sourceIndex, force[0], force[1], force[2]);
-            addForce(targetIndex, -force[0], -force[1], -force[2]);
-          }
-        }
+    for (let targetIndex = sourceIndex + 1; targetIndex < nodes.length; targetIndex += 1) {
+      const source = nodes[sourceIndex].position;
+      const target = nodes[targetIndex].position;
+      let delta = source.map((axis, index) => axis - target[index]);
+      let distanceSquared = delta.reduce((total, axis) => total + (axis * axis), 0);
+      if (distanceSquared < 0.0001) {
+        delta = deterministicUnitVector(`${nodes[sourceIndex].key}:${nodes[targetIndex].key}`);
+        distanceSquared = 0.0001;
+      } else {
+        const distance = Math.sqrt(distanceSquared);
+        delta = delta.map((axis) => axis / distance);
       }
+      const magnitude = Math.min(
+        Math.max(0, Number(settings.maximumRepulsionForce) || 0),
+        (settings.repulsionStrength * temperature) / (distanceSquared + 0.18),
+      );
+      const force = delta.map((axis) => axis * magnitude);
+      addForce(sourceIndex, force[0], force[1], force[2]);
+      addForce(targetIndex, -force[0], -force[1], -force[2]);
     }
   }
 
@@ -410,6 +401,10 @@ export function stepKnowledgeGraphSimulation(graph, simulationState = {}, option
   let moved = false;
   nodes.forEach((node, index) => {
     const velocity = simulationVelocity(state, node.key);
+    if (fixedNodeKeys.has(node.key)) {
+      velocity.fill(0);
+      return;
+    }
     for (let axis = 0; axis < 3; axis += 1) {
       const centering = -node.position[axis] * settings.centeringStrength * temperature;
       velocity[axis] = (velocity[axis] + ((forces[index][axis] + centering) * step)) * damping;
@@ -428,7 +423,7 @@ export function stepKnowledgeGraphSimulation(graph, simulationState = {}, option
   });
   state.temperature = temperature <= settings.minimumTemperature
     ? 0
-    : temperature * Math.pow(Math.max(0, Math.min(0.99999, settings.cooling)), step * 60);
+    : temperature * Math.pow(Math.max(0, Math.min(1, settings.cooling)), step * 60);
   state.tick += 1;
   return { moved, temperature: state.temperature, maximumSpeed };
 }
@@ -616,7 +611,10 @@ class WebGLKnowledgeGraph {
     this.destroyed = false;
     this.frame = 0;
     this.pointer = null;
+    this.draggedKey = null;
     this.moved = false;
+    this.labelLayer = null;
+    this.labelElements = new Map();
     this.lastMvp = identityMatrix();
     this.animation = animationApi();
     this.simulationOptions = { ...GRAPH_SIMULATION_DEFAULTS, ...(options.simulation ?? {}) };
@@ -634,6 +632,7 @@ class WebGLKnowledgeGraph {
     if (!this.gl) throw new Error("WebGL2 is unavailable. Update the graphics driver or enable hardware acceleration.");
     this.initializeGraphics();
     this.installInteraction();
+    this.initializeLabels();
     this.resize();
     this.resetCamera({ render: false });
     if (options.startPaused) {
@@ -660,6 +659,90 @@ class WebGLKnowledgeGraph {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     this.uploadGraph();
+  }
+
+  initializeLabels() {
+    this.destroyLabels();
+    const documentObject = this.canvas.ownerDocument ?? globalThis.document;
+    const parent = this.canvas.parentElement;
+    if (!parent || typeof documentObject?.createElement !== "function") return;
+    const layer = documentObject.createElement("div");
+    layer.className = "knowledge-graph-labels";
+    layer.setAttribute?.("aria-hidden", "true");
+    Object.assign(layer.style, {
+      position: "absolute",
+      inset: "0",
+      zIndex: "0",
+      overflow: "hidden",
+      pointerEvents: "none",
+      contain: "layout style paint",
+    });
+    for (const node of this.graph.nodes) {
+      const label = documentObject.createElement("span");
+      label.className = `knowledge-graph-label knowledge-graph-label-${node.kind}`;
+      label.textContent = node.name;
+      label.title = node.name;
+      label.setAttribute?.("data-graph-node-label", node.key);
+      Object.assign(label.style, {
+        position: "absolute",
+        left: "0",
+        top: "0",
+        display: "none",
+        maxWidth: "190px",
+        overflow: "hidden",
+        padding: "2px 5px",
+        border: "1px solid color-mix(in srgb, var(--line, #667085) 52%, transparent)",
+        borderRadius: "4px",
+        background: "color-mix(in srgb, var(--bg, #11151d) 78%, transparent)",
+        boxShadow: "0 1px 4px rgba(0, 0, 0, .42)",
+        color: "var(--text, #f3f4f6)",
+        fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif",
+        fontSize: "12px",
+        fontWeight: node.kind === TEMPLATE ? "650" : "500",
+        lineHeight: "1.25",
+        textOverflow: "ellipsis",
+        textShadow: "0 1px 2px rgba(0, 0, 0, .8)",
+        whiteSpace: "nowrap",
+        willChange: "transform",
+      });
+      layer.appendChild(label);
+      this.labelElements.set(node.key, label);
+    }
+    if (this.canvas.nextSibling && typeof parent.insertBefore === "function") parent.insertBefore(layer, this.canvas.nextSibling);
+    else parent.appendChild(layer);
+    this.labelLayer = layer;
+  }
+
+  updateLabels(mvp = this.lastMvp) {
+    if (!this.labelLayer) return;
+    const rect = this.canvas.getBoundingClientRect();
+    for (const node of this.graph.nodes) {
+      const label = this.labelElements.get(node.key);
+      if (!label) continue;
+      const clip = transformPoint(mvp, node.position);
+      const x = clip[0] / clip[3];
+      const y = clip[1] / clip[3];
+      const z = clip[2] / clip[3];
+      const visible = clip[3] > 0 && Math.abs(x) <= 1.08 && Math.abs(y) <= 1.08 && z >= -1 && z <= 1;
+      if (!visible) {
+        label.style.display = "none";
+        continue;
+      }
+      const screenX = ((x + 1) * 0.5 * rect.width) + 10;
+      const screenY = (1 - ((y + 1) * 0.5)) * rect.height;
+      label.style.display = "block";
+      label.style.opacity = node.key === this.selectedKey || node.key === this.hoveredKey ? "1" : "0.9";
+      label.style.transform = `translate3d(${screenX.toFixed(2)}px, calc(${screenY.toFixed(2)}px - 50%), 0)`;
+    }
+  }
+
+  destroyLabels() {
+    this.labelLayer?.remove?.();
+    if (this.labelLayer?.parentElement && typeof this.labelLayer.parentElement.removeChild === "function") {
+      this.labelLayer.parentElement.removeChild(this.labelLayer);
+    }
+    this.labelLayer = null;
+    this.labelElements?.clear?.();
   }
 
   uploadGraph() {
@@ -775,10 +858,13 @@ class WebGLKnowledgeGraph {
     );
     let moved = false;
     let substeps = 0;
+    const fixedNodeKeys = new Set(this.simulationOptions.fixedNodeKeys ?? []);
+    if (this.draggedKey) fixedNodeKeys.add(this.draggedKey);
     while (this.physicsAccumulator >= fixedStep && substeps < 4) {
       const result = stepKnowledgeGraphSimulation(this.graph, this.simulation, {
         ...this.simulationOptions,
         dt: fixedStep,
+        fixedNodeKeys,
       });
       moved ||= result.moved;
       this.physicsAccumulator -= fixedStep;
@@ -811,6 +897,7 @@ class WebGLKnowledgeGraph {
     gl.bindVertexArray(this.nodeVao);
     gl.drawArrays(gl.POINTS, 0, this.graph.nodes.length);
     gl.bindVertexArray(null);
+    this.updateLabels(this.lastMvp);
     this.frame = this.animation.request(this.render);
   };
 
@@ -867,11 +954,13 @@ class WebGLKnowledgeGraph {
   setWorkspace(workspace) {
     this.graph = buildKnowledgeGraph(workspace);
     this.nodeByKey = new Map(this.graph.nodes.map((node) => [node.key, node]));
+    this.draggedKey = null;
     this.simulation = { velocities: new Map(), temperature: 1, tick: 0 };
     this.physicsAccumulator = 0;
     this.lastPhysicsTime = null;
     if (!this.nodeByKey.has(this.selectedKey)) this.selectedKey = null;
     this.uploadGraph();
+    this.initializeLabels();
     if (!this.running) this.renderOnce();
     return this.graph;
   }
@@ -946,6 +1035,29 @@ class WebGLKnowledgeGraph {
     return closest;
   }
 
+  dragNodeByScreenDelta(nodeKey, deltaX, deltaY) {
+    const node = this.nodeByKey.get(nodeKey);
+    const rect = this.canvas.getBoundingClientRect();
+    if (!node || !rect.height || (!deltaX && !deltaY)) return false;
+    const eye = this.cameraEye();
+    const cameraZ = normalizeVector(eye.map((axis, index) => axis - this.camera.target[index]));
+    const right = normalizeVector(cross([0, 1, 0], cameraZ));
+    const up = normalizeVector(cross(cameraZ, right));
+    const forward = cameraZ.map((axis) => -axis);
+    const depth = Math.max(0.1, node.position.reduce(
+      (total, axis, index) => total + ((axis - eye[index]) * forward[index]),
+      0,
+    ));
+    const worldPerPixel = (2 * depth * Math.tan(Math.PI / 8)) / rect.height;
+    for (let axis = 0; axis < 3; axis += 1) {
+      node.position[axis] += ((right[axis] * deltaX) - (up[axis] * deltaY)) * worldPerPixel;
+    }
+    simulationVelocity(this.simulation, node.key).fill(0);
+    this.simulation.temperature = Math.max(this.simulation.temperature, 1.25);
+    this.updateDynamicGeometry();
+    return true;
+  }
+
   installInteraction() {
     const canvas = this.canvas;
     if (!canvas.hasAttribute?.("tabindex")) canvas.setAttribute?.("tabindex", "0");
@@ -954,8 +1066,23 @@ class WebGLKnowledgeGraph {
     if (canvas.style) canvas.style.touchAction = "none";
     this.handlers = {
       pointerdown: (event) => {
-        this.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, button: event.button, pan: event.button === 1 || event.button === 2 || event.shiftKey };
+        const button = Number.isInteger(event.button) ? event.button : 0;
+        const pan = button === 1 || button === 2 || event.shiftKey;
+        const draggedNode = button === 0 && !pan ? this.hitTest(event.clientX, event.clientY) : null;
+        this.pointer = {
+          id: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          button,
+          pan,
+          draggedKey: draggedNode?.key ?? null,
+        };
+        this.draggedKey = draggedNode?.key ?? null;
         this.moved = false;
+        if (draggedNode) {
+          this.selectNode(draggedNode);
+          this.reheat(1.25);
+        }
         canvas.setPointerCapture?.(event.pointerId);
         event.preventDefault();
       },
@@ -967,6 +1094,7 @@ class WebGLKnowledgeGraph {
             this.hoveredKey = key;
             this.updateNodeColors();
             this.options.onHover?.(hovered ?? null);
+            if (!this.running) this.renderOnce();
           }
           return;
         }
@@ -975,7 +1103,9 @@ class WebGLKnowledgeGraph {
         if (Math.hypot(dx, dy) > 2) this.moved = true;
         this.pointer.x = event.clientX;
         this.pointer.y = event.clientY;
-        if (this.pointer.pan) {
+        if (this.pointer.draggedKey) {
+          this.dragNodeByScreenDelta(this.pointer.draggedKey, dx, dy);
+        } else if (this.pointer.pan) {
           const scale = this.camera.distance * 0.0017;
           const right = [Math.cos(this.camera.yaw), 0, -Math.sin(this.camera.yaw)];
           const up = [0, 1, 0];
@@ -984,17 +1114,27 @@ class WebGLKnowledgeGraph {
           this.camera.yaw -= dx * 0.006;
           this.camera.pitch = Math.max(-1.45, Math.min(1.45, this.camera.pitch + (dy * 0.006)));
         }
+        if (!this.running) this.renderOnce();
         event.preventDefault();
       },
       pointerup: (event) => {
         if (!this.pointer || this.pointer.id !== event.pointerId) return;
-        if (!this.moved && this.pointer.button === 0) this.selectNode(this.hitTest(event.clientX, event.clientY));
+        const releasedDraggedNode = Boolean(this.pointer.draggedKey);
+        if (!this.moved && this.pointer.button === 0 && !releasedDraggedNode) this.selectNode(this.hitTest(event.clientX, event.clientY));
         canvas.releasePointerCapture?.(event.pointerId);
         this.pointer = null;
+        this.draggedKey = null;
+        if (releasedDraggedNode) this.reheat(1.25);
       },
-      pointercancel: () => { this.pointer = null; },
+      pointercancel: () => {
+        const releasedDraggedNode = Boolean(this.draggedKey);
+        this.pointer = null;
+        this.draggedKey = null;
+        if (releasedDraggedNode) this.reheat(1.25);
+      },
       wheel: (event) => {
         this.camera.distance = Math.max(2.5, Math.min(500, this.camera.distance * Math.exp(event.deltaY * 0.0012)));
+        if (!this.running) this.renderOnce();
         event.preventDefault();
       },
       dblclick: (event) => {
@@ -1013,6 +1153,7 @@ class WebGLKnowledgeGraph {
           const direction = event.key === "ArrowLeft" ? [-1, 0] : event.key === "ArrowRight" ? [1, 0] : event.key === "ArrowUp" ? [0, -1] : [0, 1];
           this.camera.yaw += direction[0] * 0.08;
           this.camera.pitch = Math.max(-1.45, Math.min(1.45, this.camera.pitch + (direction[1] * 0.08)));
+          if (!this.running) this.renderOnce();
           event.preventDefault();
         }
       },
@@ -1033,6 +1174,7 @@ class WebGLKnowledgeGraph {
     for (const buffer of [this.nodePositionBuffer, this.nodeColorBuffer, this.edgePositionBuffer, this.edgeColorBuffer]) if (buffer) gl.deleteBuffer(buffer);
     for (const vertexArray of [this.nodeVao, this.edgeVao]) if (vertexArray) gl.deleteVertexArray(vertexArray);
     for (const program of [this.nodeProgram, this.edgeProgram]) if (program) gl.deleteProgram(program);
+    this.destroyLabels();
     this.nodeByKey.clear();
     this.options.onDestroy?.();
   }

@@ -23,6 +23,8 @@ test("an open picker expands its dialog only within safe viewport bounds and giv
   assert.match(application, /PICKER_DIALOG_MAX_HEIGHT = 820/);
   assert.match(application, /window\.innerHeight - MODAL_VIEWPORT_GUTTER/);
   assert.match(application, /availableResultsHeight = Math\.max\(0, safeHeight - nonResultsHeight\)/);
+  assert.match(application, /allocatedResultsHeight = needsViewportFallback \? minimumResultsHeight : naturalResultsHeight/);
+  assert.match(application, /PICKER_RESULTS_MIN_HEIGHT = 126/);
   assert.match(application, /--adaptive-picker-results-height/);
   assert.match(application, /--adaptive-modal-height/);
   assert.match(styles, /\.modal\.picker-capable\.picker-expanded[^}]*width:\s*min\(760px, calc\(100vw - 48px\)\)[^}]*height:\s*var\(--adaptive-modal-height\)[^}]*overflow:\s*hidden/);

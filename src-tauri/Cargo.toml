@@ -1,6 +1,6 @@
 [package]
 name = "metadata-knowledge-system"
-version = "0.6.1"
+version = "0.6.2"
 description = "Clade — a live, governed knowledge system"
 authors = ["BoDee Angus"]
 edition = "2021"

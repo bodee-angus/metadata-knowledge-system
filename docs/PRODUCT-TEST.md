@@ -1,10 +1,10 @@
-# Clade 0.6.1 Windows product test
+# Clade 0.6.2 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Clade-Windows-Product-Test-0.6.1` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.6.2` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Clade_0.6.1_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.6.2_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,7 +23,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - product `Clade` and version `0.6.1`;
+   - product `Clade` and version `0.6.2`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
    - managed files under `workspaces/<opaque-workspace-id>.attachments`;
@@ -51,7 +51,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.6.1, note which of these files exist:
+Before installing 0.6.2, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -68,7 +68,7 @@ Do not delete or rename them for the upgrade test.
 If `workspace-catalog.json` exists:
 
 1. Before installation, record recognizable objects, values, Links, workspace names, and revisions in two workspaces.
-2. Install and launch Clade 0.6.1.
+2. Install and launch Clade 0.6.2.
 3. Confirm both workspaces and all recorded metadata remain intact and isolated.
 4. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
 5. Close and relaunch. Confirm the migration is not repeated and no duplicate records or history entries appear.
@@ -80,7 +80,7 @@ This proves migration through schema v4 preserves existing metadata while adding
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch Clade 0.6.1.
+2. Install and launch Clade 0.6.2.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. Close the application and confirm these now exist:
 
@@ -124,9 +124,12 @@ On a fresh installation, the initial workspace should already be blank. On an up
 4. Confirm Links, selections, focus rings, and primary controls update immediately while warning, success, and danger colours retain their semantic meaning.
 5. Enter an invalid hex value. Confirm it is rejected clearly without corrupting the saved accent. Select **Reset**, then choose a nondefault accent for later persistence testing.
 6. Create the hierarchy from section 7, then return here. Confirm the sidebar tree shows continuous vertical spines and horizontal branch connectors rather than caret-shaped disclosure marks. Expand and collapse a branch with its quiet circular junction control and the Left/Right arrow keys.
-7. Drag the sidebar's right edge. Then focus the separator and use Arrow Left, Arrow Right, Home, and End. Confirm bounded resizing works with pointer and keyboard.
-8. Restart. Confirm theme, accent, and sidebar width persist.
-9. Enable Windows reduced motion and confirm decorative transitions are suppressed without removing information.
+7. Open the full Templates page and confirm the same parent/child connector grammar remains visible through roots, siblings, and grandchildren.
+8. Double-click several Template, Field, and Instance names. Confirm no pencil buttons appear, the inline editor has no Done button, and a valid rename saves once when you click away. Confirm F2 and Escape remain usable from the keyboard.
+9. Review the Bases directory, one populated Base, and Files. Confirm Base-directory rows align as compact units, subtype groups use quiet section labels rather than tinted full-width banners, and Files headings have no corner-note subtitles.
+10. Drag the sidebar's right edge. Then focus the separator and use Arrow Left, Arrow Right, Home, and End. Confirm bounded resizing works with pointer and keyboard.
+11. Restart. Confirm theme, accent, and sidebar width persist.
+12. Enable Windows reduced motion and confirm decorative transitions are suppressed without removing information.
 
 Treat tiny metadata, clipped actions, broken connectors, invisible focus, insufficient accent contrast, or an unusable sidebar as release-blocking defects.
 
@@ -157,10 +160,11 @@ For each representative picker:
 6. In a List of Links picker, confirm selected targets retain their explicit order and can be reordered before commit.
 7. Use a picker with enough options to exceed its natural result height. Before opening it, note the dialog's natural width and height.
 8. Open the picker. Confirm the dialog enlarges smoothly in both dimensions, remains inside a 24-pixel viewport gutter, and never exceeds the 820-pixel height ceiling.
-9. Confirm the picker is laid out inside the enlarged dialog rather than floating beyond its edge. With many options, only the results region scrolls; the header, surrounding form, and actions remain stationary.
+9. Confirm the picker is laid out inside the enlarged dialog rather than floating beyond its edge. With ordinary forms, only the results region scrolls. When a tall form leaves insufficient space, the dialog may scroll but must reserve at least 126 pixels for visible results.
 10. Filter the results and resize the application window. Confirm the dialog recalculates its available height without clipping the search input, results, or form actions.
 11. Close the picker with Escape or by choosing an option. Confirm the dialog returns to its natural form size and focus returns according to the same picker rules.
 12. Repeat with at least two different searchable dialogs—for example **Add existing Field** and **Create Instance**—to confirm the behavior is shared rather than form-specific.
+13. Edit an existing Link Field near the bottom of a tall form. Open **Allowed target Template**, type part of a known Template name, and confirm matching candidates remain visible and selectable.
 
 ## 7. Build a disposable Template system
 
@@ -209,7 +213,7 @@ Use impact review and confirmation for structural operations.
 4. Fill Project Description Test. Confirm `Project Test One` becomes complete.
 5. Clear Project Code Test. Confirm it becomes incomplete; restore the value and confirm it completes again.
 6. Create a Checkbox Field on Project, set it explicitly to **No**, and confirm `false` counts as populated. Create a Number Field, set it to `0`, and confirm zero counts as populated.
-7. Create an Instance from a Template with no Fields, if available. Confirm it remains incomplete rather than being vacuously completed.
+7. Create an Instance from a Template with no Fields, if available. Confirm it is complete because every Field in its empty contract is already satisfied.
 8. Relaunch. Confirm all displayed completion states are rederived and remain correct.
 
 ## 10. Prove constrained ID-backed Links
@@ -258,6 +262,7 @@ Then open Document Base and confirm:
 16. Confirm the global columns are exactly **Instance**, **Exact Template**, **Completion**, and **Created**.
 17. Follow an Instance name and Exact Template name from the table. Confirm both navigate to their stable-ID detail pages.
 18. Confirm descendant-specific Fields do not appear as global columns. Return to a dedicated Template Base and confirm its effective Field columns and typed cell editing remain unchanged, with **Created** and **Edited** appended only as universal system metadata.
+19. Confirm each descendant group is a restrained indented section label with its count beside it, rather than a full-width accent-coloured data row.
 
 ## 12. Prove automatic nonempty embedded Bases
 
@@ -278,12 +283,14 @@ The outbound Link values are authoritative. There must be no separately editable
 
 1. Open **Graph** with the disposable hierarchy and Instances created above. Confirm there is one node per current Template and Instance and no demonstration nodes.
 2. Confirm inheritance, Template-to-Instance governance, and populated Link relationships use visibly distinct edge styles or legend entries.
-3. Orbit, pan, and zoom. Confirm interaction remains fluid and the layout continues settling independently from the camera.
-4. Pause the simulation. Confirm node motion and continuous rendering stop while selection and camera controls remain coherent. Resume and then reset the layout.
-5. Search for a Template and an Instance, focus each result, select the node, and navigate directly to its canonical detail page.
-6. Select overlapping or nearby nodes and confirm hit testing chooses a visible node rather than navigating arbitrarily.
-7. Run Clade with GPU/WebGL2 disabled if practical. Confirm the Graph shows a clear hardware-support fallback and every non-Graph feature remains functional.
-8. Switch to a blank workspace. Confirm the Graph shows an honest empty state rather than fixture nodes.
+3. Confirm every visible node has a readable nearby name label and labels track their nodes while the camera or graph moves.
+4. Drag empty space to orbit, use Shift-drag or middle-drag to pan, and scroll to zoom. Confirm interaction remains fluid and the force-directed layout keeps rendering independently from the camera.
+5. Drag a node directly. Confirm it follows the pointer while linked and nearby nodes visibly respond, then continues participating in the simulation after release.
+6. Pause the simulation. Confirm node motion and continuous rendering stop while selection and camera controls remain coherent. Resume and then reset the layout.
+7. Search for a Template and an Instance, focus each result, select the node, and navigate directly to its canonical detail page.
+8. Select overlapping or nearby nodes and confirm hit testing chooses a visible node rather than navigating arbitrarily.
+9. Run Clade with GPU/WebGL2 disabled if practical. Confirm the Graph shows a clear hardware-support fallback and every non-Graph feature remains functional.
+10. Switch to a blank workspace. Confirm the Graph shows an honest empty state rather than fixture nodes.
 
 Treat a 2D canvas masquerading as 3D, CPU-only DOM-node animation, fixture data, broken direct navigation, or an unrecoverable WebGL failure as release-blocking.
 
@@ -368,7 +375,7 @@ Do not delete the preserved 0.3 workspace during product testing.
 7. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
 8. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.6.1 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.6.2 does not provide end-user undo for an operation that already committed successfully.
 
 ## 20. Prove navigation, accessibility, and honest status
 
