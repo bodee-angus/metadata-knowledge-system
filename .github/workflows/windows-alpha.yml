@@ -34,12 +34,6 @@ jobs:
       - name: Select stable Rust
         run: rustup default stable
 
-      # Dependency-bootstrap step for the 0.6.0 pull-request build. The
-      # generated lockfile is included in the artifact and committed before
-      # the final locked release run.
-      - name: Resolve the 0.6 Rust dependency lock
-        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
-
       - name: Run workspace, navigation, privacy, and release tests
         run: npm test
 

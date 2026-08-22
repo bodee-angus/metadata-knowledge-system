@@ -51,7 +51,7 @@ test("the installable application contains no former fixture or Snapshot domain 
   }
 });
 
-test("version 3 uses a fresh database and cannot open the fixture-bearing Alpha database", async () => {
+test("the catalog migration preserves the clean v3 database and never opens the fixture-bearing Alpha database", async () => {
   const library = await readFile(path.join(repositoryRoot, "src-tauri/src/lib.rs"), "utf8");
   assert.match(library, /metadata-knowledge-system-v3\.sqlite3/);
   assert.doesNotMatch(library, /join\("metadata-knowledge-system\.sqlite3"\)/);
