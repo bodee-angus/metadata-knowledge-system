@@ -19,11 +19,15 @@ test("top-level pages do not reserve an empty breadcrumb row", () => {
 });
 
 test("the Inspector remains available as a responsive drawer", () => {
-  const responsive = styles.slice(styles.indexOf("@media (max-width: 1180px)"), styles.indexOf("@media (max-width: 860px)"));
+  const responsive = styles.slice(styles.indexOf("@media (max-width: 1280px)"), styles.indexOf("@media (max-width: 860px)"));
   assert.match(responsive, /\.context-panel \{ position: fixed;/);
   assert.match(responsive, /\.inspector-scrim:not\(\[hidden\]\)/);
   assert.doesNotMatch(responsive, /#inspector-button\s*\{[^}]*display:\s*none/);
-  assert.match(app, /inspectorScrim\.hidden = !hasContent \|\| !inspectorExpanded/);
+  assert.match(app, /inspectorScrim\.hidden = !compactOpen/);
+  assert.match(app, /contextPanel\.setAttribute\("role", compactOpen \? "dialog" : "complementary"\)/);
+  assert.match(app, /contentPanel\.inert = compactOpen/);
+  assert.match(app, /function trapInspectorFocus\(event\)/);
+  assert.match(app, /event\.key === "Escape" && compactInspectorMode\(\) && inspectorExpanded/);
 });
 
 test("asynchronous work and startup failure have persistent accessible feedback", () => {
@@ -40,9 +44,12 @@ test("asynchronous work and startup failure have persistent accessible feedback"
 test("route focus, skip navigation, tree orientation, and current-page state are explicit", () => {
   assert.match(index, /class="skip-link"[^>]*data-skip-link/);
   assert.match(app, /render\(\{ focusHeading: true \}\)/);
+  assert.match(app, /focusHeading \|\| !restoreFocusTarget\(focusTarget\)/);
   assert.match(app, /\["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"\]/);
   assert.match(app, /aria-current="page"/);
   assert.match(app, /node\.setAttribute\("aria-current", "page"\)/);
+  assert.match(app, /setAttribute\("aria-valuemax", String\(effectiveMaximum\)\)/);
+  assert.match(app, /window\.innerWidth - CONTENT_MIN - inlineInspectorWidth/);
 });
 
 test("refined surfaces are readable, calm, and keep actions discoverable", () => {
@@ -52,7 +59,8 @@ test("refined surfaces are readable, calm, and keep actions discoverable", () =>
   assert.doesNotMatch(styles, /\.object-card:hover \{[^}]*box-shadow:/);
   assert.match(styles, /\.value-edit-button \{[^}]*opacity: \.55/);
   assert.match(styles, /@media \(hover: none\), \(pointer: coarse\)/);
-  assert.match(styles, /th \{[^}]*position: sticky;/);
+  assert.match(styles, /thead th \{[^}]*position: sticky;/);
+  assert.match(styles, /\.base-group-row th \{[^}]*position: static;/);
   assert.match(styles, /@media \(forced-colors: active\)/);
 });
 

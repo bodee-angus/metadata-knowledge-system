@@ -2101,6 +2101,7 @@ let renderedGraphProjection = null;
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 520;
 const CONTENT_MIN = 700;
+const INSPECTOR_INLINE_WIDTH = 292;
 const SIDEBAR_STORAGE_KEY = "mks-sidebar-width";
 const THEME_STORAGE_KEY = "mks-theme";
 const ACCENT_STORAGE_KEY = "mks-accent-color";
@@ -2111,7 +2112,14 @@ const PICKER_RESULTS_MAX_HEIGHT = 420;
 const PICKER_RESULTS_MIN_HEIGHT = 72;
 const MODAL_VIEWPORT_GUTTER = 48;
 let currentAccent = DEFAULT_ACCENT;
-let inspectorExpanded = localStorage.getItem(INSPECTOR_STORAGE_KEY) !== "false";
+
+function compactInspectorMode() {
+  return matchMedia("(max-width: 1280px)").matches;
+}
+
+const storedInspectorPreference = localStorage.getItem(INSPECTOR_STORAGE_KEY);
+let inspectorExpanded = !compactInspectorMode() && storedInspectorPreference !== "false";
+let inspectorCompact = compactInspectorMode();
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
 const escapeAttr = escapeHtml;
@@ -2119,10 +2127,13 @@ const isBlank = (value) => value === null || value === undefined || (typeof valu
 const collectionLabel = (count, singular, plural = `${singular}s`) => `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
 
 function setSidebarWidth(value, { persist = true } = {}) {
-  const viewportMaximum = Math.max(SIDEBAR_MIN, window.innerWidth - CONTENT_MIN);
-  const width = Math.min(SIDEBAR_MAX, viewportMaximum, Math.max(SIDEBAR_MIN, Math.round(Number(value) || 268)));
+  const inlineInspectorWidth = compactInspectorMode() ? 0 : INSPECTOR_INLINE_WIDTH;
+  const viewportMaximum = Math.max(SIDEBAR_MIN, window.innerWidth - CONTENT_MIN - inlineInspectorWidth);
+  const effectiveMaximum = Math.min(SIDEBAR_MAX, viewportMaximum);
+  const width = Math.min(effectiveMaximum, Math.max(SIDEBAR_MIN, Math.round(Number(value) || 268)));
   document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
   sidebarResizer?.setAttribute("aria-valuenow", String(width));
+  sidebarResizer?.setAttribute("aria-valuemax", String(effectiveMaximum));
   if (persist) localStorage.setItem(SIDEBAR_STORAGE_KEY, String(width));
   return width;
 }
@@ -2165,22 +2176,54 @@ function inspectorRow(label, value, options = {}) {
 
 function setInspector(content = "") {
   const hasContent = Boolean(String(content).trim());
+  const compactOpen = hasContent && inspectorExpanded && compactInspectorMode();
   inspectorButton.hidden = !hasContent;
   inspectorButton.setAttribute("aria-expanded", String(hasContent && inspectorExpanded));
   document.body.classList.toggle("inspector-collapsed", !hasContent || !inspectorExpanded);
   contextPanel.hidden = !hasContent || !inspectorExpanded;
   contextPanel.setAttribute("aria-hidden", String(!hasContent || !inspectorExpanded));
-  if (inspectorScrim) inspectorScrim.hidden = !hasContent || !inspectorExpanded;
+  contextPanel.setAttribute("role", compactOpen ? "dialog" : "complementary");
+  if (compactOpen) contextPanel.setAttribute("aria-modal", "true");
+  else contextPanel.removeAttribute("aria-modal");
+  contentPanel.inert = compactOpen;
+  const sidebar = document.querySelector(".sidebar");
+  if (sidebar) sidebar.inert = compactOpen;
+  if (inspectorScrim) inspectorScrim.hidden = !compactOpen;
   contextPanel.innerHTML = hasContent
     ? `<header class="inspector-header"><h2>Inspector</h2><button class="icon-button" type="button" data-action="toggle-inspector" aria-label="Close Inspector"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg></button></header><div class="inspector-content">${content}</div>`
     : "";
 }
 
 function toggleInspector({ restoreFocus = false } = {}) {
+  const opening = !inspectorExpanded;
   inspectorExpanded = !inspectorExpanded;
   localStorage.setItem(INSPECTOR_STORAGE_KEY, String(inspectorExpanded));
   renderInspectorForRoute();
-  if (restoreFocus && !inspectorExpanded) requestAnimationFrame(() => inspectorButton?.focus());
+  requestAnimationFrame(() => {
+    if (opening && compactInspectorMode()) contextPanel.querySelector("button, a[href]")?.focus();
+    else if ((restoreFocus || compactInspectorMode()) && !inspectorExpanded) inspectorButton?.focus();
+  });
+}
+
+function trapInspectorFocus(event) {
+  if (event.key !== "Tab" || !compactInspectorMode() || !inspectorExpanded || !modalLayer.hidden || contextPanel.hidden) return false;
+  const focusable = [...contextPanel.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter((node) => !node.closest("[hidden]") && node.getAttribute("aria-hidden") !== "true");
+  if (!focusable.length) return false;
+  const first = focusable[0];
+  const last = focusable.at(-1);
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !contextPanel.contains(active))) {
+    event.preventDefault();
+    last.focus();
+    return true;
+  }
+  if (!event.shiftKey && (active === last || !contextPanel.contains(active))) {
+    event.preventDefault();
+    first.focus();
+    return true;
+  }
+  return false;
 }
 
 function inboundRelationshipCount(instanceId) {
@@ -3497,6 +3540,8 @@ function captureFocusTarget() {
   const active = document.activeElement;
   if (!(active instanceof HTMLElement) || !contentPanel.contains(active)) return null;
   if (active.id) return { id: active.id };
+  const inlineEditor = active.closest(".inline-name-editor");
+  if (inlineEditor) return { kind: inlineEditor.dataset.kind, id: inlineEditor.dataset.id };
   const action = active.closest("[data-action]");
   if (action) return { action: action.dataset.action, id: action.dataset.id ?? "", instanceId: action.dataset.instanceId ?? "" };
   const semantic = active.closest("[data-kind][data-id]");
@@ -3506,7 +3551,7 @@ function captureFocusTarget() {
 }
 
 function restoreFocusTarget(target) {
-  if (!target) return;
+  if (!target) return false;
   let match = target.id ? document.getElementById(target.id) : null;
   if (!match && target.action) {
     match = [...contentPanel.querySelectorAll("[data-action]")].find((entry) => entry.dataset.action === target.action && (entry.dataset.id ?? "") === target.id && (entry.dataset.instanceId ?? "") === target.instanceId);
@@ -3515,7 +3560,9 @@ function restoreFocusTarget(target) {
     match = [...contentPanel.querySelectorAll("[data-kind][data-id]")].find((entry) => entry.dataset.kind === target.kind && entry.dataset.id === target.id);
   }
   if (!match && target.href) match = [...contentPanel.querySelectorAll("a[href]")].find((entry) => entry.getAttribute("href") === target.href);
-  match?.focus({ preventScroll: true });
+  if (!match) return false;
+  match.focus({ preventScroll: true });
+  return document.activeElement === match;
 }
 
 function renderWorkspaceError() {
@@ -3552,8 +3599,7 @@ function render({ focusHeading = false } = {}) {
   }
   renderInspectorForRoute();
   requestAnimationFrame(() => {
-    if (focusHeading) contentPanel.querySelector("h1")?.focus({ preventScroll: true });
-    else restoreFocusTarget(focusTarget);
+    if (focusHeading || !restoreFocusTarget(focusTarget)) (contentPanel.querySelector("h1") ?? contentPanel)?.focus({ preventScroll: true });
     hydrateAttachmentPreviews();
   });
 }
@@ -4216,9 +4262,11 @@ document.addEventListener("keydown", (event) => {
   if (handleTreeKeydown(event)) return;
   if (handlePickerKeydown(event)) return;
   if (trapModalFocus(event)) return;
+  if (trapInspectorFocus(event)) return;
   if (event.ctrlKey && event.key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
   if (event.key === "Escape" && document.activeElement?.closest?.(".inline-name-editor")) { event.preventDefault(); render(); return; }
   if (event.key === "Escape" && !modalLayer.hidden) { closeModal(); return; }
+  if (event.key === "Escape" && compactInspectorMode() && inspectorExpanded) { event.preventDefault(); toggleInspector({ restoreFocus: true }); return; }
   if (event.key === "F2") {
     const link = document.activeElement?.closest?.("[data-inline-rename]");
     if (link) { event.preventDefault(); inlineRename(link); }
@@ -4265,8 +4313,21 @@ sidebarResizer?.addEventListener("keydown", (event) => {
   event.preventDefault();
   setSidebarWidth(width);
 });
-window.addEventListener("hashchange", () => { route = parseRouteHash(window.location.hash); render({ focusHeading: true }); });
+window.addEventListener("hashchange", () => {
+  if (compactInspectorMode() && inspectorExpanded) inspectorExpanded = false;
+  route = parseRouteHash(window.location.hash);
+  render({ focusHeading: true });
+});
 window.addEventListener("resize", () => {
+  const compact = compactInspectorMode();
+  if (compact && !inspectorCompact && inspectorExpanded) {
+    inspectorExpanded = false;
+    renderInspectorForRoute();
+  } else if (!compact && inspectorCompact && localStorage.getItem(INSPECTOR_STORAGE_KEY) !== "false") {
+    inspectorExpanded = true;
+    renderInspectorForRoute();
+  }
+  inspectorCompact = compact;
   setSidebarWidth(Number(sidebarResizer?.getAttribute("aria-valuenow")) || 268, { persist: false });
   const openPopover = modalLayer.querySelector("[data-picker-popover]:not([hidden])");
   if (openPopover) scheduleAdaptivePickerLayout(openPopover.closest("[data-searchable-picker]"));
