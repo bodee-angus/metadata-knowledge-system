@@ -1,10 +1,10 @@
-# Clade 0.6.0 Windows product test
+# Clade 0.6.1 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Clade-Windows-Product-Test-0.6.0` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.6.1` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Clade_0.6.0_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.6.1_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,7 +23,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - product `Clade` and version `0.6.0`;
+   - product `Clade` and version `0.6.1`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
    - managed files under `workspaces/<opaque-workspace-id>.attachments`;
@@ -35,6 +35,8 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 6. Review the source commit, workflow URL, Node and Rust versions, architecture, and both lockfile hashes.
 
 The installer is unsigned. Windows may show SmartScreen; continue only when the checksum and provenance match the trusted workflow artifact.
+
+At both 1560×980 and the supported 1080×700 minimum, confirm that the Inspector button remains available, the Inspector opens as a drawer when space is constrained, the sidebar cannot crowd out the main content, table headings remain visible while scrolling, and no primary page requires horizontal scrolling outside its deliberate table area.
 
 ## 2. Back up prior application data
 
@@ -49,7 +51,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.6.0, note which of these files exist:
+Before installing 0.6.1, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -66,7 +68,7 @@ Do not delete or rename them for the upgrade test.
 If `workspace-catalog.json` exists:
 
 1. Before installation, record recognizable objects, values, Links, workspace names, and revisions in two workspaces.
-2. Install and launch Clade 0.6.0.
+2. Install and launch Clade 0.6.1.
 3. Confirm both workspaces and all recorded metadata remain intact and isolated.
 4. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
 5. Close and relaunch. Confirm the migration is not repeated and no duplicate records or history entries appear.
@@ -78,7 +80,7 @@ This proves migration through schema v4 preserves existing metadata while adding
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch Clade 0.6.0.
+2. Install and launch Clade 0.6.1.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. Close the application and confirm these now exist:
 
@@ -366,7 +368,7 @@ Do not delete the preserved 0.3 workspace during product testing.
 7. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
 8. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.6.0 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.6.1 does not provide end-user undo for an operation that already committed successfully.
 
 ## 20. Prove navigation, accessibility, and honest status
 

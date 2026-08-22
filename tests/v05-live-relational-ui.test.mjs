@@ -46,7 +46,7 @@ test("full and embedded Bases share the recursive, newest-first grouped renderer
   assert.match(application, /function groupedBaseTable\(scope/);
   assert.match(application, /renderBase[\s\S]*groupedBaseTable\(scope\)/);
   assert.match(application, /renderEmbeddedBases[\s\S]*groupedBaseTable\(scope, \{ compact: true \}\)/);
-  assert.match(application, /sorted newest first within each group/i);
+  assert.match(application, /groupedBaseTable\(scope, \{ compact: true \}\)/, "Embedded Bases must keep the same grouped ordering path as full Bases.");
 });
 
 test("Instance pages derive only nonempty embedded Bases from authoritative inbound links", () => {
@@ -77,7 +77,7 @@ test("the dedicated Field view can move each direct introduction through governe
 });
 
 test("completion is displayed as a live contract result and is not manually editable", () => {
-  assert.match(application, /Completion updates automatically from the whole contract\./);
+  assert.match(application, /Every Field in an Instance contract contributes to automatic completion\./);
   assert.match(application, /Every Field contributes to automatic Instance completion\./);
   assert.match(application, /missing\.length \? `\$\{collectionLabel\(missing\.length, "Field value"\)\} remaining` : "Every Field has a value"/);
   assert.doesNotMatch(application, /name=["']completed["']/i);

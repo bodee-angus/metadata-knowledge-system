@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
+    <a class="skip-link" href="#content-panel" data-skip-link>Skip to main content</a>
     <div class="app-shell">
       <header class="titlebar">
         <div class="brand-cluster">
@@ -40,6 +41,7 @@
         </button>
         <button class="icon-button" id="inspector-button" type="button" aria-controls="context-panel" aria-expanded="true" aria-label="Toggle Inspector" title="Inspector"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="M12.5 3.5v13"/></svg></button>
         <button class="icon-button" id="appearance-button" type="button" aria-haspopup="dialog" aria-label="Open appearance settings" title="Appearance"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5h12M4 10h12M4 14.5h12"/><circle cx="7" cy="5.5" r="1.5"/><circle cx="13" cy="10" r="1.5"/><circle cx="8.5" cy="14.5" r="1.5"/></svg></button>
+        <div class="activity-indicator" id="activity-indicator" role="progressbar" aria-label="Working" hidden><span></span></div>
       </header>
 
       <aside class="sidebar">
@@ -47,11 +49,11 @@
           <p class="nav-label">Workspace</p>
           <a class="nav-item" href="#/home" data-route data-view="home"><span>Overview</span></a>
           <a class="nav-item" href="#/templates" data-route data-view="templates"><span>Templates</span><span class="count" id="template-count">0</span></a>
-          <a class="nav-item" href="#/bases" data-route data-view="bases"><span>Bases</span><span class="count" id="base-count">0</span></a>
           <a class="nav-item" href="#/fields" data-route data-view="fields"><span>Fields</span><span class="count" id="field-count">0</span></a>
           <a class="nav-item" href="#/instances" data-route data-view="instances"><span>Instances</span><span class="count" id="instance-count">0</span></a>
-          <a class="nav-item" href="#/graph" data-route data-view="graph"><span>Graph</span></a>
+          <a class="nav-item" href="#/bases" data-route data-view="bases"><span>Bases</span><span class="count" id="base-count">0</span></a>
           <a class="nav-item" href="#/files" data-route data-view="files"><span>Files</span><span class="count" id="file-count">0</span></a>
+          <a class="nav-item" href="#/graph" data-route data-view="graph"><span>Graph</span></a>
           <a class="nav-item" href="#/history" data-route data-view="history"><span>History</span></a>
         </nav>
 
@@ -68,10 +70,13 @@
       </aside>
 
       <main class="workspace" id="workspace">
-        <section class="content-panel" id="content-panel" aria-live="polite"></section>
+        <section class="content-panel" id="content-panel" aria-live="polite" tabindex="-1">
+          <section class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><div><h1>Opening Clade</h1><p>Preparing your workspace…</p></div></section>
+        </section>
         <aside class="context-panel" id="context-panel" aria-label="Inspector"></aside>
       </main>
     </div>
+    <div class="inspector-scrim" id="inspector-scrim" data-action="toggle-inspector" hidden></div>
     <div class="modal-layer" id="modal-layer" hidden></div>
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
     <script src="./bundle.js"></script>

@@ -75,6 +75,8 @@ const modalLayer = document.querySelector("#modal-layer");
 const toastStack = document.querySelector("#toast-stack");
 const sidebarResizer = document.querySelector("#sidebar-resizer");
 const inspectorButton = document.querySelector("#inspector-button");
+const inspectorScrim = document.querySelector("#inspector-scrim");
+const activityIndicator = document.querySelector("#activity-indicator");
 
 let state = emptyWorkspaceState();
 let workspaceCatalog = { activeWorkspaceId: state.workspace.id, workspaces: [] };
@@ -88,8 +90,10 @@ const expandedTemplates = new Set();
 let pickerSequence = 0;
 let adaptivePickerFrame = 0;
 let graphView = null;
+let renderedGraphProjection = null;
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 520;
+const CONTENT_MIN = 700;
 const SIDEBAR_STORAGE_KEY = "mks-sidebar-width";
 const THEME_STORAGE_KEY = "mks-theme";
 const ACCENT_STORAGE_KEY = "mks-accent-color";
@@ -108,7 +112,8 @@ const isBlank = (value) => value === null || value === undefined || (typeof valu
 const collectionLabel = (count, singular, plural = `${singular}s`) => `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
 
 function setSidebarWidth(value, { persist = true } = {}) {
-  const width = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(Number(value) || 268)));
+  const viewportMaximum = Math.max(SIDEBAR_MIN, window.innerWidth - CONTENT_MIN);
+  const width = Math.min(SIDEBAR_MAX, viewportMaximum, Math.max(SIDEBAR_MIN, Math.round(Number(value) || 268)));
   document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
   sidebarResizer?.setAttribute("aria-valuenow", String(width));
   if (persist) localStorage.setItem(SIDEBAR_STORAGE_KEY, String(width));
@@ -157,15 +162,18 @@ function setInspector(content = "") {
   inspectorButton.setAttribute("aria-expanded", String(hasContent && inspectorExpanded));
   document.body.classList.toggle("inspector-collapsed", !hasContent || !inspectorExpanded);
   contextPanel.hidden = !hasContent || !inspectorExpanded;
+  contextPanel.setAttribute("aria-hidden", String(!hasContent || !inspectorExpanded));
+  if (inspectorScrim) inspectorScrim.hidden = !hasContent || !inspectorExpanded;
   contextPanel.innerHTML = hasContent
     ? `<header class="inspector-header"><h2>Inspector</h2><button class="icon-button" type="button" data-action="toggle-inspector" aria-label="Close Inspector"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg></button></header><div class="inspector-content">${content}</div>`
     : "";
 }
 
-function toggleInspector() {
+function toggleInspector({ restoreFocus = false } = {}) {
   inspectorExpanded = !inspectorExpanded;
   localStorage.setItem(INSPECTOR_STORAGE_KEY, String(inspectorExpanded));
   renderInspectorForRoute();
+  if (restoreFocus && !inspectorExpanded) requestAnimationFrame(() => inspectorButton?.focus());
 }
 
 function inboundRelationshipCount(instanceId) {
@@ -208,11 +216,21 @@ function renderInspectorForRoute() {
     return;
   }
   if (route.kind === OBJECT_KINDS.WORKSPACE && route.id === "graph") {
-    const graph = buildKnowledgeGraph(state);
+    const graph = renderedGraphProjection ?? buildKnowledgeGraph(state);
     setInspector(`<section class="inspector-section">${inspectorRow("Templates", graph.counts.templates.toLocaleString())}${inspectorRow("Instances", graph.counts.instances.toLocaleString())}${inspectorRow("Inheritance", graph.counts.inheritanceEdges.toLocaleString())}${inspectorRow("Governance", graph.counts.governanceEdges.toLocaleString())}${inspectorRow("Instance links", graph.counts.linkEdges.toLocaleString())}</section>`);
     return;
   }
   setInspector();
+}
+
+function setBusy(nextBusy, label = "Working") {
+  busy = Boolean(nextBusy);
+  document.body.classList.toggle("app-busy", busy);
+  document.querySelector("#workspace")?.setAttribute("aria-busy", String(busy));
+  if (activityIndicator) {
+    activityIndicator.hidden = !busy;
+    activityIndicator.setAttribute("aria-label", busy ? label : "Idle");
+  }
 }
 
 function normalizeAccent(value) {
@@ -340,15 +358,15 @@ function semanticName(kind, object, options = {}) {
   const editable = options.editable !== false && ["workspace", "template", "field", "instance"].includes(kind);
   const href = kind === "workspace" ? routeHash("workspace", "home") : routeHash(kind, id);
   const classes = ["semantic-name", editable ? "renameable" : "", options.className ?? ""].filter(Boolean).join(" ");
-  const link = `<a class="${classes}" href="${escapeAttr(href)}" data-route data-kind="${escapeAttr(kind)}" data-id="${escapeAttr(id)}"${editable ? ` data-inline-rename="${escapeAttr(kind)}" title="Open this record. Press F2 to rename it everywhere."` : ""}><span class="name-text">${escapeHtml(object.name)}</span></a>`;
+  const link = `<a class="${classes}" href="${escapeAttr(href)}" data-route data-kind="${escapeAttr(kind)}" data-id="${escapeAttr(id)}"${options.current ? ' aria-current="page"' : ""}${editable ? ` data-inline-rename="${escapeAttr(kind)}" title="Open this record. Press F2 to rename it everywhere."` : ""}><span class="name-text">${escapeHtml(object.name)}</span></a>`;
   if (!editable) return link;
   return `<span class="semantic-name-group">${link}<button class="rename-hint" type="button" aria-label="Rename ${escapeAttr(object.name)} everywhere" title="Rename everywhere"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.25 11.75-.5 2.5 2.5-.5 7.4-7.4-2-2-7.4 7.4Z"/><path d="m9.75 5.25 2 2"/></svg></button></span>`;
 }
 
 function pageHeader(title, options = {}) {
   return `<header class="page-header">
-    <div class="breadcrumb">${options.breadcrumb ?? ""}</div>
-    <div class="page-heading-row"><div class="page-heading"><h1 tabindex="-1">${title}</h1>${options.subtitle ? `<p>${escapeHtml(options.subtitle)}</p>` : ""}</div><div class="header-actions">${options.actions ?? ""}</div></div>
+    ${options.breadcrumb ? `<div class="breadcrumb">${options.breadcrumb}</div>` : ""}
+    <div class="page-heading-row"><div class="page-heading"><h1 tabindex="-1">${title}</h1>${options.subtitle ? `<p>${escapeHtml(options.subtitle)}</p>` : ""}</div>${options.actions ? `<div class="header-actions">${options.actions}</div>` : ""}</div>
   </header>`;
 }
 
@@ -363,9 +381,23 @@ function emptyState({ title, body, action = "", compact = false }) {
 function toast(message, tone = "success") {
   const node = document.createElement("div");
   node.className = `toast ${tone}`;
-  node.textContent = message;
+  node.setAttribute("role", tone === "error" ? "alert" : "status");
+  node.setAttribute("aria-atomic", "true");
+  const copy = document.createElement("span");
+  copy.textContent = message;
+  const dismiss = document.createElement("button");
+  dismiss.className = "toast-dismiss";
+  dismiss.type = "button";
+  dismiss.setAttribute("aria-label", "Dismiss notification");
+  dismiss.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
+  const remove = () => {
+    node.classList.add("toast-exit");
+    window.setTimeout(() => node.remove(), 160);
+  };
+  dismiss.addEventListener("click", remove);
+  node.append(copy, dismiss);
   toastStack.append(node);
-  window.setTimeout(() => node.remove(), 4200);
+  window.setTimeout(remove, tone === "error" ? 8000 : 4800);
 }
 
 function showModal(content, { label = "Dialog", wide = false } = {}) {
@@ -735,11 +767,16 @@ function updateChrome() {
   document.querySelector("#instance-count").textContent = state.instances.length;
   const managedFiles = state.attachments.length + (state.inboxFiles?.length ?? 0);
   document.querySelector("#file-count").textContent = managedFiles;
-  document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? "Local SQLite workspace" : "Browser preview";
+  document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? "Clade workspace" : "Browser preview";
   document.querySelector("#repository-status").textContent = runtime.error ? "Repository error" : runtime.ready ? runtime.persistent ? "Saved locally" : "Preview session" : "Connecting";
   document.querySelector("#revision-label").textContent = runtime.ready ? `Revision ${state.workspace.revision}` : "Opening workspace";
   document.querySelector("#status-dot").className = `status-dot ${runtime.error ? "error" : runtime.ready ? "ready" : ""}`;
-  document.querySelectorAll(".nav-item").forEach((node) => node.classList.toggle("active", node.dataset.view === (route.kind === OBJECT_KINDS.WORKSPACE ? route.id : owningWorkspace(route.kind))));
+  document.querySelectorAll(".nav-item").forEach((node) => {
+    const active = node.dataset.view === (route.kind === OBJECT_KINDS.WORKSPACE ? route.id : owningWorkspace(route.kind));
+    node.classList.toggle("active", active);
+    if (active) node.setAttribute("aria-current", "page");
+    else node.removeAttribute("aria-current");
+  });
   document.title = `${titleForRoute(state, route)} · Clade`;
   renderTree();
 }
@@ -749,9 +786,9 @@ function renderTreeNode(template, depth = 0, isLast = false) {
   const open = expandedTemplates.has(template.id);
   return `<div class="tree-branch ${isLast ? "is-last" : ""}">
     <div class="tree-node" role="treeitem" aria-level="${depth + 1}"${children.length ? ` aria-expanded="${open}"` : ""}>
-      ${children.length ? `<button class="tree-toggle" type="button" data-action="toggle-tree" data-id="${escapeAttr(template.id)}" aria-expanded="${open}" aria-label="${open ? "Collapse" : "Expand"} ${escapeAttr(template.name)}"><span aria-hidden="true"></span></button>` : '<span class="tree-spacer" aria-hidden="true"></span>'}
-      ${semanticName("template", template, { className: `tree-link ${route.id === template.id && ["template", "base"].includes(route.kind) ? "active" : ""}` })}
-      <a class="tree-base" href="${escapeAttr(routeHash("base", template.id))}" data-route aria-label="Open ${escapeAttr(template.name)} Base" title="Open Base">Base</a>
+      ${children.length ? `<button class="tree-toggle" type="button" tabindex="-1" data-action="toggle-tree" data-id="${escapeAttr(template.id)}" aria-expanded="${open}" aria-label="${open ? "Collapse" : "Expand"} ${escapeAttr(template.name)}"><span aria-hidden="true"></span></button>` : '<span class="tree-spacer" aria-hidden="true"></span>'}
+      ${semanticName("template", template, { className: `tree-link ${route.id === template.id && route.kind === "template" ? "active" : ""}`, current: route.id === template.id && route.kind === "template" })}
+      <a class="tree-base ${route.id === template.id && route.kind === "base" ? "active" : ""}" href="${escapeAttr(routeHash("base", template.id))}" data-route data-id="${escapeAttr(template.id)}"${route.id === template.id && route.kind === "base" ? ' aria-current="page"' : ""} aria-label="Open ${escapeAttr(template.name)} Base" title="Open Base">Base</a>
     </div>
     ${open ? `<div class="tree-children" role="group">${children.map((child, index) => renderTreeNode(child, depth + 1, index === children.length - 1)).join("")}</div>` : ""}
   </div>`;
@@ -759,6 +796,7 @@ function renderTreeNode(template, depth = 0, isLast = false) {
 
 function renderTree() {
   const container = document.querySelector("#template-tree");
+  const focusedTemplateId = document.activeElement?.closest?.(".tree-link")?.dataset.id;
   if (!state.templates.length) {
     container.innerHTML = '<p class="tree-empty">No Templates yet</p>';
     return;
@@ -768,13 +806,29 @@ function renderTree() {
   }
   const roots = hierarchyRoots(state);
   container.innerHTML = roots.map((template, index) => renderTreeNode(template, 0, index === roots.length - 1)).join("");
+  const links = [...container.querySelectorAll(".tree-link")];
+  links.forEach((link) => { link.tabIndex = -1; });
+  const roving = links.find((link) => link.dataset.id === focusedTemplateId)
+    ?? links.find((link) => link.classList.contains("active"))
+    ?? links[0];
+  if (roving) roving.tabIndex = 0;
 }
 
 function handleTreeKeydown(event) {
   const control = event.target.closest?.(".tree-link, .tree-toggle");
-  if (!control || !["ArrowLeft", "ArrowRight"].includes(event.key)) return false;
+  if (!control || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return false;
   const node = control.closest(".tree-node");
   const toggle = node?.querySelector(":scope > .tree-toggle");
+  const links = [...document.querySelectorAll("#template-tree .tree-link")];
+  const currentLink = control.classList.contains("tree-link") ? control : node?.querySelector(":scope > .tree-link");
+  if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key) && currentLink) {
+    event.preventDefault();
+    const current = links.indexOf(currentLink);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? links.length - 1 : event.key === "ArrowDown" ? Math.min(current + 1, links.length - 1) : Math.max(current - 1, 0);
+    links.forEach((link, index) => { link.tabIndex = index === next ? 0 : -1; });
+    links[next]?.focus();
+    return true;
+  }
   if (event.key === "ArrowRight") {
     if (toggle?.getAttribute("aria-expanded") === "false") {
       event.preventDefault();
@@ -802,12 +856,10 @@ function renderOverview() {
   if (!state.templates.length) {
     contentPanel.innerHTML = `${pageHeader(semanticName("workspace", state.workspace, { className: "heading-link" }), { subtitle: "A dedicated, live metadata workspace" })}
       ${emptyState({
-        eyebrow: "Empty workspace",
         title: "Begin with your first Template",
         body: "Templates define the structure of every Instance. Create a root Template now, then add Fields and descendants as your system takes shape.",
         action: button("Create Template", "create-template", { primary: true, icon: "+" }),
       })}`;
-    contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Live system</p><h3>One canonical record</h3><p>Every Template, Field, and Instance has a stable identity. Rename it from any view and the new name appears everywhere.</p></section><section class="context-card subtle"><h3>Nothing is predefined</h3><p>This workspace contains no Templates, Fields, or Instances until you create them.</p></section>`;
     return;
   }
   const latest = [...state.history].slice(0, 5);
@@ -818,9 +870,8 @@ function renderOverview() {
       <a href="#/fields" data-route class="stat-card"><span>Fields</span><strong>${state.fields.length}</strong><small>Canonical definitions</small></a>
       <a href="#/instances" data-route class="stat-card"><span>Instances</span><strong>${state.instances.length}</strong><small>Structured records</small></a>
     </section>
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Hierarchy</p><h2>Root Templates</h2></div></div><div class="card-grid">${hierarchyRoots(state).map((template) => templateCard(template)).join("")}</div></section>
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Activity</p><h2>Recent changes</h2></div><a href="#/history" data-route>View history</a></div>${latest.length ? historyList(latest) : '<p class="quiet-copy">No changes have been recorded yet.</p>'}</section>`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Workspace</p><h3>Revision ${state.workspace.revision}</h3><p>${runtime.persistent ? "Every committed change is stored transactionally in the local workspace." : "This browser preview resets when the page closes."}</p></section>`;
+    <section class="section-block"><div class="section-heading"><div><h2>Root Templates</h2></div></div><div class="card-grid">${hierarchyRoots(state).map((template) => templateCard(template)).join("")}</div></section>
+    <section class="section-block"><div class="section-heading"><div><h2>Recent changes</h2></div><a href="#/history" data-route>View history</a></div>${latest.length ? historyList(latest) : '<p class="quiet-copy">No changes have been recorded yet.</p>'}</section>`;
 }
 
 function templateCard(template) {
@@ -831,7 +882,6 @@ function templateCard(template) {
 function renderTemplates() {
   contentPanel.innerHTML = `${pageHeader("Templates", { subtitle: "Inheritance, Field contracts, and naming", actions: button("Create Template", "create-template", { primary: true, icon: "+" }) })}
     ${state.templates.length ? `<section class="hierarchy-canvas">${hierarchyRoots(state).map((template) => hierarchyCard(template, 0)).join("")}</section>` : emptyState({ title: "No Templates have been defined", body: "Create a root Template to establish the first branch of your system.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Template rules</p><h3>Structure by inheritance</h3><p>A child receives its parent’s ordered Fields. Direct Fields extend the contract without duplicating their canonical definitions.</p></section><section class="context-card subtle"><h3>Root naming</h3><p>Each root chooses entered or generated Instance names. Descendants inherit that choice.</p></section>`;
 }
 
 function hierarchyCard(template, depth) {
@@ -861,12 +911,11 @@ function renderTemplateDetail(template) {
       <div><span>Instances</span><strong>${instances.length}</strong></div>
     </section>
     <section class="section-block">
-      <div class="section-heading"><div><p class="eyebrow">Effective contract</p><h2>Fields in exact order</h2><p>${contract.length ? `${direct.length} defined here · ${contract.length - direct.length} inherited` : "No Fields have been added yet."}</p></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
-      ${contract.length ? `<div class="contract-list">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id), direct.length)).join("")}</div>` : emptyState({ compact: true, eyebrow: "Empty contract", title: "Add the first Field", body: "Choose an existing canonical Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
+      <div class="section-heading"><div><h2>Fields</h2><p>${contract.length ? `${direct.length} defined here · ${contract.length - direct.length} inherited · shown in contract order` : "No Fields have been added yet."}</p></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
+      ${contract.length ? `<div class="contract-list">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id), direct.length)).join("")}</div>` : emptyState({ compact: true, title: "Add the first Field", body: "Choose an existing Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
     </section>
     ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Define Child Template", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
     <section class="danger-zone"><div><h2>Delete this Template</h2><p>Deletion is blocked while child Templates or Instances depend on it.</p></div>${button("Delete Template", "delete-template", { id: template.id, danger: true })}</section>`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Lineage</p><h3>${collectionLabel(lineage.length, "level")}</h3><div class="lineage-list">${lineage.map((entry, index) => `<div><span>${index + 1}</span>${semanticName("template", entry)}</div>`).join("")}</div></section><section class="context-card subtle"><h3>Canonical contract</h3><p>Every label here points to one Field record. Rename any Field and this contract, every Instance editor, and every Base header refresh together.</p></section>`;
 }
 
 function contractRow(template, field, index, directIndex, directTotal) {
@@ -891,7 +940,6 @@ function renderFields() {
   }).join("");
   contentPanel.innerHTML = `${pageHeader("Field Registry", { subtitle: "One canonical definition for every reusable property", actions: button("Create Field", "create-field", { primary: true, icon: "+" }) })}
     ${state.fields.length ? `<div class="table-shell"><table><thead><tr><th>Field</th><th>Type</th><th>Role</th><th>Templates</th><th>Instances</th>${systemTimeHeaders()}<th>Definition</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState({ title: "The Field Registry is empty", body: "Define a Field once. You can then reuse the same canonical Field on any compatible Template.", action: button("Create Field", "create-field", { primary: true, icon: "+" }) })}`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Canonical identity</p><h3>Rename from anywhere</h3><p>Double-click a Field name, or focus it and press F2. The change is committed by stable ID, then every view refreshes from the repository.</p></section>`;
 }
 
 function renderFieldDetail(field) {
@@ -906,11 +954,10 @@ function renderFieldDetail(field) {
     actions: button("Edit Field", "edit-field", { id: field.id, primary: true }),
   })}
     <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong></div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Completion</span><strong>Value required</strong><small>Every Field in an Instance contract contributes to automatic completion.</small></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Structural ownership</p><h2>Direct introductions</h2><p>Move an introduction only when every populated value will remain governed.</p></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
-    <section class="two-column-section"><div><div class="section-heading"><div><p class="eyebrow">Reverse usage</p><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><p class="eyebrow">Reach</p><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Definition</p><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
+    <section class="section-block"><div class="section-heading"><div><h2>Direct introductions</h2><p>Move an introduction only when every populated value will remain governed.</p></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
+    <section class="two-column-section"><div><div class="section-heading"><div><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
+    <section class="section-block"><div class="section-heading"><div><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
     <section class="danger-zone"><div><h2>Delete this Field</h2><p>The impact preview will show every Template and Instance affected.</p></div>${button("Delete Field", "delete-field", { id: field.id, danger: true })}</section>`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Live propagation</p><h3>${collectionLabel(usage.templates.length, "Template")}</h3><p>${collectionLabel(usage.instances.length, "Instance")} currently inherit this stable Field identity.</p></section><section class="context-card subtle"><h3>Stable ID</h3><code>${escapeHtml(field.id)}</code><p>Names remain editable because relationships never depend on display text.</p></section>`;
 }
 
 function globalInstanceRow(instance, depth = 0) {
@@ -936,7 +983,6 @@ function renderInstances() {
   const canCreate = state.templates.length > 0;
   contentPanel.innerHTML = `${pageHeader("Instances", { subtitle: "A workspace-wide Base grouped by exact Template lineage", actions: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template first", "create-template", { primary: true, icon: "+" }) })}
     ${state.instances.length ? globalInstancesTable(groups) : emptyState({ title: canCreate ? "No Instances have been created" : "Instances need a Template", body: canCreate ? "Create an Instance from one of your Templates and its effective Field contract will appear automatically." : "Begin by creating a Template, then return here to create structured Instances.", action: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Workspace Base</p><h3>Every populated branch</h3><p>Root Template branches and descendants are grouped recursively. Empty branches are hidden, and Instances are sorted newest first inside their exact Template group.</p></section><section class="context-card subtle"><h3>Universal columns</h3><p>This cross-system view shows identity, exact Template, completion, creation time, and last edit time. Open a dedicated Base for that Template’s shared Field columns.</p></section>`;
 }
 
 function graphSelectionMarkup(node) {
@@ -1076,6 +1122,7 @@ function mountGraphView() {
 
 function renderGraph() {
   const graph = buildKnowledgeGraph(state);
+  renderedGraphProjection = graph;
   const hasNodes = graph.nodes.length > 0;
   const startsPaused = graphPrefersReducedMotion();
   contentPanel.innerHTML = `${pageHeader("Graph", { subtitle: "A hardware-accelerated 3D view of this workspace" })}
@@ -1085,8 +1132,8 @@ function renderGraph() {
         <div class="graph-toolbar-actions"><button class="button" type="button" data-action="toggle-graph-motion" aria-pressed="${startsPaused}" aria-label="${startsPaused ? "Resume" : "Pause"} graph motion">${startsPaused ? "Resume" : "Pause"}</button><button class="button" type="button" data-action="reset-graph-camera">Reset view</button></div>
         <div class="graph-search-results" id="graph-search-results" role="listbox" aria-label="Graph search results" hidden></div>
       </div>
-      <div class="graph-stage"><canvas id="knowledge-graph-canvas"></canvas><div class="graph-fallback" id="graph-fallback" role="status" tabindex="-1" hidden></div><div class="graph-selection" id="graph-selection">${graphSelectionMarkup(null)}</div></div>
-      <footer class="graph-footer"><div class="graph-legend"><span class="template-node">Template</span><span class="instance-node">Instance</span><span class="inheritance-edge">Inheritance</span><span class="governance-edge">Governance</span><span class="link-edge">Instance link</span></div><p>Drag to orbit · Shift-drag or middle-drag to pan · Scroll to zoom · Double-click to open</p></footer>
+      <div class="graph-stage"><canvas id="knowledge-graph-canvas" aria-label="Interactive knowledge graph" aria-describedby="graph-instructions"></canvas><div class="graph-fallback" id="graph-fallback" role="status" tabindex="-1" hidden></div><div class="graph-selection" id="graph-selection" aria-live="polite" aria-atomic="true">${graphSelectionMarkup(null)}</div></div>
+      <footer class="graph-footer"><div class="graph-legend"><span class="template-node">Template</span><span class="instance-node">Instance</span><span class="inheritance-edge">Inheritance</span><span class="governance-edge">Governance</span><span class="link-edge">Instance link</span></div><p id="graph-instructions">Drag to orbit · Shift-drag or middle-drag to pan · Scroll to zoom · Arrow keys move the camera · Double-click or Enter opens a selection</p></footer>
     </section>` : emptyState({ title: "Nothing to graph yet", body: "Templates and Instances will appear here automatically as you build this workspace.", action: button("Create Template", "create-template", { primary: true }) })}`;
   if (hasNodes) requestAnimationFrame(mountGraphView);
 }
@@ -1168,13 +1215,13 @@ function renderFiles() {
 }
 
 async function hydrateAttachmentPreviews() {
-  const previews = [...document.querySelectorAll("[data-attachment-preview]:not([data-hydrated])")];
-  for (const preview of previews) {
+  const queue = [...document.querySelectorAll("[data-attachment-preview]:not([data-hydrated])")];
+  const hydrate = async (preview) => {
     preview.dataset.hydrated = "true";
     const kind = preview.dataset.kind;
     if (kind === "file" || !runtime.desktop) {
       preview.innerHTML = `<div class="attachment-file-fallback"><strong>${escapeHtml(kind === "file" ? "FILE" : kind.toUpperCase())}</strong><span>${runtime.desktop ? "Open in the default application" : "Preview available in the installed application"}</span></div>`;
-      continue;
+      return;
     }
     try {
       const url = preview.dataset.source === "inbox"
@@ -1198,17 +1245,20 @@ async function hydrateAttachmentPreviews() {
     } catch (error) {
       preview.innerHTML = `<div class="attachment-file-fallback error"><strong>Preview unavailable</strong><span>${escapeHtml(error.message ?? String(error))}</span></div>`;
     }
-  }
+  };
+  const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+    while (queue.length) await hydrate(queue.shift());
+  });
+  await Promise.all(workers);
 }
 
 function renderBases() {
   const cards = state.templates.map((template) => {
     const scope = baseScope(state, template.id);
-    return `<article class="object-card base-card"><div class="card-top"><div><p class="eyebrow">Live Base</p><h2>${semanticName("template", template)}</h2></div></div><p>${escapeHtml(template.definition || "A live view of this Template branch.")}</p><div class="card-meta"><span>${collectionLabel(scope.instances.length, "row")}</span><span>${collectionLabel(scope.fields.length, "Field")}</span><span>${collectionLabel(scope.templates.length - 1, "descendant")}</span></div><a class="card-action" href="${escapeAttr(routeHash("base", template.id))}" data-route>Open ${escapeHtml(template.name)} Base <span aria-hidden="true">→</span></a></article>`;
+    return `<article class="object-card base-card"><div class="card-top"><div><h2>${semanticName("template", template)}</h2></div></div><p>${escapeHtml(template.definition || "A live view of this Template branch.")}</p><div class="card-meta"><span>${collectionLabel(scope.instances.length, "row")}</span><span>${collectionLabel(scope.fields.length, "Field")}</span><span>${collectionLabel(scope.templates.length - 1, "descendant")}</span></div><a class="card-action" href="${escapeAttr(routeHash("base", template.id))}" data-route>Open ${escapeHtml(template.name)} Base <span aria-hidden="true">→</span></a></article>`;
   }).join("");
   contentPanel.innerHTML = `${pageHeader("Bases", { subtitle: "Live tabular views of every Template branch", actions: state.templates.length ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}
-    ${state.templates.length ? `<section class="card-grid base-grid">${cards}</section>` : emptyState({ eyebrow: "No Bases yet", title: "Every Template creates a Base", body: "Define your first Template and its live Base will appear here automatically.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Independent workspace</p><h3>Every branch at a glance</h3><p>Bases are first-class live views. Open them here, from a Template, or from any matching Instance.</p></section><section class="context-card subtle"><h3>Always synchronized</h3><p>Rows follow descendant Instances. Columns follow the selected Template’s effective Field contract.</p></section>`;
+    ${state.templates.length ? `<section class="card-grid base-grid">${cards}</section>` : emptyState({ title: "Every Template creates a Base", body: "Define your first Template and its live Base will appear here automatically.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
 }
 
 function renderInstanceDetail(instance) {
@@ -1219,16 +1269,14 @@ function renderInstanceDetail(instance) {
   const missing = fields.filter((field) => isBlank(instanceValue(state, instance.id, field.id)));
   contentPanel.innerHTML = `${pageHeader(semanticName("instance", instance, { className: "heading-link" }), {
     breadcrumb: `<a href="#/instances" data-route>Instances</a><span>›</span>${semanticName("template", template, { editable: false })}`,
-    subtitle: instance.notes || "No notes yet.",
     actions: button("Edit Instance", "edit-instance", { id: instance.id, primary: true }),
   })}
     <section class="record-status"><div><span class="badge ${instance.completed ? "complete" : "incomplete"}">${instance.completed ? "Complete" : "Incomplete"}</span><span>${!fields.length ? "This Template has no Fields" : missing.length ? `${collectionLabel(missing.length, "Field value")} remaining` : "Every Field has a value"}</span></div><a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open ${escapeHtml(template.name)} Base</a></section>
     <section class="record-sheet">${fields.length ? fields.map((field) => instanceFieldRow(instance, field)).join("") : emptyState({ compact: true, title: "This Template has no Fields", body: "Add Fields to its Template contract before entering structured values.", action: `<a class="button primary" href="${escapeAttr(routeHash("template", template.id))}" data-route>Open Template</a>` })}</section>
     ${renderAttachments(instance)}
     ${renderEmbeddedBases(instance)}
-    <section class="notes-panel"><div class="section-heading"><div><p class="eyebrow">Narrative</p><h2>Notes</h2></div>${button("Edit notes", "edit-instance", { id: instance.id, quiet: true })}</div><p>${escapeHtml(instance.notes || "No notes have been recorded.")}</p></section>
+    <section class="notes-panel"><div class="section-heading"><div><h2>Notes</h2></div>${button("Edit notes", "edit-instance", { id: instance.id, quiet: true })}</div><p>${escapeHtml(instance.notes || "No notes have been recorded.")}</p></section>
     <section class="danger-zone"><div><h2>Delete this Instance</h2><p>Its Field values will be removed transactionally. Active or archived attachments must be removed first.</p></div>${button("Delete Instance", "delete-instance", { id: instance.id, danger: true })}</section>`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Governed by</p><h3>${semanticName("template", template)}</h3><p>${collectionLabel(fields.length, "effective Field")} in inherited order. Completion updates automatically from the whole contract.</p></section>${missing.length ? `<section class="context-card warning"><h3>Values remaining</h3><div class="tag-list">${missing.map((field) => semanticName("field", field)).join("")}</div></section>` : ""}`;
 }
 
 function instanceFieldRow(instance, field) {
@@ -1260,7 +1308,7 @@ function groupedBaseTable(scope, { compact = false } = {}) {
 function renderEmbeddedBases(instance) {
   const scopes = embeddedBaseScopes(state, instance.id);
   if (!scopes.length) return "";
-  return `<section class="section-block embedded-bases"><div class="section-heading"><div><p class="eyebrow">Inbound relationships</p><h2>Embedded Bases</h2><p>These live views are derived from Instances that actually link to this record.</p></div></div><div class="embedded-base-list">${scopes.map((scope) => {
+  return `<section class="section-block embedded-bases"><div class="section-heading"><div><h2>Embedded Bases</h2><p>These live views are derived from Instances that actually link to this record.</p></div></div><div class="embedded-base-list">${scopes.map((scope) => {
     const template = scope.root.template;
     const relationshipFields = scope.fieldIds.map((fieldId) => state.fields.find((field) => field.id === fieldId)).filter(Boolean);
     return `<section class="embedded-base-panel"><header><div><h3>${semanticName("template", template, { editable: false })} <a class="base-suffix" href="${escapeAttr(routeHash("base", template.id))}" data-route>Base</a></h3><p>${collectionLabel(scope.instances.length, "linked Instance")} · newest first</p></div><div class="embedded-relationship-fields"><span>Through</span>${relationshipFields.map((field) => semanticName("field", field)).join("")}</div></header>${groupedBaseTable(scope, { compact: true })}</section>`;
@@ -1290,7 +1338,6 @@ function renderBase(template) {
     actions: `${button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" })}`,
   })}
     ${scope.instances.length ? groupedBaseTable(scope) : emptyState({ title: "This Base has no rows", body: "Instances created from this Template or any descendant will appear here automatically.", action: button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" }) })}`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Base scope</p><h3>${semanticName("template", template)}</h3><p>Rows are grouped recursively by their exact Template lineage and sorted newest first within each group. Empty branches are omitted.</p></section><section class="context-card subtle"><h3>Shared contract</h3><p>Columns are the complete effective Field contract of the selected Template. Descendant-only Fields do not leak into this Base.</p></section>`;
 }
 
 function historyList(entries) {
@@ -1299,7 +1346,6 @@ function historyList(entries) {
 
 function renderHistory() {
   contentPanel.innerHTML = `${pageHeader("History", { subtitle: "Committed operations in this workspace", actions: button("Run integrity audit", "run-audit", { primary: true, icon: "✓" }) })}${auditReport ? renderAuditReport(auditReport) : ""}${state.history.length ? historyList(state.history) : emptyState({ glyph: "↺", title: "No history yet", body: "Committed changes will appear here with their affected object and time." })}`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Revision</p><h3>${state.workspace.revision}</h3><p>Every successful operation advances the workspace revision.</p></section>`;
 }
 
 function renderConcept(id) {
@@ -1318,18 +1364,16 @@ function renderConcept(id) {
     subtitle: definition,
   })}
     <section class="detail-facts"><div><span>Concept kind</span><strong>${id.startsWith("field-type:") ? "Field Type" : id.startsWith("field-role:") ? "Field Role" : "Naming Convention"}</strong></div><div><span>Canonical records using it</span><strong>${objects.length}</strong></div></section>
-    <section class="section-block"><div class="section-heading"><div><p class="eyebrow">Usage</p><h2>${objectKind === "field" ? "Fields" : "Root Templates"}</h2></div></div>${objects.length ? `<div class="simple-list">${objects.map((entry) => semanticListItem(objectKind, entry, objectKind === "field" ? entry.definition || "No definition" : `${baseScope(state, entry.id).templates.length} Templates in branch`)).join("")}</div>` : '<p class="quiet-copy">No canonical records use this concept yet.</p>'}</section>`;
-  contextPanel.innerHTML = `<section class="context-card"><p class="eyebrow">Built-in concept</p><h3>${escapeHtml(name)}</h3><p>This concept is part of the application vocabulary. It is not a user-defined Field or Template.</p></section>`;
+    <section class="section-block"><div class="section-heading"><div><h2>${objectKind === "field" ? "Fields" : "Root Templates"}</h2></div></div>${objects.length ? `<div class="simple-list">${objects.map((entry) => semanticListItem(objectKind, entry, objectKind === "field" ? entry.definition || "No definition" : `${baseScope(state, entry.id).templates.length} Templates in branch`)).join("")}</div>` : '<p class="quiet-copy">No canonical records use this concept yet.</p>'}</section>`;
 }
 
 function renderAuditReport(report) {
   const checks = Array.isArray(report.checks) ? report.checks : [];
-  return `<section class="audit-report ${report.valid ? "valid" : "invalid"}"><div><span class="audit-icon">${report.valid ? "✓" : "!"}</span><div><p class="eyebrow">Latest integrity audit</p><h2>${report.valid ? "All measured checks passed" : "Review required"}</h2></div></div>${checks.length ? `<div class="audit-checks">${checks.map((check) => `<div><span>${check.valid ? "✓" : "×"}</span><strong>${escapeHtml(check.name)}</strong><small>${escapeHtml(check.detail)}</small></div>`).join("")}</div>` : ""}</section>`;
+  return `<section class="audit-report ${report.valid ? "valid" : "invalid"}"><div><span class="audit-icon">${report.valid ? "✓" : "!"}</span><div><h2>${report.valid ? "All measured checks passed" : "Review required"}</h2></div></div>${checks.length ? `<div class="audit-checks">${checks.map((check) => `<div><span>${check.valid ? "✓" : "×"}</span><strong>${escapeHtml(check.name)}</strong><small>${escapeHtml(check.detail)}</small></div>`).join("")}</div>` : ""}</section>`;
 }
 
 function renderNotFound() {
   contentPanel.innerHTML = `${pageHeader("Object not found", { breadcrumb: '<a href="#/home" data-route>Overview</a>' })}${emptyState({ glyph: "?", title: "That object is no longer available", body: "It may have been removed by another committed operation.", action: '<a class="button primary" href="#/home" data-route>Return to overview</a>' })}`;
-  contextPanel.innerHTML = "";
 }
 
 function normalizedWorkspaceCatalog(value = workspaceCatalog) {
@@ -1377,7 +1421,7 @@ function openWorkspaceManager() {
         ${formField("Open workspace", searchablePicker({ name: "workspaceId", items: options, selected: catalog.activeWorkspaceId, blankLabel: null, required: true, searchLabel: "Search workspaces" }), "Selecting a workspace never merges or shares its data.")}
         <button class="button primary" type="submit">Open</button>
       </form>
-      <div class="workspace-manager-heading"><div><p class="eyebrow">Local systems</p><h3>${collectionLabel(catalog.workspaces.length, "workspace")}</h3></div>${button("New Workspace", "create-catalog-workspace", { icon: "+" })}</div>
+      <div class="workspace-manager-heading"><div><h3>${collectionLabel(catalog.workspaces.length, "workspace")}</h3></div>${button("New Workspace", "create-catalog-workspace", { icon: "+" })}</div>
       <div class="workspace-card-list">${cards}</div>
     </div>`, { label: "Manage workspaces", wide: true });
 }
@@ -1394,7 +1438,7 @@ function openRenameWorkspaceForm(workspaceId) {
 
 async function applyWorkspaceLifecycle(action, success) {
   if (busy) return;
-  busy = true;
+  setBusy(true, "Updating workspace");
   try {
     const result = await action();
     state = normalizeWorkspaceState(result.state);
@@ -1411,7 +1455,7 @@ async function applyWorkspaceLifecycle(action, success) {
   } catch (error) {
     toast(error.message ?? String(error), "error");
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
@@ -1423,24 +1467,69 @@ async function openCatalogWorkspace(workspaceId) {
 
 async function reviewWorkspaceDeletion(workspaceId) {
   if (!runtime.desktop || busy) return;
-  busy = true;
+  setBusy(true, "Reviewing workspace deletion");
   try {
     const preview = await previewDeleteWorkspace(workspaceId);
     const descriptor = preview.workspace ?? normalizedWorkspaceCatalog().workspaces.find((entry) => entry.id === workspaceId);
     const counts = preview.counts ?? {};
-    showModal(`${modalHeader(`Delete ${descriptor?.name ?? "Workspace"}`, "Deleting a workspace removes its separate database and cannot be undone.")}<div class="impact-review"><p class="eyebrow">Entire isolated workspace</p><div class="impact-grid workspace-impact"><div><strong>${Number(counts.templates ?? 0)}</strong><span>Templates</span></div><div><strong>${Number(counts.fields ?? 0)}</strong><span>Fields</span></div><div><strong>${Number(counts.instances ?? 0)}</strong><span>Instances</span></div><div><strong>${Number(counts.auditEntries ?? 0)}</strong><span>History</span></div></div>${(preview.warnings ?? []).map((warning) => `<div class="warning-list"><p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? String(warning))}</p></div>`).join("")}${(preview.blockers ?? []).length ? `<div class="blocker-list"><strong>This workspace cannot be deleted</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? String(blocker))}</p>`).join("")}</div>` : `<label class="confirmation-field"><span>Type the workspace ID to confirm</span><input data-workspace-delete-confirmation autocomplete="off" placeholder="${escapeAttr(workspaceId)}"><small>${escapeHtml(workspaceId)}</small></label>`}</div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Cancel</button>${preview.allowed !== false ? `<button class="button danger" type="button" data-action="confirm-delete-catalog-workspace" data-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor?.revision ?? 0)}" disabled>Delete Workspace</button>` : ""}</div>`, { label: "Delete workspace" });
+    showModal(`${modalHeader(`Delete ${descriptor?.name ?? "Workspace"}`, "Deleting a workspace removes its separate database and cannot be undone.")}<div class="impact-review"><div class="impact-grid workspace-impact"><div><strong>${Number(counts.templates ?? 0)}</strong><span>Templates</span></div><div><strong>${Number(counts.fields ?? 0)}</strong><span>Fields</span></div><div><strong>${Number(counts.instances ?? 0)}</strong><span>Instances</span></div><div><strong>${Number(counts.auditEntries ?? 0)}</strong><span>History</span></div></div>${(preview.warnings ?? []).map((warning) => `<div class="warning-list"><p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? String(warning))}</p></div>`).join("")}${(preview.blockers ?? []).length ? `<div class="blocker-list"><strong>This workspace cannot be deleted</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? String(blocker))}</p>`).join("")}</div>` : `<label class="confirmation-field"><span>Type the workspace ID to confirm</span><input data-workspace-delete-confirmation autocomplete="off" placeholder="${escapeAttr(workspaceId)}"><small>${escapeHtml(workspaceId)}</small></label>`}</div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Cancel</button>${preview.allowed !== false ? `<button class="button danger" type="button" data-action="confirm-delete-catalog-workspace" data-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor?.revision ?? 0)}" disabled>Delete Workspace</button>` : ""}</div>`, { label: "Delete workspace" });
   } catch (error) {
     toast(error.message ?? String(error), "error");
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
-function render() {
+function routeLayout() {
+  if (route.kind === OBJECT_KINDS.BASE || route.kind === OBJECT_KINDS.INSTANCE) return "wide";
+  if (route.kind === OBJECT_KINDS.WORKSPACE && ["fields", "instances", "bases", "files", "graph"].includes(route.id)) return "wide";
+  return "standard";
+}
+
+function captureFocusTarget() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !contentPanel.contains(active)) return null;
+  if (active.id) return { id: active.id };
+  const action = active.closest("[data-action]");
+  if (action) return { action: action.dataset.action, id: action.dataset.id ?? "", instanceId: action.dataset.instanceId ?? "" };
+  const semantic = active.closest("[data-kind][data-id]");
+  if (semantic) return { kind: semantic.dataset.kind, id: semantic.dataset.id };
+  const routeLink = active.closest("a[href]");
+  return routeLink ? { href: routeLink.getAttribute("href") } : null;
+}
+
+function restoreFocusTarget(target) {
+  if (!target) return;
+  let match = target.id ? document.getElementById(target.id) : null;
+  if (!match && target.action) {
+    match = [...contentPanel.querySelectorAll("[data-action]")].find((entry) => entry.dataset.action === target.action && (entry.dataset.id ?? "") === target.id && (entry.dataset.instanceId ?? "") === target.instanceId);
+  }
+  if (!match && target.kind) {
+    match = [...contentPanel.querySelectorAll("[data-kind][data-id]")].find((entry) => entry.dataset.kind === target.kind && entry.dataset.id === target.id);
+  }
+  if (!match && target.href) match = [...contentPanel.querySelectorAll("a[href]")].find((entry) => entry.getAttribute("href") === target.href);
+  match?.focus({ preventScroll: true });
+}
+
+function renderWorkspaceError() {
+  contentPanel.dataset.layout = "standard";
+  contentPanel.innerHTML = `<section class="workspace-error" role="alert"><div><h1 tabindex="-1">Workspace could not be opened</h1><p>${escapeHtml(runtime.error || "Clade could not read the local workspace.")}</p><p>Your existing workspace has not been replaced or changed.</p><div class="workspace-error-actions">${button("Try again", "retry-bootstrap", { primary: true })}</div></div></section>`;
+  setInspector();
+}
+
+function render({ focusHeading = false } = {}) {
+  const focusTarget = focusHeading ? null : captureFocusTarget();
   graphView?.destroy?.();
   graphView = null;
+  renderedGraphProjection = null;
   if (!routeExists(state, route)) route = { kind: OBJECT_KINDS.WORKSPACE, id: "home" };
   updateChrome();
+  contentPanel.dataset.layout = routeLayout();
+  if (runtime.error) {
+    renderWorkspaceError();
+    requestAnimationFrame(() => contentPanel.querySelector("h1")?.focus({ preventScroll: true }));
+    return;
+  }
   if (route.kind === OBJECT_KINDS.WORKSPACE) {
     ({ home: renderOverview, templates: renderTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, graph: renderGraph, files: renderFiles, history: renderHistory }[route.id] ?? renderOverview)();
   } else if (route.kind === OBJECT_KINDS.TEMPLATE) {
@@ -1456,7 +1545,8 @@ function render() {
   }
   renderInspectorForRoute();
   requestAnimationFrame(() => {
-    contentPanel.querySelector("h1")?.focus({ preventScroll: true });
+    if (focusHeading) contentPanel.querySelector("h1")?.focus({ preventScroll: true });
+    else restoreFocusTarget(focusTarget);
     hydrateAttachmentPreviews();
   });
 }
@@ -1470,7 +1560,7 @@ function openTemplateForm(template = null, parentId = "") {
   showModal(`${modalHeader(editing ? "Edit Template" : parentId ? "Create child Template" : "Create Template", editing ? "Change the canonical definition or hierarchy position." : "Define a structure for future Instances.")}
     <form class="modal-form" data-form="template" data-id="${escapeAttr(template?.id ?? "")}">
       ${formField("Name", `<input name="name" value="${escapeAttr(template?.name ?? "")}" required autocomplete="off" autofocus>`, "The visible name may be changed from any Template link later.")}
-      ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(template?.definition ?? "")}</textarea>`, "State what this datatype represents.")}
+      ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(template?.definition ?? "")}</textarea>`, "Describe what Instances of this Template represent.")}
       ${formField("Parent Template", searchablePicker({ name: "parentTemplateId", items: templatePickerItems({ excludeIds: excludedParents }), selected: selectedParent, blankLabel: "None · create a root Template", dataAttributes: "data-template-parent", searchLabel: "Search Templates" }), "A child inherits its parent’s Field contract. Descendants are excluded to prevent cycles.")}
       <div data-naming-field ${showNaming ? "" : "hidden"}>${formField("Root naming convention", searchablePicker({ name: "namingConvention", items: NAMING_CONVENTIONS, selected: root?.namingConvention ?? template?.namingConvention ?? "unique", blankLabel: null, required: true, searchLabel: "Search naming conventions" }), "Descendants inherit this convention.")}</div>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
@@ -1626,6 +1716,10 @@ function openValueForm(instanceId, fieldId) {
 }
 
 function openSearch() {
+  if (!modalLayer.hidden && !modalLayer.querySelector("#search-query")) {
+    toast("Finish or close the current dialog before opening search.", "warning");
+    return;
+  }
   showModal(`${modalHeader("Find anything", "Templates, Fields, and Instances share one navigable search.")}<div class="search-dialog"><label class="search-input"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.75"/><path d="m12 12 4 4"/></svg><span class="visually-hidden">Search Templates, Fields, and Instances</span><input id="search-query" autocomplete="off" placeholder="Type a name or definition…" autofocus></label><div id="search-results" class="search-results"><p class="quiet-copy" role="status" aria-live="polite">Begin typing to search this workspace.</p><div role="list" aria-label="Search results"></div></div></div>`, { label: "Search workspace", wide: true });
 }
 
@@ -1689,7 +1783,7 @@ function normalisePreview(value, operation) {
 
 async function reviewOperation(operation, options = {}) {
   if (busy) return;
-  busy = true;
+  setBusy(true, "Reviewing change");
   try {
     let raw;
     if (runtime.desktop) raw = await previewWorkspaceOperation(operation);
@@ -1699,17 +1793,17 @@ async function reviewOperation(operation, options = {}) {
     }
     const preview = normalisePreview(raw, operation);
     pendingCommit = preview.allowed ? { operation, options } : null;
-    showModal(`${modalHeader(preview.title, preview.summary)}<div class="impact-review"><p class="eyebrow">Measured impact</p><div class="impact-grid"><div><strong>${preview.impact.templates}</strong><span>Templates</span></div><div><strong>${preview.impact.fields}</strong><span>Fields</span></div><div><strong>${preview.impact.instances}</strong><span>Instances</span></div><div><strong>${preview.impact.populatedValues}</strong><span>Values</span></div><div><strong>${preview.impact.incomingLinks}</strong><span>Incoming links</span></div></div>${preview.affected.length ? `<div class="affected-list"><span>Affected objects</span>${preview.affected.map((entry) => { const kind = String(entry.kind ?? entry.objectKind ?? "").toLowerCase(); const object = objectByKind(state, kind, entry.id); return object ? semanticName(kind, object) : `<span class="affected-chip">${escapeHtml(entry.name ?? entry.id ?? "Object")}</span>`; }).join("")}</div>` : ""}${preview.warnings.length ? `<div class="warning-list">${preview.warnings.map((warning) => `<p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? JSON.stringify(warning))}</p>`).join("")}</div>` : ""}${preview.blockers.length ? `<div class="blocker-list"><strong>This change is blocked</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? JSON.stringify(blocker))}</p>`).join("")}</div>` : ""}<p class="transaction-note">${preview.allowed ? `The change will commit atomically at workspace revision ${state.workspace.revision}. If any validation fails, nothing is written.` : "Nothing can be committed until every blocker is resolved."}</p></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">${preview.allowed ? "Cancel" : "Close"}</button>${preview.allowed ? `<button class="button ${preview.destructive ? "danger" : "primary"}" type="button" data-action="commit-operation">${preview.destructive ? "Confirm change" : "Apply change"}</button>` : ""}</div>`, { label: preview.title });
+    showModal(`${modalHeader(preview.title, preview.summary)}<div class="impact-review"><div class="impact-grid"><div><strong>${preview.impact.templates}</strong><span>Templates</span></div><div><strong>${preview.impact.fields}</strong><span>Fields</span></div><div><strong>${preview.impact.instances}</strong><span>Instances</span></div><div><strong>${preview.impact.populatedValues}</strong><span>Values</span></div><div><strong>${preview.impact.incomingLinks}</strong><span>Incoming links</span></div></div>${preview.affected.length ? `<div class="affected-list"><span>Affected objects</span>${preview.affected.map((entry) => { const kind = String(entry.kind ?? entry.objectKind ?? "").toLowerCase(); const object = objectByKind(state, kind, entry.id); return object ? semanticName(kind, object) : `<span class="affected-chip">${escapeHtml(entry.name ?? entry.id ?? "Object")}</span>`; }).join("")}</div>` : ""}${preview.warnings.length ? `<div class="warning-list">${preview.warnings.map((warning) => `<p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? JSON.stringify(warning))}</p>`).join("")}</div>` : ""}${preview.blockers.length ? `<div class="blocker-list"><strong>This change is blocked</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? JSON.stringify(blocker))}</p>`).join("")}</div>` : ""}<p class="transaction-note">${preview.allowed ? `The change will commit atomically at workspace revision ${state.workspace.revision}. If any validation fails, nothing is written.` : "Nothing can be committed until every blocker is resolved."}</p></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">${preview.allowed ? "Cancel" : "Close"}</button>${preview.allowed ? `<button class="button ${preview.destructive ? "danger" : "primary"}" type="button" data-action="commit-operation">${preview.destructive ? "Confirm change" : "Apply change"}</button>` : ""}</div>`, { label: preview.title });
   } catch (error) {
     toast(error.message ?? String(error), "error");
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
 async function commitOperation(operation, options = {}) {
   if (busy) return;
-  busy = true;
+  setBusy(true, "Saving change");
   try {
     const result = runtime.desktop ? await commitWorkspaceOperation(operation, state.workspace.revision) : applyLocalOperation(state, operation);
     state = normalizeWorkspaceState(result);
@@ -1723,7 +1817,7 @@ async function commitOperation(operation, options = {}) {
     toast(error.message ?? String(error), "error");
     if (/revision|conflict|changed/i.test(error.message ?? "") && runtime.desktop) await refreshFromRepository();
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
@@ -1740,7 +1834,7 @@ async function applyAttachmentChange(change, success, { closeDialog = false } = 
     toast("Managed attachments are available in the installed desktop application.", "error");
     return;
   }
-  busy = true;
+  setBusy(true, "Updating attachment");
   const before = state;
   try {
     const result = normalizeWorkspaceState(await change(before.workspace.revision));
@@ -1753,7 +1847,7 @@ async function applyAttachmentChange(change, success, { closeDialog = false } = 
     toast(error.message ?? String(error), "error");
     if (/revision|conflict|changed/i.test(error.message ?? "")) await refreshFromRepository();
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
@@ -1763,7 +1857,7 @@ async function applyInboxChange(change, success, { closeDialog = false } = {}) {
     toast("The Files Inbox is available in the installed desktop application.", "error");
     return;
   }
-  busy = true;
+  setBusy(true, "Updating Files Inbox");
   const before = state;
   try {
     state = normalizeWorkspaceState(await change(before.workspace.id, before.workspace.revision));
@@ -1775,13 +1869,13 @@ async function applyInboxChange(change, success, { closeDialog = false } = {}) {
     toast(error.message ?? String(error), "error");
     if (/revision|conflict|workspace|changed/i.test(error.message ?? "")) await refreshFromRepository();
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
 async function attachInboxFilesToInstance(fileIds, instanceId, { closeDialog = true } = {}) {
   if (!runtime.desktop || busy) return;
-  busy = true;
+  setBusy(true, "Attaching files");
   try {
     state = normalizeWorkspaceState(await attachInboxFiles(fileIds, instanceId, state.workspace.id, state.workspace.revision));
     if (closeDialog) closeModal({ restoreFocus: false });
@@ -1791,7 +1885,7 @@ async function attachInboxFilesToInstance(fileIds, instanceId, { closeDialog = t
     toast(error.message ?? String(error), "error");
     if (/revision|conflict|workspace|changed/i.test(error.message ?? "")) await refreshFromRepository();
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
@@ -1949,7 +2043,8 @@ async function handleForm(form) {
 async function handleAction(target) {
   const action = target.dataset.action;
   const id = target.dataset.id;
-  if (action === "toggle-inspector") { toggleInspector(); return; }
+  if (action === "retry-bootstrap") { bootstrap(); return; }
+  if (action === "toggle-inspector") { toggleInspector({ restoreFocus: true }); return; }
   if (action === "copy-text") {
     try {
       await navigator.clipboard.writeText(target.dataset.copyValue ?? "");
@@ -2079,10 +2174,10 @@ async function handleAction(target) {
   }
   if (action === "run-audit") {
     if (busy) return;
-    busy = true;
+    setBusy(true, "Running integrity audit");
     try { auditReport = runtime.desktop ? await requestIntegrityAudit() : { valid: true, checks: [{ name: "Browser state", valid: true, detail: "The in-memory graph has valid references." }] }; renderHistory(); }
     catch (error) { toast(error.message ?? String(error), "error"); }
-    finally { busy = false; }
+    finally { setBusy(false); }
   }
 }
 
@@ -2144,6 +2239,10 @@ document.addEventListener("change", (event) => {
 });
 
 document.querySelector("#global-search").addEventListener("click", openSearch);
+document.querySelector("[data-skip-link]")?.addEventListener("click", (event) => {
+  event.preventDefault();
+  contentPanel.focus({ preventScroll: true });
+});
 document.querySelector("#workspace-switcher").addEventListener("click", openWorkspaceManager);
 document.querySelector("#new-root-template").addEventListener("click", () => openTemplateForm());
 document.querySelector("#navigate-back").addEventListener("click", () => window.history.back());
@@ -2159,13 +2258,20 @@ sidebarResizer?.addEventListener("keydown", (event) => {
   event.preventDefault();
   setSidebarWidth(width);
 });
-window.addEventListener("hashchange", () => { route = parseRouteHash(window.location.hash); render(); });
+window.addEventListener("hashchange", () => { route = parseRouteHash(window.location.hash); render({ focusHeading: true }); });
 window.addEventListener("resize", () => {
+  setSidebarWidth(Number(sidebarResizer?.getAttribute("aria-valuenow")) || 268, { persist: false });
   const openPopover = modalLayer.querySelector("[data-picker-popover]:not([hidden])");
   if (openPopover) scheduleAdaptivePickerLayout(openPopover.closest("[data-searchable-picker]"));
 });
 
 async function bootstrap() {
+  if (busy) return;
+  runtime.error = "";
+  runtime.ready = false;
+  contentPanel.dataset.layout = "standard";
+  contentPanel.innerHTML = '<section class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><div><h1>Opening Clade</h1><p>Preparing your workspace…</p></div></section>';
+  setBusy(true, "Opening workspace");
   setSidebarWidth(localStorage.getItem(SIDEBAR_STORAGE_KEY) || 268, { persist: false });
   currentAccent = normalizeAccent(localStorage.getItem(ACCENT_STORAGE_KEY)) ?? DEFAULT_ACCENT;
   applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"), { persist: false });
@@ -2182,12 +2288,11 @@ async function bootstrap() {
   } catch (error) {
     runtime.error = error.message ?? String(error);
     runtime.ready = true;
-    state = emptyWorkspaceState();
   }
   if (!window.location.hash) window.history.replaceState({}, "", "#/home");
   route = parseRouteHash(window.location.hash);
-  render();
-  if (runtime.error) toast(runtime.error, "error");
+  setBusy(false);
+  render({ focusHeading: true });
 }
 
 bootstrap();

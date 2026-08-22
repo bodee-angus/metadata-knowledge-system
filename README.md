@@ -2,11 +2,14 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.6.0
+## Version 0.6.1
 
-Version 0.6.0 establishes the Clade product identity and turns the application into a quieter, more complete relational workspace:
+Version 0.6.1 is the product-quality refinement of the complete Clade relational workspace. It preserves the 0.6 feature set while making the application calmer, clearer, more responsive, and more accessible:
 
-- a more restrained Apple-inspired interface with readable secondary text, light and dark themes, and a configurable application-wide accent colour;
+- a more restrained Apple-inspired interface with larger body text, connected summary and collection surfaces, light and dark themes, and a configurable contrast-safe accent colour;
+- workflow-ordered navigation, route-aware content widths, sticky table headings, persistent edit affordances, and explicit current-page orientation;
+- visible progress for asynchronous work, dismissible accessible notifications, route-sensitive focus restoration, a keyboard skip link, and a persistent retryable workspace-open error state;
+- a responsive Inspector drawer that remains available at the supported minimum window size instead of disappearing, plus viewport-aware sidebar clamping;
 - the monochrome Structural Rail mark, native Clade installer identity, and a collapsible metadata Inspector that stays out of the primary workflow;
 - a horizontally resizable sidebar and a collapsible Template tree drawn with conventional parent/child connector lines;
 - one keyboard-accessible searchable picker everywhere the user chooses from a list;
@@ -123,7 +126,7 @@ Theme, accent colour, and sidebar width are application presentation preferences
 
 ## Upgrade preservation and schema v4
 
-Version 0.6.0 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
+Version 0.6.1 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
 
 On the first catalog-aware launch, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before current repository code opens them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
 
@@ -131,7 +134,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.0`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.1`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -141,7 +144,7 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.1_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
 Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 

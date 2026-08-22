@@ -4,7 +4,7 @@
 
 Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.6.0 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
+Version 0.6.1 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
 
 ## Current stack
 
@@ -18,9 +18,11 @@ Version 0.6.0 does not bundle or import the user's Snapshot, Templates, Fields, 
 
 ## Visual and interaction system
 
-The 0.6.0 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, readable secondary text, quiet surfaces, light and dark themes, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+The 0.6.1 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
 
-The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata—stable identity, timestamps, governance, completion, and relationship counts—and disappears when the current route has nothing useful to inspect. Its application-wide collapsed state is stored as a presentation preference.
+The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata—stable identity, timestamps, governance, completion, and relationship counts—and disappears when the current route has nothing useful to inspect. At narrower supported widths it becomes an overlay drawer instead of being removed. Its application-wide collapsed state is stored as a presentation preference.
+
+Asynchronous renderer operations expose a shared progress state and suppress duplicate commits. Startup failures render a persistent, retryable error surface without replacing the unread workspace with an apparently empty one. Route navigation moves focus to the new heading, while in-place refreshes attempt to preserve the user's control-level context.
 
 Decorative object-type glyphs are not used as structural punctuation. The collapsible Template hierarchy uses conventional vertical and horizontal connector lines so ancestry and branch splits remain legible. Its width is adjustable with pointer dragging or keyboard controls and persists locally within bounded limits.
 
@@ -91,15 +93,17 @@ Workspace deletion is a governed application-level operation:
 
 Startup reconciliation covers both crash boundaries. If the catalog still references staged data, the database family and attachment directory are restored. If the catalog no longer references them, staged data is removed. Deletion never resolves a target from a display name or arbitrary path.
 
-## Schema v3 migration and rollback backup
+## Schema v4 migration and rollback backup
 
-The current workspace schema version is 3. Migration 3 adds:
+The current workspace schema version is 4. Migration 3 adds:
 
 - `fields.allowed_target_template_id`, referencing the one allowed Template branch for a Link or List of Links Field;
 - the `attachments` table, including immutable owner, original and managed names, MIME type, size, checksum, display order, status, and timestamps;
 - indexes supporting target-Template and attachment queries.
 
 Existing schema-v2 managed databases are upgraded transactionally. Existing non-Link Fields remain unaffected. Legacy Link Fields can temporarily have a null target in stored migration data, but the application requires a valid target Template before a new Link Field is created or an edited Link Field is committed. Existing Link values remain preserved.
+
+Migration 4 adds the workspace-scoped `inbox_files` table, lifecycle ordering and status index, and the unowned Inbox-to-exclusive-attachment claiming boundary. Existing schema-v3 workspaces are upgraded transactionally without changing their Templates, Fields, Instances, values, attachments, or audit history.
 
 When the application starts without a workspace catalog, it looks for the 0.3 database:
 
@@ -289,15 +293,15 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.6.0. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
+Snapshot import is deliberately absent from 0.6.1. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.6.0 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.6.1 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.6.0 does not provide:
+Version 0.6.1 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;
