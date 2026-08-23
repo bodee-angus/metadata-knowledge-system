@@ -655,6 +655,21 @@ impl WorkspaceManager {
             .map_err(WorkspaceManagerError::Governance)
     }
 
+    pub fn workspace_files_path(
+        &self,expected_workspace_id:&str
+    )->Result<PathBuf,WorkspaceManagerError>{
+        self.require_active_workspace_id(expected_workspace_id)?;
+        self.attachment_storage.ensure_workspace(expected_workspace_id)
+            .map_err(WorkspaceManagerError::Governance)
+    }
+
+    pub fn open_workspace_files(
+        &self,expected_workspace_id:&str
+    )->Result<(),WorkspaceManagerError>{
+        let path=self.workspace_files_path(expected_workspace_id)?;
+        open_managed_directory(&path).map_err(WorkspaceManagerError::Governance)
+    }
+
     pub fn open_inbox_file(
         &self,file_id:&str,expected_workspace_id:&str
     )->Result<(),WorkspaceManagerError>{
@@ -1689,11 +1704,22 @@ fn open_managed_file(path: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn reveal_managed_file(path: &Path) -> Result<(), String> {
-    Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
+    let mut command=Command::new("explorer.exe");
+    configure_windows_explorer_reveal(&mut command,path);
+    command
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not reveal the attachment: {error}"))
+}
+
+// Explorer's documented selection syntax treats `/select,` as a switch and
+// the target path as a separate argument. Concatenating them forces Rust to
+// quote the entire switch when a path contains spaces, which can open an
+// Explorer window without selecting anything. Keeping the Path argument
+// separate also preserves non-Unicode Windows paths without lossy formatting.
+#[cfg(any(target_os = "windows", test))]
+fn configure_windows_explorer_reveal(command:&mut Command,path:&Path){
+    command.arg("/select,").arg(path);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1704,6 +1730,24 @@ fn reveal_managed_file(path: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not reveal the attachment: {error}"))
+}
+
+#[cfg(target_os = "windows")]
+fn open_managed_directory(path:&Path)->Result<(),String>{
+    Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map(|_|())
+        .map_err(|error|format!("Could not open the managed Files directory: {error}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_managed_directory(path:&Path)->Result<(),String>{
+    Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_|())
+        .map_err(|error|format!("Could not open the managed Files directory: {error}"))
 }
 
 #[cfg(test)]
@@ -1743,6 +1787,39 @@ mod tests {
             .find(|template| template.name == name)
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn explorer_reveal_keeps_the_switch_separate_from_paths_with_spaces(){
+        let path=PathBuf::from(r"C:\Users\Clade User\AppData\Roaming\Clade\report.pdf");
+        let mut command=Command::new("explorer.exe");
+        configure_windows_explorer_reveal(&mut command,&path);
+        let arguments=command.get_args().collect::<Vec<_>>();
+        assert_eq!(arguments.len(),2);
+        assert_eq!(arguments[0],std::ffi::OsStr::new("/select,"));
+        assert_eq!(arguments[1],path.as_os_str());
+    }
+
+    #[test]
+    fn managed_files_directory_is_disclosed_only_for_the_active_workspace(){
+        let directory=temporary_app_data("managed-files-path");
+        let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
+        let first_workspace=manager.get_workspace_state().unwrap().workspace.id;
+        let first_path=manager.workspace_files_path(&first_workspace).unwrap();
+        let expected_directory_name=format!("{first_workspace}.attachments");
+        assert_eq!(first_path.parent(),Some(manager.workspaces_directory.as_path()));
+        assert_eq!(
+            first_path.file_name().and_then(|name|name.to_str()),
+            Some(expected_directory_name.as_str())
+        );
+        assert!(first_path.is_dir());
+
+        let second_workspace=manager.create_workspace("Second Files Workspace")
+            .unwrap().state.workspace.id;
+        assert!(manager.workspace_files_path(&first_workspace).is_err());
+        assert!(manager.workspace_files_path("../../outside").is_err());
+        assert!(manager.workspace_files_path(&second_workspace).unwrap().is_dir());
+        let _=fs::remove_dir_all(directory);
     }
 
     fn create_legacy_v1_database(path: &Path) -> String {

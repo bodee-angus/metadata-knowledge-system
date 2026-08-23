@@ -275,6 +275,25 @@ fn reveal_inbox_file(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+fn workspace_files_path(
+    state:State<'_,AppState>,expected_workspace_id:String,
+)->Result<String,String>{
+    let manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.workspace_files_path(&expected_workspace_id)
+        .map(|path|path.to_string_lossy().into_owned())
+        .map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn open_workspace_files(
+    state:State<'_,AppState>,expected_workspace_id:String,
+)->Result<(),String>{
+    let manager=state.manager.lock().map_err(|_|lock_error())?;
+    manager.open_workspace_files(&expected_workspace_id)
+        .map_err(|error|error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
 fn reorder_attachments(
     state: State<'_, AppState>,
     instance_id: String,
@@ -389,6 +408,8 @@ pub fn run() {
             inbox_file_path,
             open_inbox_file,
             reveal_inbox_file,
+            workspace_files_path,
+            open_workspace_files,
             reorder_attachments,
             archive_attachment,
             restore_attachment,

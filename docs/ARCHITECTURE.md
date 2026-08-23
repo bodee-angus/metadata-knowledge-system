@@ -4,7 +4,7 @@
 
 Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.6.2 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
+Version 0.6.3 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
 
 ## Current stack
 
@@ -18,7 +18,7 @@ Version 0.6.2 does not bundle or import the user's Snapshot, Templates, Fields, 
 
 ## Visual and interaction system
 
-The 0.6.2 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+The 0.6.3 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
 
 The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata—stable identity, timestamps, governance, completion, and relationship counts—and disappears when the current route has nothing useful to inspect. At narrower supported widths it becomes an overlay drawer instead of being removed. Its application-wide collapsed state is stored as a presentation preference.
 
@@ -238,7 +238,9 @@ Direct Computer-to-Instance import follows this lifecycle:
 
 A managed attachment has exactly one immutable owner and is never exposed as a selectable, shareable object. The external source remains untouched; the application thereafter operates on its managed copy. Active and archived order are explicit and contiguous. SQLite schema v4 also enforces immutable non-null ownership at the database boundary.
 
-Images, PDFs, audio, and video receive inline Instance-page renderers through a scoped Tauri asset URL. Unsupported types receive a fallback card. **Open** delegates to the Windows default application. **Show in Explorer** selects or reveals the managed file in File Explorer after validating that it remains inside the active workspace root.
+Images, PDFs, audio, and video receive inline Instance-page renderers through a scoped Tauri asset URL. Unsupported types receive a fallback card. **Open** delegates to the Windows default application. **Show in Explorer** passes Explorer a separate selection switch and native file path so it selects the managed copy even when the path contains spaces. The renderer never supplies a raw filesystem target; Rust resolves and validates the stable file record inside the active workspace root first.
+
+The Files page exposes the active workspace's validated managed root as local presentation data, with Copy Path and Open Folder controls. The path is obtained through an active-workspace-governed command and is never stored in WorkspaceState, audit history, or exports. Editable workspace names and original filenames never determine physical paths. Opaque stored names remain necessary for collision, reserved-name, case, Unicode, and traversal safety.
 
 Archiving moves both metadata status and bytes from `active` to `archive`, with rollback if the coupled operation fails. Restore performs the reverse move. Permanent deletion is permitted only from Archive, stages the bytes, deletes metadata transactionally, and completes physical removal after commit. Startup reconciliation restores or finishes interrupted imports, state moves, and deletions without inventing records. Unknown managed files move to recovery rather than being silently adopted or discarded.
 
@@ -293,15 +295,15 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.6.2. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
+Snapshot import is deliberately absent from 0.6.3. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.6.2 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.6.3 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.6.2 does not provide:
+Version 0.6.3 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;

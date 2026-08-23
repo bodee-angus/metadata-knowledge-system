@@ -359,6 +359,17 @@ td:first-child { color: var(--text); }
 .archived-attachment p { margin: 5px 0 3px; color: var(--muted); font-size: 12px; }
 .archived-attachment small { color: var(--soft); font-size: 12px; }
 .archived-attachment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.managed-storage { min-width: 0; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 13px; margin-bottom: 14px; padding: 14px 15px; border: 1px solid var(--line); border-radius: 13px; background: var(--panel-2); }
+.managed-storage-icon { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; background: var(--accent-bg); color: var(--accent-strong); }
+.managed-storage-icon svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
+.managed-storage-body { min-width: 0; }
+.managed-storage-body h2 { margin: 0; font-size: 14px; letter-spacing: -.01em; }
+.managed-storage-body > p { margin: 4px 0 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.managed-storage-location { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.managed-storage-location > span { flex: none; color: var(--soft); font-size: 12px; }
+.managed-storage-location code { min-width: 0; overflow: hidden; color: var(--muted); font-family: var(--mono); font-size: 12px; text-overflow: ellipsis; user-select: text; white-space: nowrap; }
+.managed-storage-location .button { flex: none; min-height: 27px; padding: 0 8px; font-size: 12px; }
+.managed-storage-action { justify-self: end; }
 .file-lifecycle-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; margin-bottom: 34px; border: 1px solid var(--line); border-radius: 13px; background: var(--panel-2); }
 .file-lifecycle-summary > div { min-height: 88px; display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 15px 18px; border-right: 1px solid var(--line); }
 .file-lifecycle-summary > div:last-child { border-right: 0; }
@@ -659,6 +670,8 @@ td:first-child { color: var(--text); }
   .archived-attachment-actions { grid-column: 1 / -1; justify-content: flex-start; }
   .managed-file-row { grid-template-columns: 46px minmax(0, 1fr); }
   .managed-file-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .managed-storage { grid-template-columns: 40px minmax(0, 1fr); }
+  .managed-storage-action { grid-column: 2; justify-self: start; }
   .embedded-base-panel > header { align-items: flex-start; flex-direction: column; }
   .embedded-relationship-fields { justify-content: flex-start; }
   .graph-toolbar { align-items: stretch; flex-direction: column; }

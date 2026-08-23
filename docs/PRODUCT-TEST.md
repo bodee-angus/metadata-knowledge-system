@@ -1,10 +1,10 @@
-# Clade 0.6.2 Windows product test
+# Clade 0.6.3 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Clade-Windows-Product-Test-0.6.2` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.6.3` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Clade_0.6.2_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.6.3_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,7 +23,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - product `Clade` and version `0.6.2`;
+   - product `Clade` and version `0.6.3`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
    - managed files under `workspaces/<opaque-workspace-id>.attachments`;
@@ -51,7 +51,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.6.2, note which of these files exist:
+Before installing 0.6.3, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -68,7 +68,7 @@ Do not delete or rename them for the upgrade test.
 If `workspace-catalog.json` exists:
 
 1. Before installation, record recognizable objects, values, Links, workspace names, and revisions in two workspaces.
-2. Install and launch Clade 0.6.2.
+2. Install and launch Clade 0.6.3.
 3. Confirm both workspaces and all recorded metadata remain intact and isolated.
 4. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
 5. Close and relaunch. Confirm the migration is not repeated and no duplicate records or history entries appear.
@@ -80,7 +80,7 @@ This proves migration through schema v4 preserves existing metadata while adding
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch Clade 0.6.2.
+2. Install and launch Clade 0.6.3.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. Close the application and confirm these now exist:
 
@@ -298,13 +298,15 @@ Treat a 2D canvas masquerading as 3D, CPU-only DOM-node animation, fixture data,
 
 Prepare two disposable files outside Clade and record their hashes.
 
-1. Open **Files** and choose **Import files**. Confirm the ordinary native Windows file picker appears promptly and no PowerShell or command window flashes.
-2. Select both files. Confirm Clade copies them into Inbox while the originals remain byte-for-byte unchanged.
-3. Open and reveal one Inbox file. Confirm File Explorer resolves to the active workspace's opaque managed `inbox` directory.
-4. Attach that file to an existing Instance. Confirm it disappears from Inbox, appears once on that Instance, retains its stable file identity, and is not offered to another Instance.
-5. For the second Inbox file, choose **Create Instance**, select a Template, and complete creation. Confirm the new Instance exclusively owns the file.
-6. Import another disposable file, archive it while unassigned, restore it to Inbox, archive it again, cancel permanent deletion, then confirm deliberate permanent deletion removes only the managed copy.
-7. Switch workspaces and confirm neither Inbox names nor bytes appear in the other workspace.
+1. Open **Files**. Confirm **Workspace Files** displays a selectable managed-storage path for the active workspace.
+2. Choose **Copy Path**, paste it into a disposable text field, and confirm it matches the displayed path. Choose **Open Folder** and confirm Explorer opens that exact `.attachments` root.
+3. Choose **Import to Inbox**. Confirm the ordinary native Windows file picker appears promptly and no PowerShell or command window flashes.
+4. Select both files. Confirm Clade copies them into Inbox while the originals remain byte-for-byte unchanged.
+5. Open and reveal one Inbox file. Confirm File Explorer highlights the managed copy inside the active workspace's opaque `inbox` directory, including when the Windows user path contains spaces.
+6. Attach that file to an existing Instance. Confirm it disappears from Inbox, appears once on that Instance, retains its stable file identity, and is not offered to another Instance.
+7. For the second Inbox file, choose **Create Instance**, select a Template, and complete creation. Confirm the new Instance exclusively owns the file.
+8. Import another disposable file, archive it while unassigned, restore it to Inbox, archive it again, cancel permanent deletion, then confirm deliberate permanent deletion removes only the managed copy.
+9. Switch workspaces and confirm the displayed root changes and neither Inbox names nor bytes appear in the other workspace.
 
 Stop on a console flash, delayed intermediary picker, modified external original, duplicate ownership, cross-workspace visibility, or permanent deletion without confirmation.
 
@@ -318,7 +320,7 @@ Prepare disposable valid files outside the application: one PNG or JPEG, one PDF
 4. Confirm the external originals still exist with unchanged bytes and timestamps.
 5. Confirm image, PDF, audio, and video receive inline viewers or players; confirm the unsupported file receives a usable fallback card.
 6. Select **Open** for two types. Confirm Windows opens each managed copy in its default application.
-7. Select **Show in Explorer**. Confirm File Explorer reveals a file under the active workspace's opaque `.attachments` directory, not the original source path.
+7. Select **Show in Explorer**. Confirm File Explorer highlights the exact managed file under the active workspace's opaque `.attachments` directory, not the original source path. Repeat with a duplicate original filename and a path containing spaces.
 8. Use **Move up** and **Move down**. Relaunch and confirm the new order persists.
 9. Confirm there is no “attach existing” or owner-reassignment picker. A managed attachment object must never appear as attachable to another Instance.
 10. Switch workspace. Confirm no attachment names, previews, archive rows, or target paths leak into the other workspace.
@@ -375,7 +377,7 @@ Do not delete the preserved 0.3 workspace during product testing.
 7. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
 8. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.6.2 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.6.3 does not provide end-user undo for an operation that already committed successfully.
 
 ## 20. Prove navigation, accessibility, and honest status
 

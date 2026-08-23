@@ -69,6 +69,16 @@ export function importInboxFiles(expectedWorkspaceId, expectedRevision) {
   return invoke("import_inbox_files", { expectedWorkspaceId, expectedRevision });
 }
 
+/** Returns the active workspace's validated managed-files directory. */
+export function workspaceFilesPath(expectedWorkspaceId) {
+  return invoke("workspace_files_path", { expectedWorkspaceId });
+}
+
+/** Opens the active workspace's managed-files directory in the native file browser. */
+export function openWorkspaceFiles(expectedWorkspaceId) {
+  return invoke("open_workspace_files", { expectedWorkspaceId });
+}
+
 /** Claims an Inbox file for exactly one Instance while preserving the managed file's stable ID. */
 export function attachInboxFile(fileId, instanceId, expectedWorkspaceId, expectedRevision) {
   return invoke("attach_inbox_file", { fileId, instanceId, expectedWorkspaceId, expectedRevision });

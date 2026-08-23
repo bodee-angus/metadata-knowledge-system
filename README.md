@@ -2,10 +2,12 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.6.2
+## Version 0.6.3
 
-Version 0.6.2 incorporates the first full product-test feedback pass while preserving the complete 0.6 feature set:
+Version 0.6.3 makes workspace-managed file storage visible and dependable while preserving the complete 0.6 feature set:
 
+- an explicit **Workspace Files** location on the Files page, with Copy Path and Open Folder controls;
+- corrected Windows Explorer selection for managed file paths containing spaces, while retaining collision-safe physical filenames and workspace isolation;
 - a more restrained Apple-inspired interface with larger body text, connected summary and collection surfaces, light and dark themes, and a configurable contrast-safe accent colour;
 - icon-free name editing by double-click, automatic save when focus leaves the editor, and F2 keyboard access;
 - completion that treats an empty Field contract as complete and otherwise requires every Field value;
@@ -93,13 +95,13 @@ When an Instance is the actual target of one or more Link values, its detail pag
 
 ## Files and managed attachments
 
-The Files workspace restores the former To Sort concept as a governed Inbox. Import uses Tauri's native Windows multi-file picker, without a PowerShell or console intermediary, and copies each selected file into the active workspace's managed storage while leaving the original untouched.
+The Files workspace restores the former To Sort concept as a governed Inbox. Import uses Tauri's native Windows multi-file picker, without a PowerShell or console intermediary, and copies each selected file into the active workspace's managed storage while leaving the original untouched. The Files page displays the exact workspace storage path and can open that directory directly. Its contents remain Clade-managed and should be moved, archived, or deleted through Clade.
 
 An Inbox file is unowned and may be opened, revealed in File Explorer, archived, attached to an existing Instance, or used while creating a new wrapper Instance. Claiming it is atomic: the same immutable file ID moves from Inbox to the chosen Instance and cannot then be offered to another Instance.
 
 Each managed attachment has one immutable owning Instance. It is not a shareable source object and cannot be attached or reassigned to another Instance. The application preserves the original filename, records size and SHA-256 checksum, and keeps an explicit display order.
 
-Instance pages render images, PDFs, audio, and video inline when supported. Other file types receive a fallback card. Every attachment can be opened in its Windows default application or revealed in File Explorer, and active attachments can be reordered.
+Instance pages render images, PDFs, audio, and video inline when supported. Other file types receive a fallback card. Every attachment can be opened in its Windows default application or selected in File Explorer at its managed location, and active attachments can be reordered.
 
 Removing an attachment from an Instance sends it to the application-wide **Archive**. Archived files remain owned and recoverable. They can be opened, revealed, restored to their owner, or permanently deleted after a separate confirmation. An Instance cannot be deleted while it owns active or archived attachments.
 
@@ -131,7 +133,7 @@ Theme, accent colour, and sidebar width are application presentation preferences
 
 ## Upgrade preservation and schema v4
 
-Version 0.6.2 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
+Version 0.6.3 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
 
 On the first catalog-aware launch, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before current repository code opens them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
 
@@ -139,7 +141,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.2`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.3`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -149,7 +151,7 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.2_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.3_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
 Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 
