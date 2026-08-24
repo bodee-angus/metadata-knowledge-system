@@ -605,6 +605,7 @@ class WebGLKnowledgeGraph {
     this.nodeByKey = new Map(this.graph.nodes.map((node) => [node.key, node]));
     this.colors = mergeGraphColors(DEFAULT_COLORS, options.colors);
     this.camera = { yaw: 0.72, pitch: 0.38, distance: 22, target: [0, 0, 0] };
+    this.cameraFocus = null;
     this.selectedKey = null;
     this.hoveredKey = null;
     this.running = false;
@@ -875,10 +876,32 @@ class WebGLKnowledgeGraph {
     return moved;
   }
 
+  advanceCameraFocus(timestamp) {
+    const focus = this.cameraFocus;
+    if (!focus) return false;
+    const node = this.nodeByKey.get(focus.key);
+    if (!node) {
+      this.cameraFocus = null;
+      return false;
+    }
+    const now = Number.isFinite(timestamp)
+      ? timestamp
+      : (globalThis.performance?.now?.() ?? Date.now());
+    if (focus.startedAt === null) focus.startedAt = now;
+    const progress = focus.duration <= 0
+      ? 1
+      : Math.max(0, Math.min(1, (now - focus.startedAt) / focus.duration));
+    const eased = 1 - ((1 - progress) ** 3);
+    this.camera.target = focus.startTarget.map((value, axis) => value + ((node.position[axis] - value) * eased));
+    this.camera.distance = focus.startDistance + ((focus.endDistance - focus.startDistance) * eased);
+    return true;
+  }
+
   render = (timestamp) => {
     if (!this.running || this.destroyed) return;
     this.resize();
     this.advanceSimulation(timestamp);
+    this.advanceCameraFocus(timestamp);
     const gl = this.gl;
     const background = this.colors.background;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -940,6 +963,7 @@ class WebGLKnowledgeGraph {
 
   resetCamera({ render = true } = {}) {
     const radius = this.graph.nodes.reduce((largest, node) => Math.max(largest, Math.hypot(...node.position)), 1);
+    this.cameraFocus = null;
     this.camera = { yaw: 0.72, pitch: 0.38, distance: Math.max(10, radius * 2.55), target: [0, 0, 0] };
     if (render && !this.running) this.renderOnce();
   }
@@ -959,6 +983,7 @@ class WebGLKnowledgeGraph {
     this.physicsAccumulator = 0;
     this.lastPhysicsTime = null;
     if (!this.nodeByKey.has(this.selectedKey)) this.selectedKey = null;
+    if (!this.nodeByKey.has(this.cameraFocus?.key)) this.cameraFocus = null;
     this.uploadGraph();
     this.initializeLabels();
     if (!this.running) this.renderOnce();
@@ -987,18 +1012,26 @@ class WebGLKnowledgeGraph {
     return results;
   }
 
-  focusNode(kind, id, { select = true } = {}) {
+  focusNode(kind, id, { select = true, duration = 420 } = {}) {
     const node = this.node(kind, id);
     if (!node) return false;
-    this.camera.target = [...node.position];
-    this.camera.distance = Math.min(this.camera.distance, 12);
-    if (select) this.selectNode(node);
+    const animatedDuration = this.running ? Math.max(0, Number(duration) || 0) : 0;
+    this.cameraFocus = {
+      key: node.key,
+      startTarget: [...this.camera.target],
+      startDistance: this.camera.distance,
+      endDistance: Math.min(this.camera.distance, 12),
+      startedAt: null,
+      duration: animatedDuration,
+    };
+    if (select && this.selectedKey !== node.key) this.selectNode(node);
     if (!this.running) this.renderOnce();
     return true;
   }
 
   selectNode(nodeOrKey, { notify = true } = {}) {
     const node = typeof nodeOrKey === "string" ? this.nodeByKey.get(nodeOrKey) : nodeOrKey;
+    if (!node || (this.cameraFocus && this.cameraFocus.key !== node.key)) this.cameraFocus = null;
     this.selectedKey = node?.key ?? null;
     this.updateNodeColors();
     if (notify) this.options.onSelect?.(node ?? null);
@@ -1069,6 +1102,7 @@ class WebGLKnowledgeGraph {
         const button = Number.isInteger(event.button) ? event.button : 0;
         const pan = button === 1 || button === 2 || event.shiftKey;
         const draggedNode = button === 0 && !pan ? this.hitTest(event.clientX, event.clientY) : null;
+        if (pan) this.cameraFocus = null;
         this.pointer = {
           id: event.pointerId,
           x: event.clientX,
@@ -1120,7 +1154,14 @@ class WebGLKnowledgeGraph {
       pointerup: (event) => {
         if (!this.pointer || this.pointer.id !== event.pointerId) return;
         const releasedDraggedNode = Boolean(this.pointer.draggedKey);
-        if (!this.moved && this.pointer.button === 0 && !releasedDraggedNode) this.selectNode(this.hitTest(event.clientX, event.clientY));
+        const clickedNode = !this.moved && this.pointer.button === 0
+          ? (releasedDraggedNode ? this.nodeByKey.get(this.pointer.draggedKey) : this.hitTest(event.clientX, event.clientY))
+          : null;
+        if (clickedNode) this.focusNode(clickedNode.kind, clickedNode.id);
+        else if (!this.moved && this.pointer.button === 0) {
+          this.cameraFocus = null;
+          this.selectNode(null);
+        }
         canvas.releasePointerCapture?.(event.pointerId);
         this.pointer = null;
         this.draggedKey = null;
@@ -1140,7 +1181,7 @@ class WebGLKnowledgeGraph {
       dblclick: (event) => {
         const node = this.hitTest(event.clientX, event.clientY);
         if (node) {
-          this.selectNode(node);
+          this.focusNode(node.kind, node.id);
           this.options.onNavigate?.(node);
         }
       },
@@ -1204,6 +1245,7 @@ export function createKnowledgeGraphView(canvas, workspace = {}, options = {}) {
     get graph() { return view.graph; },
     get running() { return view.running; },
     get selected() { return view.nodeByKey.get(view.selectedKey) ?? null; },
+    get camera() { return { ...view.camera, target: [...view.camera.target] }; },
     pause: () => view.pause(),
     resume: () => view.resume(),
     reheat: (temperature) => view.reheat(temperature),

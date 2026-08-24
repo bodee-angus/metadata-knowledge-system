@@ -843,6 +843,10 @@ function renderTreeNode(template, depth = 0, isLast = false) {
 function renderTree() {
   const container = document.querySelector("#template-tree");
   const focusedTemplateId = document.activeElement?.closest?.(".tree-link")?.dataset.id;
+  const liveTemplateIds = new Set(state.templates.map((template) => template.id));
+  for (const templateId of expandedTemplates) {
+    if (!liveTemplateIds.has(templateId)) expandedTemplates.delete(templateId);
+  }
   if (!state.templates.length) {
     container.innerHTML = '<p class="tree-empty">No Templates yet</p>';
     return;
@@ -960,7 +964,7 @@ function renderTemplateDetail(template) {
       <div><span>Instances</span><strong>${instances.length}</strong></div>
     </section>
     <section class="section-block">
-      <div class="section-heading"><div><h2>Fields</h2><p>${contract.length ? `${direct.length} defined here · ${contract.length - direct.length} inherited · shown in contract order` : "No Fields have been added yet."}</p></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
+      <div class="section-heading"><div><h2>Fields</h2></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
       ${contract.length ? `<div class="contract-list">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id), direct.length)).join("")}</div>` : emptyState({ compact: true, title: "Add the first Field", body: "Choose an existing Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
     </section>
     ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Define Child Template", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
@@ -1003,7 +1007,7 @@ function renderFieldDetail(field) {
     actions: button("Edit Field", "edit-field", { id: field.id, primary: true }),
   })}
     <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong></div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Completion</span><strong>Value required</strong><small>Every Field in an Instance contract contributes to automatic completion.</small></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
-    <section class="section-block"><div class="section-heading"><div><h2>Direct introductions</h2><p>Move an introduction only when every populated value will remain governed.</p></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
+    <section class="section-block"><div class="section-heading"><div><h2>Direct introductions</h2></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
     <section class="two-column-section"><div><div class="section-heading"><div><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
     <section class="section-block"><div class="section-heading"><div><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
     <section class="danger-zone"><div><h2>Delete this Field</h2><p>The impact preview will show every Template and Instance affected.</p></div>${button("Delete Field", "delete-field", { id: field.id, danger: true })}</section>`;
@@ -1223,7 +1227,7 @@ function renderAttachments(instance) {
   const attachments = attachmentsForInstance(instance.id);
   const inbox = state.inboxFiles.filter((entry) => entry.status === "inbox");
   const actions = `${inbox.length ? button("Choose from Inbox", "choose-inbox-files", { id: instance.id }) : ""}${button("Import from Computer", "import-attachments", { id: instance.id, primary: true })}`;
-  return `<section class="section-block instance-attachments"><div class="section-heading"><div><h2>Attachments</h2><p>Managed copies owned exclusively by this Instance.</p></div><div>${actions}</div></div>${attachments.length ? `<div class="attachment-gallery">${attachments.map((attachment, index) => attachmentCard(attachment, index, attachments.length)).join("")}</div>` : '<div class="attachment-empty"><strong>No attachments</strong><p>Choose staged files from the Inbox or import files directly from your computer.</p></div>'}</section>`;
+  return `<section class="section-block instance-attachments"><div class="section-heading"><div><h2>Attachments</h2></div><div>${actions}</div></div>${attachments.length ? `<div class="attachment-gallery">${attachments.map((attachment, index) => attachmentCard(attachment, index, attachments.length)).join("")}</div>` : '<div class="attachment-empty"><strong>No attachments</strong><p>Choose staged files from the Inbox or import files directly from your computer.</p></div>'}</section>`;
 }
 
 function managedFileSort(left, right) {
@@ -1393,7 +1397,7 @@ function groupedBaseTable(scope, { compact = false } = {}) {
 function renderEmbeddedBases(instance) {
   const scopes = embeddedBaseScopes(state, instance.id);
   if (!scopes.length) return "";
-  return `<section class="section-block embedded-bases"><div class="section-heading"><div><h2>Embedded Bases</h2><p>These live views are derived from Instances that actually link to this record.</p></div></div><div class="embedded-base-list">${scopes.map((scope) => {
+  return `<section class="section-block embedded-bases"><div class="section-heading"><div><h2>Embedded Bases</h2></div></div><div class="embedded-base-list">${scopes.map((scope) => {
     const template = scope.root.template;
     const relationshipFields = scope.fieldIds.map((fieldId) => state.fields.find((field) => field.id === fieldId)).filter(Boolean);
     return `<section class="embedded-base-panel"><header><div><h3>${semanticName("template", template, { editable: false })}</h3><p>${collectionLabel(scope.instances.length, "linked Instance")} · newest first · <a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a></p></div><div class="embedded-relationship-fields"><span>Through</span>${relationshipFields.map((field) => semanticName("field", field)).join("")}</div></header>${groupedBaseTable(scope, { compact: true })}</section>`;
@@ -1896,6 +1900,7 @@ async function commitOperation(operation, options = {}) {
   try {
     const result = runtime.desktop ? await commitWorkspaceOperation(operation, state.workspace.revision) : applyLocalOperation(state, operation);
     state = normalizeWorkspaceState(result);
+    if (operation.kind === "deleteTemplate") expandedTemplates.delete(operation.templateId);
     if (runtime.desktop) workspaceCatalog = normalizedWorkspaceCatalog(await listWorkspaces());
     runtime.persistent = runtime.desktop;
     closeModal({ restoreFocus: false });

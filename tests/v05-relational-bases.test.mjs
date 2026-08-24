@@ -98,20 +98,41 @@ test("Link constraints admit the target Template and all descendants only", () =
   ]);
 });
 
-test("Embedded Bases are derived only from actual inbound links and deduplicate rows", () => {
-  const scopes = embeddedBaseScopes(relationalWorkspace(), "project-one");
+test("Embedded Bases split actual inbound links by exact source Template and deduplicate rows", () => {
+  const state = relationalWorkspace();
+  state.values.push({ instanceId: "receipt-old", fieldId: "project-link", value: "project-one" });
+  state.values.push({ instanceId: "entity-one", fieldId: "project-link", value: "project-one" });
+  const scopes = embeddedBaseScopes(state, "project-one");
   assert.equal(scopes.length, 2);
+  assert.equal(scopes.some((entry) => entry.root.template.id === "entity"), false, "Stale values outside the source contract must not create a Base.");
 
-  const documentScope = scopes.find((entry) => entry.root.template.id === "document");
-  assert.ok(documentScope);
-  assert.deepEqual(documentScope.fieldIds.sort(), ["project-link", "related-projects"]);
-  assert.deepEqual(documentScope.instances.map((entry) => entry.id), ["freight-document-one", "receipt-new"]);
-  assert.equal(documentScope.instances.filter((entry) => entry.id === "receipt-new").length, 1);
-  assert.deepEqual(documentScope.fields.map((entry) => entry.id), ["document-date", "project-link", "related-projects"]);
+  const receiptScope = scopes.find((entry) => entry.root.template.id === "receipt");
+  assert.ok(receiptScope);
+  assert.deepEqual(receiptScope.fieldIds.sort(), ["project-link", "related-projects"]);
+  assert.deepEqual(receiptScope.instances.map((entry) => entry.id), ["receipt-new", "receipt-old"]);
+  assert.deepEqual(receiptScope.root.children, []);
+  assert.deepEqual(receiptScope.fields.map((entry) => entry.id), [
+    "document-date",
+    "project-link",
+    "related-projects",
+    "receipt-number",
+  ]);
+  assert.deepEqual(
+    [...receiptScope.relationshipFieldIdsByInstance.get("receipt-new")].sort(),
+    ["project-link", "related-projects"],
+  );
+  assert.deepEqual(receiptScope.relationshipFieldIdsByInstance.get("receipt-old"), ["project-link"]);
 
   const freightScope = scopes.find((entry) => entry.root.template.id === "freight-document");
   assert.ok(freightScope);
   assert.deepEqual(freightScope.instances.map((entry) => entry.id), ["freight-document-one"]);
+  assert.deepEqual(freightScope.root.children, []);
+  assert.deepEqual(freightScope.fieldIds.sort(), ["freight-project-link", "project-link"]);
+  assert.deepEqual(
+    [...freightScope.relationshipFieldIdsByInstance.get("freight-document-one")].sort(),
+    ["freight-project-link", "project-link"],
+  );
+  assert.equal(scopes.flatMap((entry) => entry.instances).filter((entry) => entry.id === "freight-document-one").length, 1);
   assert.deepEqual(embeddedBaseScopes(relationalWorkspace(), "entity-one"), []);
 });
 

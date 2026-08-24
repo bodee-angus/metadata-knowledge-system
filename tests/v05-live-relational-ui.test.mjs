@@ -52,7 +52,6 @@ test("full and embedded Bases share the recursive, newest-first grouped renderer
 test("Instance pages derive only nonempty embedded Bases from authoritative inbound links", () => {
   assert.match(application, /function renderEmbeddedBases\(instance\) \{\s*const scopes = embeddedBaseScopes\(state, instance\.id\);\s*if \(!scopes\.length\) return "";/);
   assert.match(application, /renderInstanceDetail[\s\S]*\$\{renderEmbeddedBases\(instance\)\}/);
-  assert.match(application, /These live views are derived from Instances that actually link to this record\./);
   assert.match(application, /relationshipFields\.map\(\(field\) => semanticName\("field", field/);
   assert.doesNotMatch(application, /prospective embedded|empty embedded Base/i);
 });

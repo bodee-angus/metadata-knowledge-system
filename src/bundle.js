@@ -476,8 +476,10 @@ function eligibleLinkTargets(state, fieldOrId) {
 }
 
 /**
- * Derive non-empty contextual Bases from actual incoming Link values. The
- * authoritative relationship remains the source Instance's Field value.
+ * Derive one non-empty contextual Base for each exact source Template found in
+ * actual incoming Link values. The authoritative relationship remains each
+ * source Instance's Field value; inherited Fields retain their own stable IDs
+ * without collapsing descendant types under the Field's introduction point.
  */
 function embeddedBaseScopes(state, targetInstanceId) {
   const target = state.instances.find((instance) => instance.id === targetInstanceId);
@@ -494,12 +496,9 @@ function embeddedBaseScopes(state, targetInstanceId) {
     if (!targets.map(String).includes(String(targetInstanceId))) continue;
     const effectiveField = effectiveTemplateFields(state, source.templateId)
       .find((candidate) => candidate.id === field.id);
-    const anchorTemplateId = effectiveField?.originTemplateId
-      || effectiveField?.contractTemplateId
-      || field.introducerTemplateId;
-    if (!anchorTemplateId || !state.templates.some((template) => template.id === anchorTemplateId)) continue;
-    const group = groups.get(anchorTemplateId) ?? {
-      templateId: anchorTemplateId,
+    if (!effectiveField || !state.templates.some((template) => template.id === source.templateId)) continue;
+    const group = groups.get(source.templateId) ?? {
+      templateId: source.templateId,
       instanceIds: new Set(),
       fieldIds: new Set(),
       relationshipFieldIdsByInstance: new Map(),
@@ -509,7 +508,7 @@ function embeddedBaseScopes(state, targetInstanceId) {
     const relationshipFields = group.relationshipFieldIdsByInstance.get(source.id) ?? new Set();
     relationshipFields.add(field.id);
     group.relationshipFieldIdsByInstance.set(source.id, relationshipFields);
-    groups.set(anchorTemplateId, group);
+    groups.set(source.templateId, group);
   }
 
   return [...groups.values()].map((group) => {
@@ -1613,6 +1612,7 @@ class WebGLKnowledgeGraph {
     this.nodeByKey = new Map(this.graph.nodes.map((node) => [node.key, node]));
     this.colors = mergeGraphColors(DEFAULT_COLORS, options.colors);
     this.camera = { yaw: 0.72, pitch: 0.38, distance: 22, target: [0, 0, 0] };
+    this.cameraFocus = null;
     this.selectedKey = null;
     this.hoveredKey = null;
     this.running = false;
@@ -1883,10 +1883,32 @@ class WebGLKnowledgeGraph {
     return moved;
   }
 
+  advanceCameraFocus(timestamp) {
+    const focus = this.cameraFocus;
+    if (!focus) return false;
+    const node = this.nodeByKey.get(focus.key);
+    if (!node) {
+      this.cameraFocus = null;
+      return false;
+    }
+    const now = Number.isFinite(timestamp)
+      ? timestamp
+      : (globalThis.performance?.now?.() ?? Date.now());
+    if (focus.startedAt === null) focus.startedAt = now;
+    const progress = focus.duration <= 0
+      ? 1
+      : Math.max(0, Math.min(1, (now - focus.startedAt) / focus.duration));
+    const eased = 1 - ((1 - progress) ** 3);
+    this.camera.target = focus.startTarget.map((value, axis) => value + ((node.position[axis] - value) * eased));
+    this.camera.distance = focus.startDistance + ((focus.endDistance - focus.startDistance) * eased);
+    return true;
+  }
+
   render = (timestamp) => {
     if (!this.running || this.destroyed) return;
     this.resize();
     this.advanceSimulation(timestamp);
+    this.advanceCameraFocus(timestamp);
     const gl = this.gl;
     const background = this.colors.background;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -1948,6 +1970,7 @@ class WebGLKnowledgeGraph {
 
   resetCamera({ render = true } = {}) {
     const radius = this.graph.nodes.reduce((largest, node) => Math.max(largest, Math.hypot(...node.position)), 1);
+    this.cameraFocus = null;
     this.camera = { yaw: 0.72, pitch: 0.38, distance: Math.max(10, radius * 2.55), target: [0, 0, 0] };
     if (render && !this.running) this.renderOnce();
   }
@@ -1967,6 +1990,7 @@ class WebGLKnowledgeGraph {
     this.physicsAccumulator = 0;
     this.lastPhysicsTime = null;
     if (!this.nodeByKey.has(this.selectedKey)) this.selectedKey = null;
+    if (!this.nodeByKey.has(this.cameraFocus?.key)) this.cameraFocus = null;
     this.uploadGraph();
     this.initializeLabels();
     if (!this.running) this.renderOnce();
@@ -1995,18 +2019,26 @@ class WebGLKnowledgeGraph {
     return results;
   }
 
-  focusNode(kind, id, { select = true } = {}) {
+  focusNode(kind, id, { select = true, duration = 420 } = {}) {
     const node = this.node(kind, id);
     if (!node) return false;
-    this.camera.target = [...node.position];
-    this.camera.distance = Math.min(this.camera.distance, 12);
-    if (select) this.selectNode(node);
+    const animatedDuration = this.running ? Math.max(0, Number(duration) || 0) : 0;
+    this.cameraFocus = {
+      key: node.key,
+      startTarget: [...this.camera.target],
+      startDistance: this.camera.distance,
+      endDistance: Math.min(this.camera.distance, 12),
+      startedAt: null,
+      duration: animatedDuration,
+    };
+    if (select && this.selectedKey !== node.key) this.selectNode(node);
     if (!this.running) this.renderOnce();
     return true;
   }
 
   selectNode(nodeOrKey, { notify = true } = {}) {
     const node = typeof nodeOrKey === "string" ? this.nodeByKey.get(nodeOrKey) : nodeOrKey;
+    if (!node || (this.cameraFocus && this.cameraFocus.key !== node.key)) this.cameraFocus = null;
     this.selectedKey = node?.key ?? null;
     this.updateNodeColors();
     if (notify) this.options.onSelect?.(node ?? null);
@@ -2077,6 +2109,7 @@ class WebGLKnowledgeGraph {
         const button = Number.isInteger(event.button) ? event.button : 0;
         const pan = button === 1 || button === 2 || event.shiftKey;
         const draggedNode = button === 0 && !pan ? this.hitTest(event.clientX, event.clientY) : null;
+        if (pan) this.cameraFocus = null;
         this.pointer = {
           id: event.pointerId,
           x: event.clientX,
@@ -2128,7 +2161,14 @@ class WebGLKnowledgeGraph {
       pointerup: (event) => {
         if (!this.pointer || this.pointer.id !== event.pointerId) return;
         const releasedDraggedNode = Boolean(this.pointer.draggedKey);
-        if (!this.moved && this.pointer.button === 0 && !releasedDraggedNode) this.selectNode(this.hitTest(event.clientX, event.clientY));
+        const clickedNode = !this.moved && this.pointer.button === 0
+          ? (releasedDraggedNode ? this.nodeByKey.get(this.pointer.draggedKey) : this.hitTest(event.clientX, event.clientY))
+          : null;
+        if (clickedNode) this.focusNode(clickedNode.kind, clickedNode.id);
+        else if (!this.moved && this.pointer.button === 0) {
+          this.cameraFocus = null;
+          this.selectNode(null);
+        }
         canvas.releasePointerCapture?.(event.pointerId);
         this.pointer = null;
         this.draggedKey = null;
@@ -2148,7 +2188,7 @@ class WebGLKnowledgeGraph {
       dblclick: (event) => {
         const node = this.hitTest(event.clientX, event.clientY);
         if (node) {
-          this.selectNode(node);
+          this.focusNode(node.kind, node.id);
           this.options.onNavigate?.(node);
         }
       },
@@ -2212,6 +2252,7 @@ function createKnowledgeGraphView(canvas, workspace = {}, options = {}) {
     get graph() { return view.graph; },
     get running() { return view.running; },
     get selected() { return view.nodeByKey.get(view.selectedKey) ?? null; },
+    get camera() { return { ...view.camera, target: [...view.camera.target] }; },
     pause: () => view.pause(),
     resume: () => view.resume(),
     reheat: (temperature) => view.reheat(temperature),
@@ -3000,6 +3041,10 @@ function renderTreeNode(template, depth = 0, isLast = false) {
 function renderTree() {
   const container = document.querySelector("#template-tree");
   const focusedTemplateId = document.activeElement?.closest?.(".tree-link")?.dataset.id;
+  const liveTemplateIds = new Set(state.templates.map((template) => template.id));
+  for (const templateId of expandedTemplates) {
+    if (!liveTemplateIds.has(templateId)) expandedTemplates.delete(templateId);
+  }
   if (!state.templates.length) {
     container.innerHTML = '<p class="tree-empty">No Templates yet</p>';
     return;
@@ -3117,7 +3162,7 @@ function renderTemplateDetail(template) {
       <div><span>Instances</span><strong>${instances.length}</strong></div>
     </section>
     <section class="section-block">
-      <div class="section-heading"><div><h2>Fields</h2><p>${contract.length ? `${direct.length} defined here · ${contract.length - direct.length} inherited · shown in contract order` : "No Fields have been added yet."}</p></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
+      <div class="section-heading"><div><h2>Fields</h2></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
       ${contract.length ? `<div class="contract-list">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id), direct.length)).join("")}</div>` : emptyState({ compact: true, title: "Add the first Field", body: "Choose an existing Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
     </section>
     ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Define Child Template", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
@@ -3160,7 +3205,7 @@ function renderFieldDetail(field) {
     actions: button("Edit Field", "edit-field", { id: field.id, primary: true }),
   })}
     <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong></div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Completion</span><strong>Value required</strong><small>Every Field in an Instance contract contributes to automatic completion.</small></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
-    <section class="section-block"><div class="section-heading"><div><h2>Direct introductions</h2><p>Move an introduction only when every populated value will remain governed.</p></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
+    <section class="section-block"><div class="section-heading"><div><h2>Direct introductions</h2></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
     <section class="two-column-section"><div><div class="section-heading"><div><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
     <section class="section-block"><div class="section-heading"><div><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
     <section class="danger-zone"><div><h2>Delete this Field</h2><p>The impact preview will show every Template and Instance affected.</p></div>${button("Delete Field", "delete-field", { id: field.id, danger: true })}</section>`;
@@ -3380,7 +3425,7 @@ function renderAttachments(instance) {
   const attachments = attachmentsForInstance(instance.id);
   const inbox = state.inboxFiles.filter((entry) => entry.status === "inbox");
   const actions = `${inbox.length ? button("Choose from Inbox", "choose-inbox-files", { id: instance.id }) : ""}${button("Import from Computer", "import-attachments", { id: instance.id, primary: true })}`;
-  return `<section class="section-block instance-attachments"><div class="section-heading"><div><h2>Attachments</h2><p>Managed copies owned exclusively by this Instance.</p></div><div>${actions}</div></div>${attachments.length ? `<div class="attachment-gallery">${attachments.map((attachment, index) => attachmentCard(attachment, index, attachments.length)).join("")}</div>` : '<div class="attachment-empty"><strong>No attachments</strong><p>Choose staged files from the Inbox or import files directly from your computer.</p></div>'}</section>`;
+  return `<section class="section-block instance-attachments"><div class="section-heading"><div><h2>Attachments</h2></div><div>${actions}</div></div>${attachments.length ? `<div class="attachment-gallery">${attachments.map((attachment, index) => attachmentCard(attachment, index, attachments.length)).join("")}</div>` : '<div class="attachment-empty"><strong>No attachments</strong><p>Choose staged files from the Inbox or import files directly from your computer.</p></div>'}</section>`;
 }
 
 function managedFileSort(left, right) {
@@ -3550,7 +3595,7 @@ function groupedBaseTable(scope, { compact = false } = {}) {
 function renderEmbeddedBases(instance) {
   const scopes = embeddedBaseScopes(state, instance.id);
   if (!scopes.length) return "";
-  return `<section class="section-block embedded-bases"><div class="section-heading"><div><h2>Embedded Bases</h2><p>These live views are derived from Instances that actually link to this record.</p></div></div><div class="embedded-base-list">${scopes.map((scope) => {
+  return `<section class="section-block embedded-bases"><div class="section-heading"><div><h2>Embedded Bases</h2></div></div><div class="embedded-base-list">${scopes.map((scope) => {
     const template = scope.root.template;
     const relationshipFields = scope.fieldIds.map((fieldId) => state.fields.find((field) => field.id === fieldId)).filter(Boolean);
     return `<section class="embedded-base-panel"><header><div><h3>${semanticName("template", template, { editable: false })}</h3><p>${collectionLabel(scope.instances.length, "linked Instance")} · newest first · <a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a></p></div><div class="embedded-relationship-fields"><span>Through</span>${relationshipFields.map((field) => semanticName("field", field)).join("")}</div></header>${groupedBaseTable(scope, { compact: true })}</section>`;
@@ -4053,6 +4098,7 @@ async function commitOperation(operation, options = {}) {
   try {
     const result = runtime.desktop ? await commitWorkspaceOperation(operation, state.workspace.revision) : applyLocalOperation(state, operation);
     state = normalizeWorkspaceState(result);
+    if (operation.kind === "deleteTemplate") expandedTemplates.delete(operation.templateId);
     if (runtime.desktop) workspaceCatalog = normalizedWorkspaceCatalog(await listWorkspaces());
     runtime.persistent = runtime.desktop;
     closeModal({ restoreFocus: false });

@@ -472,8 +472,10 @@ export function eligibleLinkTargets(state, fieldOrId) {
 }
 
 /**
- * Derive non-empty contextual Bases from actual incoming Link values. The
- * authoritative relationship remains the source Instance's Field value.
+ * Derive one non-empty contextual Base for each exact source Template found in
+ * actual incoming Link values. The authoritative relationship remains each
+ * source Instance's Field value; inherited Fields retain their own stable IDs
+ * without collapsing descendant types under the Field's introduction point.
  */
 export function embeddedBaseScopes(state, targetInstanceId) {
   const target = state.instances.find((instance) => instance.id === targetInstanceId);
@@ -490,12 +492,9 @@ export function embeddedBaseScopes(state, targetInstanceId) {
     if (!targets.map(String).includes(String(targetInstanceId))) continue;
     const effectiveField = effectiveTemplateFields(state, source.templateId)
       .find((candidate) => candidate.id === field.id);
-    const anchorTemplateId = effectiveField?.originTemplateId
-      || effectiveField?.contractTemplateId
-      || field.introducerTemplateId;
-    if (!anchorTemplateId || !state.templates.some((template) => template.id === anchorTemplateId)) continue;
-    const group = groups.get(anchorTemplateId) ?? {
-      templateId: anchorTemplateId,
+    if (!effectiveField || !state.templates.some((template) => template.id === source.templateId)) continue;
+    const group = groups.get(source.templateId) ?? {
+      templateId: source.templateId,
       instanceIds: new Set(),
       fieldIds: new Set(),
       relationshipFieldIdsByInstance: new Map(),
@@ -505,7 +504,7 @@ export function embeddedBaseScopes(state, targetInstanceId) {
     const relationshipFields = group.relationshipFieldIdsByInstance.get(source.id) ?? new Set();
     relationshipFields.add(field.id);
     group.relationshipFieldIdsByInstance.set(source.id, relationshipFields);
-    groups.set(anchorTemplateId, group);
+    groups.set(source.templateId, group);
   }
 
   return [...groups.values()].map((group) => {

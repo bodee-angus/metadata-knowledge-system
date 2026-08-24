@@ -457,6 +457,56 @@ test("left-dragging a node moves it in the camera plane and keeps it selected", 
   });
 });
 
+test("clicking a node smoothly centres the camera while the force simulation keeps running", async () => {
+  await withAnimationHarness(async (frames) => {
+    const surface = fakeGraphSurface();
+    const view = createKnowledgeGraphView(surface.canvas, relationalWorkspace());
+    let hit = null;
+    let point = null;
+    for (let y = 0; y <= 600 && !hit; y += 8) {
+      for (let x = 0; x <= 800 && !hit; x += 8) {
+        hit = view.hitTest(x, y, 10);
+        if (hit) point = { x, y };
+      }
+    }
+    assert.ok(hit && point, "A visible node should be available for click interaction.");
+    const initialTarget = [...view.camera.target];
+    const initialPositions = view.graph.nodes.map((node) => [...node.position]);
+    const preventDefault = () => {};
+    surface.handlers.get("pointerdown")({
+      pointerId: 11,
+      clientX: point.x,
+      clientY: point.y,
+      button: 0,
+      shiftKey: false,
+      preventDefault,
+    });
+    surface.handlers.get("pointerup")({ pointerId: 11, clientX: point.x, clientY: point.y });
+
+    assert.equal(view.selected?.key, hit.key);
+    assert.equal(view.running, true);
+    assert.deepEqual(view.camera.target, initialTarget, "The camera transition should begin without an abrupt jump.");
+
+    const runFrame = (timestamp) => {
+      const next = frames.entries().next().value;
+      assert.ok(next, "The live graph should retain an animation frame.");
+      const [frameId, callback] = next;
+      frames.delete(frameId);
+      callback(timestamp);
+    };
+    runFrame(0);
+    runFrame(210);
+    assert.notDeepEqual(view.camera.target, initialTarget, "The camera should move during the focus transition.");
+    runFrame(500);
+
+    assert.deepEqual(view.camera.target, view.selected.position,
+      "The selected moving node should remain the camera target after the transition.");
+    assert.notDeepEqual(view.graph.nodes.map((node) => node.position), initialPositions,
+      "Camera focus must not pause the force simulation.");
+    view.destroy();
+  });
+});
+
 test("the graph module explicitly requires WebGL2 and a requestAnimationFrame render loop", () => {
   const source = fs.readFileSync(new URL("../src/graph.js", import.meta.url), "utf8");
   const build = fs.readFileSync(new URL("../scripts/build-preview.mjs", import.meta.url), "utf8");

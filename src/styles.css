@@ -191,9 +191,8 @@ button:disabled { opacity: .35; cursor: not-allowed; }
 .stat-card small { grid-column: 1 / -1; color: var(--soft); }
 .section-block { margin-top: 38px; }
 .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
-.section-heading > div:last-child { display: flex; gap: 7px; }
+.section-heading > div + div { display: flex; gap: 7px; }
 .section-heading h2 { margin: 0; font-family: var(--serif); font-size: 21px; font-weight: 400; }
-.section-heading p { margin: 5px 0 0; color: var(--soft); font-size: 12px; }
 .section-heading > a { color: var(--accent-strong); font-size: 12px; }
 .card-grid { display: grid; grid-template-columns: 1fr; gap: 0; overflow: hidden; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .object-card { min-height: 0; display: grid; grid-template-columns: minmax(210px, .8fr) minmax(260px, 1.3fr) auto; align-items: center; gap: 20px; padding: 16px 4px; border-bottom: 1px solid var(--line); background: transparent; transition: background 140ms ease; }
@@ -272,6 +271,7 @@ button:disabled { opacity: .35; cursor: not-allowed; }
 .danger-zone p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
 
 .table-shell, .base-table-shell { max-height: min(70vh, 720px); overflow: auto; scrollbar-gutter: stable; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.table-shell, .global-instances-shell { max-height: none; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th { height: 44px; padding: 0 14px; border-bottom: 1px solid var(--line-strong); background: var(--panel-2); color: var(--soft); font-size: 13px; font-weight: 600; letter-spacing: .015em; white-space: nowrap; }
 thead th { position: sticky; top: 0; z-index: 3; }

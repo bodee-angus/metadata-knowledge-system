@@ -2,10 +2,15 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.6.3
+## Version 0.6.4
 
-Version 0.6.3 makes workspace-managed file storage visible and dependable while preserving the complete 0.6 feature set:
+Version 0.6.4 refines navigation, collection layout, graph focus, and inbound relationship presentation while preserving the complete 0.6 feature set:
 
+- plain section headings throughout the application, without inline helper or exponent-style text;
+- click-to-centre Graph selection that reorients the 3D view around the chosen node;
+- immediate, stable Template-tree reconstruction after a successful Template deletion;
+- full-height Field Registry and global Instances tables that use the page's available vertical space instead of an arbitrary inner scroll box;
+- separate embedded inbound Bases for each exact source Template, without a pseudo-hierarchy inside a combined panel;
 - an explicit **Workspace Files** location on the Files page, with Copy Path and Open Folder controls;
 - corrected Windows Explorer selection for managed file paths containing spaces, while retaining collision-safe physical filenames and workspace isolation;
 - a more restrained Apple-inspired interface with larger body text, connected summary and collection surfaces, light and dark themes, and a configurable contrast-safe accent colour;
@@ -68,7 +73,7 @@ The application provides:
 
 A child Template inherits the complete ordered contract of its ancestors. A Field can be reused on independent branches without duplicating its canonical identity.
 
-The Field Registry is ordered by immutable creation time, newest first. Renaming or otherwise editing an older Field does not move it; equal timestamps use stable Field ID order, and legacy Fields without a usable timestamp follow recorded Fields.
+The Field Registry is ordered by immutable creation time, newest first. Renaming or otherwise editing an older Field does not move it; equal timestamps use stable Field ID order, and legacy Fields without a usable timestamp follow recorded Fields. Its collection surface grows with the available page height, so the page owns vertical scrolling instead of trapping rows in an arbitrarily short inner box.
 
 The Field detail page lists each Template that directly introduces the Field. **Move introduction** can move one such declaration to another Template, including upward to a parent or downward to a child. The impact review blocks the operation if any populated Instance value would fall outside the resulting effective contracts or if the move would create a redundant declaration. Covered values remain attached to the same Field IDs.
 
@@ -87,11 +92,11 @@ A Base is a live projection identified by a Template ID. It includes Instances g
 - rows inside each exact group are sorted by creation time, newest first, with a stable-ID tie-breaker;
 - columns are the selected Template's complete effective contract—its inherited and directly introduced Fields—so descendant-only Fields do not leak into the parent Base.
 
-The global **Instances** destination applies the same pruning, exact-Template grouping, retained-intermediate-ancestor, and newest-first rules across every populated root branch in the workspace. Because unrelated root branches do not share one Field contract, this workspace-wide view uses universal columns: **Instance**, **Exact Template**, **Completion**, **Created**, and **Edited**. Dedicated Template Bases remain the place for effective Field columns and typed cell editing.
+The global **Instances** destination applies the same pruning, exact-Template grouping, retained-intermediate-ancestor, and newest-first rules across every populated root branch in the workspace. Because unrelated root branches do not share one Field contract, this workspace-wide view uses universal columns: **Instance**, **Exact Template**, **Completion**, **Created**, and **Edited**. Dedicated Template Bases remain the place for effective Field columns and typed cell editing. Like the Field Registry, the collection fills the available page height and leaves vertical scrolling to the page.
 
 **Created** and **Edited** are universal system columns on the Field Registry and every full or embedded Base. They do not become user-defined Fields or weaken the shared-contract rule. Sorting follows **Created**; an edit refreshes **Edited** without moving the row.
 
-When an Instance is the actual target of one or more Link values, its detail page automatically shows nonempty embedded inbound Bases. These are grouped by the Template where the linking Field enters the source lineage, use the same recursive table behavior, combine multiple linking Fields from the same source branch, and deduplicate source Instances. The authoritative relationship remains the outbound Link value; no second backlink is stored or edited.
+When an Instance is the actual target of one or more Link values, its detail page automatically shows nonempty embedded inbound Bases. Each exact source Template receives its own panel containing only linked Instances created from that Template. Multiple linking Fields from the same exact Template share the panel, and a source Instance linked through more than one of them appears once. The authoritative relationship remains the outbound Link value; no second backlink is stored or edited.
 
 ## Files and managed attachments
 
@@ -113,7 +118,7 @@ Graph is a first-class workspace destination. It renders every current Template 
 - Template-to-Instance governance;
 - Instance-to-Instance Link and List of Links values.
 
-The view uses a WebGL2 renderer with a high-performance GPU preference and a continuously active deterministic force simulation. Every visible node has a projected text label. Nodes strongly repel one another, short high-strength links pull connected nodes together, and dragging one node lets the rest of the graph respond. The view also supports orbit, pan, zoom, pause/resume, reset, search, focus, selection, hit testing, and direct navigation to the selected Template or Instance. If WebGL2 is unavailable, Clade shows a clear unsupported-hardware state rather than a broken canvas.
+The view uses a WebGL2 renderer with a high-performance GPU preference and a continuously active deterministic force simulation. Every visible node has a projected text label. Nodes strongly repel one another, short high-strength links pull connected nodes together, and dragging one node lets the rest of the graph respond. Clicking a node selects it and reorients the 3D view so that node becomes the centre of the visible space. The view also supports orbit, pan, zoom, pause/resume, reset, search, focus, selection, hit testing, and direct navigation to the selected Template or Instance. If WebGL2 is unavailable, Clade shows a clear unsupported-hardware state rather than a broken canvas.
 
 ## Discrete workspaces
 
@@ -133,7 +138,7 @@ Theme, accent colour, and sidebar width are application presentation preferences
 
 ## Upgrade preservation and schema v4
 
-Version 0.6.3 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
+Version 0.6.4 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
 
 On the first catalog-aware launch, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before current repository code opens them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
 
@@ -141,7 +146,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.3`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.4`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -151,7 +156,7 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.3_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.4_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
 Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 
@@ -187,7 +192,7 @@ Build the Windows installer on a configured Windows machine:
 npm run tauri:build -- --bundles nsis -- --locked
 ```
 
-The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, nonempty inbound embedded Bases, Inbox and attachment ownership lifecycles, WebGL2 graph projection and simulation, sidebar/Inspector/accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v4 migration, package-version consistency, and locked release provenance.
+The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, full-height global collections, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, exact-Template inbound embedded Bases, click-to-centre WebGL2 graph projection and simulation, stable Template-tree refresh after deletion, Inbox and attachment ownership lifecycles, sidebar/Inspector/accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v4 migration, package-version consistency, and locked release provenance.
 
 ## Current limits
 

@@ -1,10 +1,10 @@
-# Clade 0.6.3 Windows product test
+# Clade 0.6.4 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Clade-Windows-Product-Test-0.6.3` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.6.4` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Clade_0.6.3_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.6.4_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,7 +23,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - product `Clade` and version `0.6.3`;
+   - product `Clade` and version `0.6.4`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
    - managed files under `workspaces/<opaque-workspace-id>.attachments`;
@@ -51,7 +51,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.6.3, note which of these files exist:
+Before installing 0.6.4, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -68,7 +68,7 @@ Do not delete or rename them for the upgrade test.
 If `workspace-catalog.json` exists:
 
 1. Before installation, record recognizable objects, values, Links, workspace names, and revisions in two workspaces.
-2. Install and launch Clade 0.6.3.
+2. Install and launch Clade 0.6.4.
 3. Confirm both workspaces and all recorded metadata remain intact and isolated.
 4. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
 5. Close and relaunch. Confirm the migration is not repeated and no duplicate records or history entries appear.
@@ -80,7 +80,7 @@ This proves migration through schema v4 preserves existing metadata while adding
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch Clade 0.6.3.
+2. Install and launch Clade 0.6.4.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. Close the application and confirm these now exist:
 
@@ -126,14 +126,14 @@ On a fresh installation, the initial workspace should already be blank. On an up
 6. Create the hierarchy from section 7, then return here. Confirm the sidebar tree shows continuous vertical spines and horizontal branch connectors rather than caret-shaped disclosure marks. Expand and collapse a branch with its quiet circular junction control and the Left/Right arrow keys.
 7. Open the full Templates page and confirm the same parent/child connector grammar remains visible through roots, siblings, and grandchildren.
 8. Double-click several Template, Field, and Instance names. Confirm no pencil buttons appear, the inline editor has no Done button, and a valid rename saves once when you click away. Confirm F2 and Escape remain usable from the keyboard.
-9. Review the Bases directory, one populated Base, and Files. Confirm Base-directory rows align as compact units, subtype groups use quiet section labels rather than tinted full-width banners, and Files headings have no corner-note subtitles.
+9. Review the Bases directory, one populated Base, Files, a Field detail page, and an Instance detail page. Confirm Base-directory rows align as compact units, subtype groups use quiet section labels rather than tinted full-width banners, and every section heading stands alone without small helper, caption, or exponent-like text beside it.
 10. Drag the sidebar's right edge. Then focus the separator and use Arrow Left, Arrow Right, Home, and End. Confirm bounded resizing works with pointer and keyboard.
 11. Restart. Confirm theme, accent, and sidebar width persist.
 12. Enable Windows reduced motion and confirm decorative transitions are suppressed without removing information.
 
 Treat tiny metadata, clipped actions, broken connectors, invisible focus, insufficient accent contrast, or an unusable sidebar as release-blocking defects.
 
-10. Collapse the right-side Inspector, navigate through several routes, and restart Clade. Confirm the Inspector stays collapsed application-wide. Expand it and confirm it shows only concise secondary metadata; it should disappear on a route with nothing useful to inspect.
+13. Collapse the right-side Inspector, navigate through several routes, and restart Clade. Confirm the Inspector stays collapsed application-wide. Expand it and confirm it shows only concise secondary metadata; it should disappear on a route with nothing useful to inspect.
 
 ## 6. Prove searchable selection everywhere
 
@@ -190,7 +190,7 @@ Use impact review and confirmation for structural operations.
 
 ## 8. Prove live Field identity and safe introduction movement
 
-1. Open **Fields**. Confirm every row displays **Created** and **Edited**, and the Registry follows creation time newest first: `Movable Detail Test`, which was created after `Unit Number Test`, appears above it. Confirm the ordering is not alphabetical.
+1. Open **Fields**. Confirm every row displays **Created** and **Edited**, and the Registry follows creation time newest first: `Movable Detail Test`, which was created after `Unit Number Test`, appears above it. Confirm the ordering is not alphabetical. Add enough disposable Fields to exceed the former short-box height, then confirm the collection continues through the available content area and the page scrolls vertically without a separate vertical scrollbar trapped inside the Registry.
 2. Create `Tractor Test 69` from the Tractor Template and enter:
    - Unit Number Test: `T-69`
    - Movable Detail Test: `Preserve me`
@@ -259,20 +259,20 @@ Then open Document Base and confirm:
 13. Confirm every group contains only Instances created from that exact Template. An Instance must never be flattened into an ancestor group merely because it inherits that ancestor's contract.
 14. Confirm the empty Unused Document branch and any entirely empty root branch are omitted, while an empty Project Document group remains when needed to connect its populated Freight Document descendant.
 15. Confirm the global Instances view and every dedicated Base display **Created** and **Edited** for each Instance. Confirm rows inside each exact Template group are newest first and use creation time rather than last-modified time. Edit an older Instance, then confirm **Edited** advances but the row does not move ahead of a newer Instance.
-16. Confirm the global columns are exactly **Instance**, **Exact Template**, **Completion**, and **Created**.
+16. Confirm the global columns are exactly **Instance**, **Exact Template**, **Completion**, **Created**, and **Edited**.
 17. Follow an Instance name and Exact Template name from the table. Confirm both navigate to their stable-ID detail pages.
 18. Confirm descendant-specific Fields do not appear as global columns. Return to a dedicated Template Base and confirm its effective Field columns and typed cell editing remain unchanged, with **Created** and **Edited** appended only as universal system metadata.
-19. Confirm each descendant group is a restrained indented section label with its count beside it, rather than a full-width accent-coloured data row.
+19. Confirm each descendant group is a restrained indented section label with its count beside it, rather than a full-width accent-coloured data row. With enough rows to exceed the former short-box height, confirm the global Instances collection fills the available content area and uses page scrolling rather than its own arbitrarily capped vertical scrollbar.
 
-## 12. Prove automatic nonempty embedded Bases
+## 12. Prove automatic exact-Template embedded Bases
 
 1. Populate `Receipt Newer` so both Project Link Test and Related Projects Test link to the renamed `Project Test One`.
 2. Populate `Freight Document Exact` so Project Link Test also links to that same Project.
 3. Open the target Project Instance.
-4. Confirm an embedded **Document Test Template Base** appears under inbound relationships without manual configuration.
-5. Confirm Receipt and Freight Document rows are arranged under the same recursive Template grouping used by the full Document Base.
+4. Confirm separate **Receipt Document Test Template** and **Freight Document Test Template** embedded Bases appear under inbound relationships without manual configuration.
+5. Confirm each panel contains only Instances created from that exact source Template. There must be no combined Document panel and no ancestor-to-descendant pseudo-hierarchy inside either embedded Base.
 6. Confirm `Receipt Newer` appears only once even though two Fields on it link to the target.
-7. Confirm the panel identifies both relationship Fields and uses only Document's effective user-Field columns plus the universal **Created** and **Edited** columns.
+7. Confirm the Receipt panel identifies both relationship Fields and uses Receipt Document's effective user-Field columns plus the universal **Created** and **Edited** columns. Confirm the Freight panel independently uses Freight Document's effective contract.
 8. Open an Equipment Instance with no inbound Links. Confirm no empty prospective embedded Base appears.
 9. Remove every Link to the Project target. Confirm the embedded Base disappears after the committed refresh.
 10. Restore at least one Link. Confirm the embedded Base returns automatically.
@@ -287,10 +287,11 @@ The outbound Link values are authoritative. There must be no separately editable
 4. Drag empty space to orbit, use Shift-drag or middle-drag to pan, and scroll to zoom. Confirm interaction remains fluid and the force-directed layout keeps rendering independently from the camera.
 5. Drag a node directly. Confirm it follows the pointer while linked and nearby nodes visibly respond, then continues participating in the simulation after release.
 6. Pause the simulation. Confirm node motion and continuous rendering stop while selection and camera controls remain coherent. Resume and then reset the layout.
-7. Search for a Template and an Instance, focus each result, select the node, and navigate directly to its canonical detail page.
-8. Select overlapping or nearby nodes and confirm hit testing chooses a visible node rather than navigating arbitrarily.
-9. Run Clade with GPU/WebGL2 disabled if practical. Confirm the Graph shows a clear hardware-support fallback and every non-Graph feature remains functional.
-10. Switch to a blank workspace. Confirm the Graph shows an honest empty state rather than fixture nodes.
+7. Click a node that is visibly away from the centre. Confirm the view reorients so the selected node becomes the centre of the 3D viewport. Click a second distant node and confirm it becomes the new centre without pinning either node or resetting the force layout.
+8. Search for a Template and an Instance, focus each result, select the node, and navigate directly to its canonical detail page.
+9. Select overlapping or nearby nodes and confirm hit testing chooses a visible node rather than navigating arbitrarily.
+10. Run Clade with GPU/WebGL2 disabled if practical. Confirm the Graph shows a clear hardware-support fallback and every non-Graph feature remains functional.
+11. Switch to a blank workspace. Confirm the Graph shows an honest empty state rather than fixture nodes.
 
 Treat a 2D canvas masquerading as 3D, CPU-only DOM-node animation, fixture data, broken direct navigation, or an unrecoverable WebGL failure as release-blocking.
 
@@ -372,12 +373,13 @@ Do not delete the preserved 0.3 workspace during product testing.
 2. Create a disposable Field attached to one Template, then remove its only membership. Confirm impact review explains automatic Registry pruning.
 3. Attempt a duplicate Field name. Confirm rejection and no partial change.
 4. Attempt to delete a Template with a child. Confirm rejection without removing either.
-5. Attempt to delete an Instance with an incoming Link. Confirm referential protection.
-6. Attempt to change a populated Field's Type. Confirm the destructive value impact is disclosed before commit; cancel and confirm nothing changed.
-7. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
-8. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
+5. Create a disposable leaf Template with no Instances, expand its parent in the sidebar, then delete the leaf. Confirm the detail route falls back safely and the sidebar immediately rebuilds without the deleted row, a broken branch rail, duplicated ancestors, or unusable expand controls. Continue navigating and expanding the remaining tree without refreshing the application.
+6. Attempt to delete an Instance with an incoming Link. Confirm referential protection.
+7. Attempt to change a populated Field's Type. Confirm the destructive value impact is disclosed before commit; cancel and confirm nothing changed.
+8. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
+9. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.6.3 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.6.4 does not provide end-user undo for an operation that already committed successfully.
 
 ## 20. Prove navigation, accessibility, and honest status
 

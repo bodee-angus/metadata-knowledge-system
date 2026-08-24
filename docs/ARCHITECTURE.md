@@ -4,7 +4,7 @@
 
 Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.6.3 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
+Version 0.6.4 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
 
 ## Current stack
 
@@ -18,13 +18,15 @@ Version 0.6.3 does not bundle or import the user's Snapshot, Templates, Fields, 
 
 ## Visual and interaction system
 
-The 0.6.3 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+The 0.6.4 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
 
 The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata—stable identity, timestamps, governance, completion, and relationship counts—and disappears when the current route has nothing useful to inspect. At narrower supported widths it becomes an overlay drawer instead of being removed. Its application-wide collapsed state is stored as a presentation preference.
 
 Asynchronous renderer operations expose a shared progress state and suppress duplicate commits. Startup failures render a persistent, retryable error surface without replacing the unread workspace with an apparently empty one. Route navigation moves focus to the new heading, while in-place refreshes attempt to preserve the user's control-level context.
 
 Decorative object-type glyphs are not used as structural punctuation. The collapsible Template hierarchy uses conventional vertical and horizontal connector lines so ancestry and branch splits remain legible. Its width is adjustable with pointer dragging or keyboard controls and persists locally within bounded limits.
+
+Section headings render as standalone titles. The shared heading surface does not accept or place helper captions on the heading baseline, preventing the small exponent-like annotations that previously appeared beside headings across Field, Instance, Files, and related views.
 
 Every list-selection workflow uses the same searchable picker rather than a mixture of native dropdowns and bespoke lists. This includes:
 
@@ -134,7 +136,7 @@ Every durable domain object has an immutable internal identifier. Names and defi
 
 A Field label in the Registry, a Template contract, an Instance editor, a Base column, a validation message, or a search result is another view of the same Field row. Renaming any editable appearance invokes one canonical operation by Field ID. When the transaction commits, the workspace is re-read and every view displays the new name without rewriting values or changing routes.
 
-The Field Registry projection displays **Created** and **Edited**, and sorts by the Field's immutable `created_at` timestamp newest first, then by stable Field ID. A rename or definition edit changes `updated_at` only and therefore cannot reorder the Registry. Migrated records without a usable creation timestamp sort after timestamped records rather than receiving invented dates.
+The Field Registry projection displays **Created** and **Edited**, and sorts by the Field's immutable `created_at` timestamp newest first, then by stable Field ID. A rename or definition edit changes `updated_at` only and therefore cannot reorder the Registry. Migrated records without a usable creation timestamp sort after timestamped records rather than receiving invented dates. Its collection surface has no arbitrary fixed vertical limit or nested vertical scroller; it grows through the available content area and participates in page scrolling.
 
 The same principle applies to Template and Instance names. A Link survives an Instance rename because it retains the target's immutable ID.
 
@@ -151,6 +153,8 @@ Every Template detail page exposes:
 - direct contract controls for adding, defining, ordering, and removing Fields.
 
 Parent relationships must be acyclic. A Template with child Templates or Instances cannot be removed through a mutation that would leave orphans. A reparent operation revalidates the moved subtree against the new inherited contract.
+
+After a successful Template deletion, the renderer discards the deleted stable ID from route and expansion state, re-reads the committed workspace, and rebuilds both Template trees from that current projection. The sidebar therefore cannot retain a stale branch or enter an invalid expansion state after deletion.
 
 ## Field introductions and movement
 
@@ -179,10 +183,7 @@ The allowed target Template is also linkable metadata on the Field detail page. 
 
 `instances.completed` is a repository-maintained projection, not a user-editable switch. Manual completion updates are rejected.
 
-An Instance is complete when:
-
-1. its effective Template contract contains at least one Field; and
-2. every effective Field has a nonblank value.
+An Instance is complete when every Field in its effective Template contract has a nonblank value. An empty contract satisfies that condition and is complete.
 
 Blank text, `null`, and empty lists are incomplete. Numeric zero and checkbox `false` are populated. Completion is recomputed after value, contract, Field-introduction, and classification changes and when an older workspace opens under schema v4. Adding an unfilled inherited Field reopens affected Instances; filling the final value completes them automatically.
 
@@ -204,7 +205,7 @@ Bases are available globally from `#/bases`, from every Template page, from the 
 
 ### Workspace-wide Instances projection
 
-The global `#/instances` destination is a Base-like projection across every root Template branch rather than a flat record list. It builds a pruned recursive forest by applying the same grouping algorithm to every root and removing roots and branches with no Instances. Each group contains only Instances whose exact Template is that node; an empty intermediate ancestor remains when required to connect a populated descendant. Rows inside each exact group are sorted by creation time newest first with the same stable-ID tie-breaker.
+The global `#/instances` destination is a Base-like projection across every root Template branch rather than a flat record list. It builds a pruned recursive forest by applying the same grouping algorithm to every root and removing roots and branches with no Instances. Each group contains only Instances whose exact Template is that node; an empty intermediate ancestor remains when required to connect a populated descendant. Rows inside each exact group are sorted by creation time newest first with the same stable-ID tie-breaker. The collection has no fixed vertical cap or nested vertical scroller and expands through the available page height.
 
 A workspace-wide forest cannot safely expose arbitrary Field columns because unrelated roots may have no common contract. Its universal columns are therefore **Instance**, **Exact Template**, **Completion**, **Created**, and **Edited**. Instance and Template cells retain canonical navigation. **Created** uses the immutable creation timestamp rather than last-modified time. Dedicated `#/base/<template-id>` views continue to expose the selected Template's effective Fields and typed cell editors.
 
@@ -214,9 +215,9 @@ Every dedicated and embedded Base also appends **Created** and **Edited** as uni
 
 An Instance page derives contextual inbound Bases by scanning actual Link and List of Links values that target that Instance. No backlink row or embedded-Base configuration is stored.
 
-For each matching source value, the renderer determines the Template where that linking Field enters the source Instance's effective lineage. Matching source Instances are grouped by that anchor Template. Multiple linking Fields with the same anchor share one embedded Base, and a source Instance linked through more than one of those Fields appears once.
+For each matching source value, the renderer uses the source Instance's exact Template as the panel identity. Every represented exact source Template receives a separate embedded Base. Multiple linking Fields from that exact Template share the panel, and a source Instance linked through more than one of those Fields appears once.
 
-Each embedded Base uses the same recursive hierarchy, newest-first exact groups, and selected-effective-column rules as a full Base, filtered to only the source Instances that actually link to the current target. Panels with no matching rows do not exist. Removing the final authoritative Link removes the panel on refresh.
+Each embedded Base contains only source Instances created from its exact Template, ordered newest first, and uses that exact Template's effective Field columns plus universal system metadata. It does not render an ancestor-to-descendant pseudo-hierarchy inside a combined panel. Panels with no matching rows do not exist. Removing the final authoritative Link removes the corresponding panel on refresh.
 
 ## Files Inbox, Instances, and attachments
 
@@ -265,7 +266,7 @@ Workspace-level destinations include Overview, Templates, Bases, Fields, Instanc
 
 The renderer requests WebGL2 with `powerPreference: high-performance`, uploads positions into dynamic GPU buffers, and draws inside `requestAnimationFrame`. A fixed-timestep damped force simulation combines relation springs, spatial-grid repulsion, centering, cooling, and bounded velocity. Camera orbit, pan, and zoom remain independent of physics. Pause stops both simulation and rendering; resume and reset reheat deterministically.
 
-Search, focus, selection, pointer hit testing, hover, and direct stable-ID navigation are part of the graph view. The graph never contains generated fixture nodes. Unsupported WebGL2 produces an explicit fallback panel and leaves the rest of Clade functional.
+Search, focus, selection, pointer hit testing, hover, and direct stable-ID navigation are part of the graph view. Clicking a node updates selection and reorients the camera target so that node occupies the centre of the 3D viewport without changing its simulated position or pinning it. The graph never contains generated fixture nodes. Unsupported WebGL2 produces an explicit fallback panel and leaves the rest of Clade functional.
 
 ## Transaction and integrity model
 
@@ -295,15 +296,15 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.6.3. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
+Snapshot import is deliberately absent from 0.6.4. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.6.3 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.6.4 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.6.3 does not provide:
+Version 0.6.4 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;
