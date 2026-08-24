@@ -43,6 +43,7 @@ import {
   archiveInboxFile,
   attachInboxFiles,
   attachmentFileUrl,
+  chooseWorkspaceFilesDirectory,
   commitWorkspaceOperation,
   createWorkspace,
   deleteWorkspace,
@@ -94,6 +95,9 @@ let adaptivePickerFrame = 0;
 let graphView = null;
 let renderedGraphProjection = null;
 let semanticNavigationTimer = 0;
+const workspaceFilesConfigurationCache = new Map();
+const workspaceFilesSetupPrompted = new Set();
+const workspaceFilesHydrationPending = new Set();
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 520;
 const CONTENT_MIN = 700;
@@ -1218,6 +1222,28 @@ function attachmentPreviewKind(attachment) {
   return "file";
 }
 
+function activeWorkspaceDescriptor(workspaceId = state.workspace.id) {
+  return normalizedWorkspaceCatalog().workspaces.find((entry) => entry.id === workspaceId) ?? null;
+}
+
+function workspaceFilesConfiguration(workspaceId = state.workspace.id) {
+  if (!runtime.desktop) return { status: "unavailable", path: "" };
+  const descriptor = activeWorkspaceDescriptor(workspaceId);
+  if (descriptor && Object.hasOwn(descriptor, "filesDirectory")) {
+    const path = String(descriptor.filesDirectory ?? "").trim();
+    return path ? { status: "configured", path } : { status: "unconfigured", path: "" };
+  }
+  return workspaceFilesConfigurationCache.get(workspaceId) ?? { status: "loading", path: "" };
+}
+
+function workspaceFilesReady() {
+  return workspaceFilesConfiguration().status === "configured";
+}
+
+function managedImportDisabledAttribute() {
+  return workspaceFilesReady() ? "" : ' disabled title="Choose a Workspace Files folder before importing."';
+}
+
 function attachmentCard(attachment, index, total) {
   const kind = attachmentPreviewKind(attachment);
   return `<article class="attachment-card"><div class="attachment-preview ${kind}" data-attachment-preview data-id="${escapeAttr(attachment.id)}" data-kind="${kind}" data-name="${escapeAttr(attachment.originalName)}"><div class="attachment-preview-loading">Preparing preview…</div></div><header><div><h3>${escapeHtml(attachment.originalName)}</h3><p>${escapeHtml(attachment.mimeType || "File")} · ${formatFileSize(attachment.sizeBytes)}</p></div><span class="attachment-position">${index + 1} of ${total}</span></header><div class="attachment-actions">${button("Open", "open-attachment", { id: attachment.id, quiet: true })}${button("Show in Explorer", "reveal-attachment", { id: attachment.id, quiet: true })}${button("Move up", "move-attachment", { id: attachment.id, quiet: true, extra: ` data-instance-id="${escapeAttr(attachment.instanceId)}" data-direction="up"${index === 0 ? " disabled" : ""}` })}${button("Move down", "move-attachment", { id: attachment.id, quiet: true, extra: ` data-instance-id="${escapeAttr(attachment.instanceId)}" data-direction="down"${index === total - 1 ? " disabled" : ""}` })}${button("Archive", "archive-attachment", { id: attachment.id, quiet: true })}</div></article>`;
@@ -1226,7 +1252,7 @@ function attachmentCard(attachment, index, total) {
 function renderAttachments(instance) {
   const attachments = attachmentsForInstance(instance.id);
   const inbox = state.inboxFiles.filter((entry) => entry.status === "inbox");
-  const actions = `${inbox.length ? button("Choose from Inbox", "choose-inbox-files", { id: instance.id }) : ""}${button("Import from Computer", "import-attachments", { id: instance.id, primary: true })}`;
+  const actions = `${inbox.length ? button("Choose from Inbox", "choose-inbox-files", { id: instance.id }) : ""}${button("Import from Computer", "import-attachments", { id: instance.id, primary: true, extra: managedImportDisabledAttribute() })}`;
   return `<section class="section-block instance-attachments"><div class="section-heading"><div><h2>Attachments</h2></div><div>${actions}</div></div>${attachments.length ? `<div class="attachment-gallery">${attachments.map((attachment, index) => attachmentCard(attachment, index, attachments.length)).join("")}</div>` : '<div class="attachment-empty"><strong>No attachments</strong><p>Choose staged files from the Inbox or import files directly from your computer.</p></div>'}</section>`;
 }
 
@@ -1254,11 +1280,21 @@ function archivedFileRow(file, owned) {
 }
 
 function managedStoragePanel() {
-  const disabled = runtime.desktop ? "" : ' disabled title="Available in the installed desktop application."';
-  return `<section class="managed-storage" aria-labelledby="managed-storage-title">
+  const configuration = workspaceFilesConfiguration();
+  if (configuration.status === "unconfigured") {
+    return `<section class="managed-storage setup" aria-labelledby="managed-storage-title">
+      <div class="managed-storage-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.6 2h9.4v8.25a2.25 2.25 0 0 1-2.25 2.25H5.75a2.25 2.25 0 0 1-2.25-2.25V7.5Z"/><path d="M5 7.5V6.25A2.25 2.25 0 0 1 7.25 4h3.1l1.65 2h4.75A2.25 2.25 0 0 1 19 8.25V9"/></svg></div>
+      <div class="managed-storage-body"><h2 id="managed-storage-title">Choose a Workspace Files Folder</h2><p>Imported files enter its Inbox, then move into Template and Instance folders when attached. The folder remains visible in Explorer, where its files can be copied normally.</p><div class="managed-storage-location unconfigured"><span>Location</span><code data-workspace-files-path>No folder selected</code></div></div>
+      <div class="managed-storage-action">${button("Choose Folder", "choose-workspace-files-directory", { primary: true })}</div>
+    </section>`;
+  }
+  const configured = configuration.status === "configured";
+  const pathLabel = configured ? configuration.path : configuration.status === "loading" ? "Checking configuration…" : configuration.status === "error" ? "Location unavailable" : "Available in the installed application";
+  const disabled = configured ? "" : ' disabled title="Choose a Workspace Files folder first."';
+  return `<section class="managed-storage ${configuration.status}" aria-labelledby="managed-storage-title">
     <div class="managed-storage-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.6 2h9.4v8.25a2.25 2.25 0 0 1-2.25 2.25H5.75a2.25 2.25 0 0 1-2.25-2.25V7.5Z"/><path d="M5 7.5V6.25A2.25 2.25 0 0 1 7.25 4h3.1l1.65 2h4.75A2.25 2.25 0 0 1 19 8.25V9"/></svg></div>
-    <div class="managed-storage-body"><h2 id="managed-storage-title">Workspace Files</h2><p>Clade keeps imported copies here and leaves your originals untouched. Manage these copies from within Clade.</p><div class="managed-storage-location"><span>Location</span><code data-workspace-files-path aria-live="polite">${runtime.desktop ? "Loading location…" : "Available in the installed application"}</code>${button("Copy Path", "copy-text", { quiet: true, extra: ' data-storage-path-copy data-copy-value="" disabled' })}</div></div>
-    <div class="managed-storage-action">${button("Open Folder", "open-workspace-files", { extra: disabled })}</div>
+    <div class="managed-storage-body"><h2 id="managed-storage-title">Workspace Files</h2><p>Imported files enter this workspace’s Inbox. When attached, Clade stores them in Template and Instance folders. Open the folder in Explorer to inspect or copy the managed files.</p><div class="managed-storage-location"><span>Location</span><code data-workspace-files-path aria-live="polite" title="${escapeAttr(configuration.path || configuration.error || "")}">${escapeHtml(pathLabel)}</code>${button("Copy Path", "copy-text", { quiet: true, extra: ` data-storage-path-copy data-copy-value="${escapeAttr(configuration.path)}"${disabled}` })}</div></div>
+    <div class="managed-storage-action">${configured ? button("Change Folder", "choose-workspace-files-directory", { quiet: true }) : configuration.status === "error" ? button("Choose Folder", "choose-workspace-files-directory", { quiet: true }) : ""}${button("Open Folder", "open-workspace-files", { extra: disabled })}</div>
   </section>`;
 }
 
@@ -1269,34 +1305,43 @@ function renderFiles() {
   const archivedOwned = state.attachments.filter((entry) => entry.status === "archived").sort(archivedFileSort);
   const archived = [...archivedInbox.map((file) => ({ file, owned: false })), ...archivedOwned.map((file) => ({ file, owned: true }))]
     .sort((left, right) => archivedFileSort(left.file, right.file));
-  contentPanel.innerHTML = `${pageHeader("Files", { subtitle: "Files copied into and managed by this workspace", actions: button("Import to Inbox", "import-inbox-files", { primary: true }) })}
+  const importDisabled = managedImportDisabledAttribute();
+  contentPanel.innerHTML = `${pageHeader("Files", { subtitle: "Files copied into and managed by this workspace", actions: button("Import to Inbox", "import-inbox-files", { primary: true, extra: importDisabled }) })}
     ${managedStoragePanel()}
     <section class="file-lifecycle-summary"><div><strong>${inbox.length}</strong><span>Inbox</span></div><div><strong>${attached.length}</strong><span>Attached</span></div><div><strong>${archived.length}</strong><span>Archived</span></div></section>
-    <section class="files-section"><div class="section-heading"><h2>Inbox</h2></div>${inbox.length ? `<div class="file-card-grid">${inbox.map(inboxFileCard).join("")}</div>` : emptyState({ compact: true, title: "Inbox empty", body: "Import files here before deciding which Instance should own them.", action: button("Import to Inbox", "import-inbox-files", { primary: true }) })}</section>
+    <section class="files-section"><div class="section-heading"><h2>Inbox</h2></div>${inbox.length ? `<div class="file-card-grid">${inbox.map(inboxFileCard).join("")}</div>` : emptyState({ compact: true, title: "Inbox empty", body: "Import files here before deciding which Instance should own them.", action: button("Import to Inbox", "import-inbox-files", { primary: true, extra: importDisabled }) })}</section>
     <section class="files-section"><div class="section-heading"><h2>Attached</h2></div>${attached.length ? `<div class="managed-file-list">${attached.map(attachedFileRow).join("")}</div>` : '<p class="quiet-copy">No files are attached to an Instance.</p>'}</section>
     <section class="files-section"><div class="section-heading"><h2>Archive</h2></div>${archived.length ? `<div class="managed-file-list">${archived.map(({ file, owned }) => archivedFileRow(file, owned)).join("")}</div>` : '<p class="quiet-copy">The Archive is empty.</p>'}</section>`;
 }
 
 async function hydrateWorkspaceFilesLocation() {
-  const location = contentPanel.querySelector("[data-workspace-files-path]");
-  if (!location || !runtime.desktop) return;
-  const copy = contentPanel.querySelector("[data-storage-path-copy]");
+  if (!runtime.desktop) return;
   const workspaceId = state.workspace.id;
+  const descriptor = activeWorkspaceDescriptor(workspaceId);
+  if (descriptor && Object.hasOwn(descriptor, "filesDirectory")) return;
+  if (workspaceFilesConfigurationCache.has(workspaceId) || workspaceFilesHydrationPending.has(workspaceId)) return;
+  workspaceFilesHydrationPending.add(workspaceId);
   try {
     const path = String(await workspaceFilesPath(workspaceId) ?? "").trim();
-    if (!location.isConnected || state.workspace.id !== workspaceId) return;
-    if (!path) throw new Error("Clade did not return a managed-files location.");
-    location.textContent = path;
-    location.title = path;
-    if (copy) {
-      copy.dataset.copyValue = path;
-      copy.disabled = false;
-    }
+    workspaceFilesConfigurationCache.set(workspaceId, path ? { status: "configured", path } : { status: "unconfigured", path: "" });
   } catch (error) {
-    if (!location.isConnected || state.workspace.id !== workspaceId) return;
-    location.textContent = "Location unavailable";
-    location.title = error.message ?? String(error);
+    workspaceFilesConfigurationCache.set(workspaceId, { status: "error", path: "", error: error.message ?? String(error) });
+  } finally {
+    workspaceFilesHydrationPending.delete(workspaceId);
   }
+  if (state.workspace.id === workspaceId) render();
+}
+
+function openWorkspaceFilesSetupPrompt() {
+  if (!runtime.desktop || workspaceFilesReady()) return;
+  showModal(`${modalHeader("Choose a Workspace Files Folder", "Clade needs one user-selected folder for each workspace before files can be imported.")}<div class="workspace-files-prompt"><div class="managed-storage-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.6 2h9.4v8.25a2.25 2.25 0 0 1-2.25 2.25H5.75a2.25 2.25 0 0 1-2.25-2.25V7.5Z"/><path d="M5 7.5V6.25A2.25 2.25 0 0 1 7.25 4h3.1l1.65 2h4.75A2.25 2.25 0 0 1 19 8.25V9"/></svg></div><div><h3>Your files remain ordinary files</h3><p>Imports begin in the Inbox and move into Template and Instance folders when attached. You can open the selected folder in Explorer and copy its contents whenever you wish.</p></div></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">Not Now</button>${button("Choose Folder", "choose-workspace-files-directory", { primary: true })}</div>`, { label: "Set up Workspace Files" });
+}
+
+function maybePromptWorkspaceFilesSetup() {
+  const workspaceId = state.workspace.id;
+  if (!runtime.desktop || !runtime.ready || runtime.error || !modalLayer.hidden || workspaceFilesConfiguration().status !== "unconfigured" || workspaceFilesSetupPrompted.has(workspaceId)) return;
+  workspaceFilesSetupPrompted.add(workspaceId);
+  openWorkspaceFilesSetupPrompt();
 }
 
 async function hydrateAttachmentPreviews() {
@@ -1516,7 +1561,7 @@ function openWorkspaceManager() {
 }
 
 function openCreateWorkspaceForm() {
-  showModal(`${modalHeader("New Workspace", "Create a completely empty system that shares no data with any other workspace.")}<form class="modal-form" data-form="create-workspace">${formField("Workspace name", '<input name="name" required autocomplete="off" autofocus placeholder="Name this workspace">', "The new workspace starts with 0 Templates, 0 Fields, and 0 Instances.")}<div class="isolation-note"><p><strong>Discrete by design</strong><small>Its database, schema, records, and history remain separate.</small></p></div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Create Empty Workspace</button></div></form>`, { label: "Create workspace" });
+  showModal(`${modalHeader("New Workspace", "Create a completely empty system that shares no data with any other workspace.")}<form class="modal-form" data-form="create-workspace">${formField("Workspace name", '<input name="name" required autocomplete="off" autofocus placeholder="Name this workspace">', "The new workspace starts with 0 Templates, 0 Fields, and 0 Instances.")}<div class="isolation-note"><p><strong>Discrete by design</strong><small>Its database, schema, records, and history remain separate.</small></p></div><div class="workspace-files-form-note"><strong>Choose its Files folder next</strong><p>After you continue, Clade will ask where this workspace should keep imported files. Closing the folder chooser cancels creation without leaving a partial workspace.</p></div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Choose Folder and Create</button></div></form>`, { label: "Create workspace" });
 }
 
 function openRenameWorkspaceForm(workspaceId) {
@@ -1530,6 +1575,11 @@ async function applyWorkspaceLifecycle(action, success) {
   setBusy(true, "Updating workspace");
   try {
     const result = await action();
+    if (result == null || result.cancelled === true) {
+      toast("No workspace changes were made.", "warning");
+      return;
+    }
+    if (!result.state || !result.catalog) throw new WorkspaceError("Clade received an incomplete workspace response.");
     state = normalizeWorkspaceState(result.state);
     workspaceCatalog = normalizedWorkspaceCatalog(result.catalog);
     auditReport = null;
@@ -1543,6 +1593,38 @@ async function applyWorkspaceLifecycle(action, success) {
     }
   } catch (error) {
     toast(error.message ?? String(error), "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function configureWorkspaceFilesDirectory() {
+  if (busy) return;
+  if (!runtime.desktop) {
+    toast("Workspace Files setup is available in the installed desktop application.", "error");
+    return;
+  }
+  const workspaceId = state.workspace.id;
+  setBusy(true, "Choosing Workspace Files folder");
+  try {
+    const result = await chooseWorkspaceFilesDirectory(workspaceId);
+    if (result == null || result.cancelled === true) {
+      toast("Folder selection cancelled. Nothing was changed.", "warning");
+      return;
+    }
+    if (!result.state || !result.catalog) throw new WorkspaceError("Clade received an incomplete Workspace Files response.");
+    state = normalizeWorkspaceState(result.state);
+    workspaceCatalog = normalizedWorkspaceCatalog(result.catalog);
+    workspaceFilesConfigurationCache.delete(workspaceId);
+    if (!modalLayer.hidden) closeModal({ restoreFocus: false });
+    render();
+    toast("Workspace Files folder updated.");
+    for (const warning of result.warnings ?? []) {
+      toast(typeof warning === "string" ? warning : warning.message ?? String(warning), "warning");
+    }
+  } catch (error) {
+    toast(error.message ?? String(error), "error");
+    if (/revision|conflict|workspace|changed/i.test(error.message ?? "")) await refreshFromRepository();
   } finally {
     setBusy(false);
   }
@@ -1639,7 +1721,7 @@ function render({ focusHeading = false } = {}) {
   renderInspectorForRoute();
   requestAnimationFrame(() => {
     if (focusHeading || !restoreFocusTarget(focusTarget)) (contentPanel.querySelector("h1") ?? contentPanel)?.focus({ preventScroll: true });
-    hydrateWorkspaceFilesLocation();
+    void hydrateWorkspaceFilesLocation().finally(maybePromptWorkspaceFilesSetup);
     hydrateAttachmentPreviews();
   });
 }
@@ -2166,7 +2248,9 @@ async function handleAction(target) {
     dismissGraphSearch();
     return;
   }
+  if (action === "choose-workspace-files-directory") return configureWorkspaceFilesDirectory();
   if (action === "import-inbox-files") {
+    if (!workspaceFilesReady()) { openWorkspaceFilesSetupPrompt(); return; }
     const beforeCount = state.inboxFiles.length;
     return applyInboxChange(
       (workspaceId, revision) => importInboxFiles(workspaceId, revision),
@@ -2175,6 +2259,7 @@ async function handleAction(target) {
   }
   if (action === "open-workspace-files") {
     if (!runtime.desktop) { toast("This file action is available in the installed desktop application.", "error"); return; }
+    if (!workspaceFilesReady()) { openWorkspaceFilesSetupPrompt(); return; }
     try {
       await openWorkspaceFiles(state.workspace.id);
     } catch (error) {
@@ -2199,6 +2284,7 @@ async function handleAction(target) {
     return;
   }
   if (action === "import-attachments") {
+    if (!workspaceFilesReady()) { openWorkspaceFilesSetupPrompt(); return; }
     const beforeCount = state.attachments.length;
     return applyAttachmentChange(
       (revision) => importAttachments(id, revision),

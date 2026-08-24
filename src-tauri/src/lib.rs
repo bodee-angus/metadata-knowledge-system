@@ -34,6 +34,19 @@ fn pick_managed_files(window: &WebviewWindow) -> Result<Vec<PathBuf>, String> {
         .collect()
 }
 
+fn pick_workspace_files_directory(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
+    window
+        .dialog()
+        .file()
+        .blocking_pick_folder()
+        .map(|path| {
+            path.into_path().map_err(|error| {
+                format!("The selected native folder path is unavailable: {error}")
+            })
+        })
+        .transpose()
+}
+
 #[tauri::command]
 fn get_workspace_state(state: State<'_, AppState>) -> Result<WorkspaceState, String> {
     let manager = state.manager.lock().map_err(|_| lock_error())?;
@@ -47,12 +60,47 @@ fn list_workspaces(state: State<'_, AppState>) -> Result<WorkspaceCatalog, Strin
 }
 
 #[tauri::command(rename_all = "camelCase")]
-fn create_workspace(
+async fn create_workspace(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     name: String,
-) -> Result<WorkspaceLifecycleResult, String> {
+) -> Result<Option<WorkspaceLifecycleResult>, String> {
+    {
+        let manager = state.manager.lock().map_err(|_| lock_error())?;
+        manager
+            .validate_new_workspace_name(&name)
+            .map_err(|error| error.to_string())?;
+    }
+    let Some(path) = pick_workspace_files_directory(&window)? else {
+        return Ok(None);
+    };
     let mut manager = state.manager.lock().map_err(|_| lock_error())?;
-    manager.create_workspace(&name).map_err(|error| error.to_string())
+    let result = manager
+        .create_workspace_with_files_root(&name, path)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(result))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn choose_workspace_files_directory(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    expected_workspace_id: String,
+) -> Result<Option<WorkspaceLifecycleResult>, String> {
+    {
+        let manager = state.manager.lock().map_err(|_| lock_error())?;
+        manager
+            .validate_active_workspace_id(&expected_workspace_id)
+            .map_err(|error| error.to_string())?;
+    }
+    let Some(path) = pick_workspace_files_directory(&window)? else {
+        return Ok(None);
+    };
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    let result = manager
+        .configure_workspace_files_directory(&expected_workspace_id, path)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(result))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -157,6 +205,9 @@ async fn import_attachments(
         manager
             .get_workspace_state_for_context(&workspace_id, expected_revision)
             .map_err(|error| error.to_string())?;
+        manager
+            .require_configured_files_directory(&workspace_id)
+            .map_err(|error| error.to_string())?;
         workspace_id
     };
     let paths = pick_managed_files(&window)?;
@@ -182,6 +233,14 @@ async fn import_inbox_files(
     expected_workspace_id:String,
     expected_revision:i64,
 )->Result<WorkspaceState,String>{
+    {
+        let manager=state.manager.lock().map_err(|_|lock_error())?;
+        manager.get_workspace_state_for_context(
+            &expected_workspace_id,expected_revision
+        ).map_err(|error|error.to_string())?;
+        manager.require_configured_files_directory(&expected_workspace_id)
+            .map_err(|error|error.to_string())?;
+    }
     let paths=pick_managed_files(&window)?;
     let mut manager=state.manager.lock().map_err(|_|lock_error())?;
     if paths.is_empty(){
@@ -248,12 +307,14 @@ fn permanently_delete_inbox_file(
 
 #[tauri::command(rename_all = "camelCase")]
 fn inbox_file_path(
-    state:State<'_,AppState>,file_id:String,expected_workspace_id:String,
+    window:WebviewWindow,state:State<'_,AppState>,file_id:String,expected_workspace_id:String,
 )->Result<String,String>{
     let manager=state.manager.lock().map_err(|_|lock_error())?;
-    manager.inbox_file_path(&file_id,&expected_workspace_id)
-        .map(|path|path.to_string_lossy().into_owned())
-        .map_err(|error|error.to_string())
+    let path=manager.inbox_file_path(&file_id,&expected_workspace_id)
+        .map_err(|error|error.to_string())?;
+    window.app_handle().asset_protocol_scope().allow_file(&path)
+        .map_err(|error|format!("Could not allow preview access to the managed file: {error}"))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -345,14 +406,17 @@ fn permanently_delete_attachment(
 
 #[tauri::command(rename_all = "camelCase")]
 fn attachment_file_path(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     attachment_id: String,
 ) -> Result<String, String> {
     let manager = state.manager.lock().map_err(|_| lock_error())?;
-    manager
+    let path=manager
         .attachment_file_path(&attachment_id)
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    window.app_handle().asset_protocol_scope().allow_file(&path)
+        .map_err(|error|format!("Could not allow preview access to the managed file: {error}"))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -390,6 +454,7 @@ pub fn run() {
             get_workspace_state,
             list_workspaces,
             create_workspace,
+            choose_workspace_files_directory,
             open_workspace,
             rename_workspace,
             preview_delete_workspace,

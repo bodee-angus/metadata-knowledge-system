@@ -54,7 +54,7 @@ test("route focus, skip navigation, tree orientation, and current-page state are
 
 test("refined surfaces are readable, calm, and keep actions discoverable", () => {
   assert.match(styles, /body \{[^}]*font-size: 15px;[^}]*line-height: 1\.45/);
-  assert.match(styles, /\.stat-grid \{[^}]*gap: 0;[^}]*border-top:/);
+  assert.match(styles, /\.stat-grid \{[^}]*gap: 0;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: var\(--collection-radius\)/);
   assert.doesNotMatch(styles, /\.stat-card:hover \{[^}]*transform:/);
   assert.doesNotMatch(styles, /\.object-card:hover \{[^}]*box-shadow:/);
   assert.match(styles, /\.value-edit-button \{[^}]*opacity: \.55/);

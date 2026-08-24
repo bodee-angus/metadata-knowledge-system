@@ -4,7 +4,7 @@
 
 Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.6.4 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
+Version 0.6.5 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
 
 ## Current stack
 
@@ -12,15 +12,17 @@ Version 0.6.4 does not bundle or import the user's Snapshot, Templates, Fields, 
 - The renderer is plain HTML, CSS, and JavaScript.
 - Rust owns the privileged command boundary, workspace lifecycle, native file selection, managed attachment storage, Windows shell integration, and SQLite access.
 - SQLite is the metadata source of truth within each workspace.
-- Each workspace has one managed file directory beside its database, containing Inbox, active attachment, Archive, and deletion-staging areas.
-- A small JSON catalog stores only workspace IDs and the active workspace ID.
+- Each workspace may configure one user-selected external Workspace Files root containing its readable Inbox, active attachment, Archive, and private transaction-staging areas.
+- A small JSON catalog stores workspace IDs, the active workspace ID, and each configured Workspace Files root. Domain metadata remains in SQLite.
 - The browser preview uses one isolated in-memory adapter and is never represented as persistent.
 
 ## Visual and interaction system
 
-The 0.6.4 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+The 0.6.5 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
 
-The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata—stable identity, timestamps, governance, completion, and relationship counts—and disappears when the current route has nothing useful to inspect. At narrower supported widths it becomes an overlay drawer instead of being removed. Its application-wide collapsed state is stored as a presentation preference.
+Major collection shells share a 14-pixel radius token and a complete boundary. Table headers and rows are clipped by that outer shell, so Field Registry, Instances, Bases, lists, cards, hierarchy canvases, managed-file lists, fact grids, and related collection surfaces do not expose sharp outer corners. A table nested inside an already rounded parent can remain borderless to avoid a doubled frame.
+
+The right rail is a collapsible Inspector, not a second content canvas. It displays concise secondary metadata such as stable identity, timestamps, governance, completion, and relationship counts, and disappears when the current route has nothing useful to inspect. At narrower supported widths it becomes an overlay drawer instead of being removed. Its application-wide collapsed state is stored as a presentation preference.
 
 Asynchronous renderer operations expose a shared progress state and suppress duplicate commits. Startup failures render a persistent, retryable error surface without replacing the unread workspace with an apparently empty one. Route navigation moves focus to the new heading, while in-place refreshes attempt to preserve the user's control-level context.
 
@@ -69,14 +71,13 @@ The installed application stores its catalog and managed data under:
 ```text
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspace-catalog.json
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\workspace_<32-hex-character-id>.sqlite3
-%APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\workspace_<32-hex-character-id>.attachments\
 ```
 
-The catalog contains a schema version, one active workspace ID, and an ordered list of registered workspace IDs. Names, summaries, and revisions are read from the workspace databases, so the catalog cannot become an alternate source of truth for domain metadata.
+The catalog contains a schema version, one active workspace ID, an ordered list of registered workspace IDs, and an optional validated Workspace Files root for each workspace. Names, summaries, revisions, and file records are read from the workspace databases, so the catalog cannot become an alternate source of truth for domain metadata. A pre-0.6.5 `workspace_<id>.attachments` directory may remain beside a database as a retained migration backup.
 
-Workspace IDs are opaque, immutable identities. A filesystem path is derived only after validating the exact `workspace_` plus 32 hexadecimal-character format. Editable display names—including names containing spaces, slashes, dots, or other filename-sensitive characters—never participate in a path.
+Workspace IDs are opaque, immutable identities. An internal database path is derived only after validating the exact `workspace_` plus 32 hexadecimal-character format. Editable display names, including names containing spaces, slashes, dots, or other filename-sensitive characters, never determine those private paths.
 
-Each workspace owns a distinct SQLite connection and attachment root. Its Templates, Fields, Instances, values, Links, attachments, revisions, and audit entries cannot be queried, linked, or shared from another workspace. Switching persists the active ID, opens the selected database, verifies that the database's internal ID matches the catalog ID, reconciles its managed files, and then replaces the active repository. No former workspace remains attached.
+Each workspace owns a distinct SQLite connection and selected Workspace Files root. Its Templates, Fields, Instances, values, Links, attachments, revisions, and audit entries cannot be queried, linked, or shared from another workspace. A candidate root is rejected when it contains or is contained by Clade's private application-data storage, or when it contains or is contained by another workspace's configured root. Switching persists the active ID, opens the selected database, verifies that the database's internal ID matches the catalog ID, attempts managed-file reconciliation, and then replaces the active repository. No former workspace remains attached. If an external or cloud-backed root is temporarily unavailable, metadata startup still succeeds and file commands report that the root is unavailable.
 
 Create, open, and rename return both the refreshed catalog and active workspace state. The renderer overlays the active descriptor with the latest canonical name, revision, counts, and attachment totals after ordinary commits, so the workspace manager cannot show a stale summary.
 
@@ -89,11 +90,11 @@ Workspace deletion is a governed application-level operation:
 3. Block deletion of the active workspace.
 4. Block deletion of the final workspace.
 5. Require the previewed revision and exact workspace ID as confirmation.
-6. Stage the complete SQLite database family (`.sqlite3`, `-wal`, and `-shm`) and the matching managed attachment directory.
+6. Stage the complete SQLite database family (`.sqlite3`, `-wal`, and `-shm`). If the workspace never configured an external root, also stage its active private legacy attachment directory.
 7. Atomically persist the catalog without the workspace.
-8. Remove staged metadata and files only after the catalog commit.
+8. Remove staged private metadata only after the catalog commit.
 
-Startup reconciliation covers both crash boundaries. If the catalog still references staged data, the database family and attachment directory are restored. If the catalog no longer references them, staged data is removed. Deletion never resolves a target from a display name or arbitrary path.
+Startup reconciliation covers both crash boundaries. If the catalog still references staged private data, the database family and any staged active legacy directory are restored. If the catalog no longer references them, staged private data is removed. Deletion never resolves a target from a display name or arbitrary path. The user-selected external Workspace Files root, and any legacy internal migration backup retained after that root was configured, are outside the deletion staging protocol and are never deleted with the workspace.
 
 ## Schema v4 migration and rollback backup
 
@@ -225,7 +226,36 @@ An Instance belongs to one Template by ID. The editor derives Fields from the ef
 
 Every Instance can own zero or more attachments. There is no separate wrapper class: adding the first file gives an ordinary Instance managed file content without changing its Template identity.
 
-The workspace-level Files Inbox is an unowned staging area analogous to the former To Sort folder. The native Windows picker copies external files into `inbox` storage without modifying the originals. An Inbox file can be opened, revealed, archived, or atomically claimed by exactly one existing or newly created Instance. Claiming preserves its immutable file ID, removes it from Inbox, and creates the attachment ownership record in the same governed operation. It is never offered as attachable again.
+Each workspace has an optional `filesDirectory` in its catalog descriptor. On the first desktop bootstrap with no configured directory, the renderer opens an explanatory setup prompt with **Choose Folder** and **Not Now**. It does not open the native operating-system picker until the user chooses the setup action. New workspace creation presents the same explanation, then asks for a directory as part of the backend creation flow. Cancelling either native picker returns no lifecycle result and leaves the current workspace and catalog unchanged.
+
+An unconfigured workspace remains available for metadata work, but all direct import entry points are disabled or route back to the explanatory setup prompt. The backend also rejects imports without a configured root. Existing managed-file open, reveal, archive, and restore commands remain record-governed. After configuration, the Files page exposes the current path with **Copy Path**, **Open Folder**, and **Change Folder**.
+
+The selected root uses this external layout:
+
+```text
+<Workspace Files root>\
+  Inbox\
+    File name [stable-file-id].ext
+  Templates\
+    Root Template [stable-template-id]\
+      Child Template [stable-template-id]\
+        Instances\
+          Instance name [stable-instance-id]\
+            File name [stable-file-id].ext
+  Archive\
+    Inbox\
+    Templates\
+      <the same Template lineage and Instance structure>\
+  .clade\
+    workspace.json
+    importing\
+    deleting\
+    recovery\
+```
+
+Every visible Template, Instance, and file segment combines a sanitised readable name with its full stable ID in brackets. The ID suffix prevents collisions between equal names, case variants, Unicode variants, and renames. File extensions are preserved. Windows-unsafe characters are replaced, whitespace is collapsed, and long display portions are bounded without changing identity. The `.clade` directory and its marker and transaction subdirectories are private implementation details.
+
+The workspace-level Files Inbox is an unowned staging area analogous to the former To Sort folder. The native Windows picker copies external files into the selected root's `Inbox` without modifying the originals. An Inbox file can be opened, revealed, archived, or atomically claimed by exactly one existing or newly created Instance. Claiming preserves its immutable file ID, moves it into the owner's readable Template lineage, removes it from Inbox, and creates the attachment ownership record in the same governed operation. It is never offered as attachable again.
 
 Direct Computer-to-Instance import follows this lifecycle:
 
@@ -233,7 +263,7 @@ Direct Computer-to-Instance import follows this lifecycle:
 2. Validate the expected revision and owning Instance.
 3. Copy each selected regular file into isolated staging while calculating byte length and SHA-256.
 4. Assign a stable Attachment ID and managed filename; preserve the original display filename.
-5. Publish the bytes into that workspace's `active` attachment directory.
+5. Publish the bytes into the owning Instance's readable `Templates/<lineage>/Instances/<instance>` directory.
 6. Insert every attachment record for the one owner in one SQLite transaction and audit the batch.
 7. Roll back copied bytes if the metadata transaction fails.
 
@@ -241,11 +271,19 @@ A managed attachment has exactly one immutable owner and is never exposed as a s
 
 Images, PDFs, audio, and video receive inline Instance-page renderers through a scoped Tauri asset URL. Unsupported types receive a fallback card. **Open** delegates to the Windows default application. **Show in Explorer** passes Explorer a separate selection switch and native file path so it selects the managed copy even when the path contains spaces. The renderer never supplies a raw filesystem target; Rust resolves and validates the stable file record inside the active workspace root first.
 
-The Files page exposes the active workspace's validated managed root as local presentation data, with Copy Path and Open Folder controls. The path is obtained through an active-workspace-governed command and is never stored in WorkspaceState, audit history, or exports. Editable workspace names and original filenames never determine physical paths. Opaque stored names remain necessary for collision, reserved-name, case, Unicode, and traversal safety.
+The Files page obtains the active workspace's validated root through an active-workspace-governed command. The catalog path is exposed to the renderer only through the workspace descriptor and is not part of WorkspaceState, audit history, or exports. Rust resolves every file operation from the active stable record and expected readable path, then validates containment before disclosing or opening it.
 
-Archiving moves both metadata status and bytes from `active` to `archive`, with rollback if the coupled operation fails. Restore performs the reverse move. Permanent deletion is permitted only from Archive, stages the bytes, deletes metadata transactionally, and completes physical removal after commit. Startup reconciliation restores or finishes interrupted imports, state moves, and deletions without inventing records. Unknown managed files move to recovery rather than being silently adopted or discarded.
+Archiving moves both metadata status and bytes into `Archive`, preserving the Template lineage and owner, with rollback if the coupled operation fails. Restore performs the reverse move. Permanent deletion is permitted only from Archive, stages the bytes under `.clade`, deletes metadata transactionally, and completes physical removal after commit. Startup reconciliation restores or finishes interrupted imports, state moves, and deletions without inventing records.
 
-An Instance cannot be deleted while any active or archived attachment references it. A whole-workspace deletion includes the attachment root in the governed deletion protocol.
+Users may copy a managed file out of the hierarchy in Explorer. They should not rename, move, or delete Clade-managed entries in place because the database governs their expected stable-ID paths. Unknown user-created files and directories in the selected root are ignored rather than imported, adopted, moved, or deleted.
+
+Changing the selected root runs a copy-first migration. Clade copies every recorded Inbox file and attachment to its expected readable destination, verifies the recorded byte length and SHA-256, rolls back newly created destination files if verification fails, and persists the new root only after the complete copy succeeds. The prior root is retained. Selecting a root for a legacy workspace applies the same process to its private internal `.attachments` storage, which remains as a rollback backup after activation.
+
+A selected root can be a local directory or a directory managed by a user's cloud provider, including iCloud Drive for Windows. Clade does not provide a sync engine, multi-writer coordination, or conflict resolution. The provider may synchronize the ordinary hierarchy, while each workspace's SQLite metadata remains in Clade's local application data. A temporarily missing external root does not block metadata startup. File commands fail clearly until the root is restored or changed.
+
+Root validation requires a real directory that is empty or already marked for the same workspace. Roots cannot contain or be contained by Clade's application-data workspace directory, and roots for different workspaces cannot contain or overlap one another. Symlink and traversal checks preserve the containment boundary.
+
+An Instance cannot be deleted while any active or archived attachment references it. Whole-workspace deletion removes the local catalog registration and private metadata database, but deliberately leaves the external Workspace Files root and every remaining byte in place.
 
 ## Navigation
 
@@ -296,21 +334,21 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.6.4. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
+Snapshot import is deliberately absent from 0.6.5. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.6.4 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.6.5 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.6.4 does not provide:
+Version 0.6.5 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;
 - saved custom Base filters, user-defined grouping, or layout configurations;
 - committed-operation undo;
-- cloud sync, external-file sync, multi-user editing, or multi-window subscriptions;
+- Clade-provided cloud sync or conflict resolution, multi-user editing, or multi-window subscriptions; a Workspace Files root may still live in a user-managed cloud or iCloud Drive folder;
 - workspace duplicate, archive, export, or restore UI;
 - automatic backup scheduling or recovery-verification UI;
 - automatic updates or code signing.

@@ -11,7 +11,7 @@ test("Files makes its workspace-scoped managed directory visible and accessible"
   assert.match(desktop, /export function openWorkspaceFiles\(expectedWorkspaceId\)[\s\S]*invoke\("open_workspace_files", \{ expectedWorkspaceId \}\)/);
   assert.match(application, /function managedStoragePanel\(\)/);
   assert.match(application, />Workspace Files</);
-  assert.match(application, /leaves your originals untouched\. Manage these copies from within Clade\./);
+  assert.match(application, /Imported files enter this workspace’s Inbox\.[\s\S]*Template and Instance folders\.[\s\S]*copy the managed files\./);
   assert.match(application, /data-workspace-files-path/);
   assert.match(application, /button\("Open Folder", "open-workspace-files"/);
   assert.match(application, /await openWorkspaceFiles\(state\.workspace\.id\)/);
@@ -20,7 +20,7 @@ test("Files makes its workspace-scoped managed directory visible and accessible"
 test("the managed location is hydrated, selectable, and copyable without exposing it as domain data", () => {
   assert.match(application, /function hydrateWorkspaceFilesLocation\(\)/);
   assert.match(application, /await workspaceFilesPath\(workspaceId\)/);
-  assert.match(application, /copy\.dataset\.copyValue = path/);
+  assert.match(application, /data-storage-path-copy data-copy-value="\$\{escapeAttr\(configuration\.path\)\}"/);
   assert.match(styles, /\.managed-storage-location code \{[^}]*text-overflow: ellipsis[^}]*user-select: text[^}]*white-space: nowrap/);
   assert.match(styles, /\.managed-storage \{[^}]*grid-template-columns: 42px minmax\(0, 1fr\) auto/);
 });

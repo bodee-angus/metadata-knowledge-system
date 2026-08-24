@@ -15,7 +15,7 @@ test("all package surfaces publish the same application version", async () => {
   const cargoLock = await readFile(new URL("../src-tauri/Cargo.lock", import.meta.url), "utf8");
   const tauriConfig = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
 
-  assert.equal(packageJson.version, "0.6.4");
+  assert.equal(packageJson.version, "0.6.5");
   assert.equal(packageLock.version, packageJson.version);
   assert.equal(packageLock.packages[""].version, packageJson.version);
   assert.match(cargoManifest, new RegExp(`^version = "${packageJson.version.replaceAll(".", "\\.")}"$`, "m"));
@@ -46,7 +46,10 @@ test("the locked Windows artifact is self-describing", async () => {
   assert.match(workflow, /Product: Clade/);
   assert.match(workflow, /Workspace catalog: workspace-catalog\.json/);
   assert.match(workflow, /Workspace databases: workspaces\/<opaque-workspace-id>\.sqlite3/);
-  assert.match(workflow, /Managed files: workspaces\/<opaque-workspace-id>\.attachments/);
+  assert.match(workflow, /Workspace Files root: user-selected per workspace; imports blocked until configured/);
+  assert.match(workflow, /Workspace Files hierarchy: Inbox; Templates\/<lineage>\/Instances\/<instance>; Archive; stable-ID suffixes/);
+  assert.match(workflow, /Workspace deletion removes selected external Workspace Files root: false/);
+  assert.match(workflow, /cohesive 14px rounded collection shells/);
   assert.match(workflow, /Fresh or newly created workspace content: 0 Templates; 0 Fields; 0 Instances/);
   assert.match(workflow, /Legacy 0\.3 workspace: copied into one isolated catalog workspace when present/);
   assert.match(workflow, /Legacy 0\.3 rollback backup retained byte-for-byte when present: metadata-knowledge-system-v3\.sqlite3/);

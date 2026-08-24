@@ -25,6 +25,11 @@ export function createWorkspace(name) {
   return invoke("create_workspace", { name });
 }
 
+/** Lets the user choose or replace the active workspace's visible Files directory. */
+export function chooseWorkspaceFilesDirectory(expectedWorkspaceId) {
+  return invoke("choose_workspace_files_directory", { expectedWorkspaceId });
+}
+
 /** Opens a workspace by stable ID and persists it as the active workspace. */
 export function openWorkspace(workspaceId) {
   return invoke("open_workspace", { workspaceId });

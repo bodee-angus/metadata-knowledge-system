@@ -2,18 +2,20 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.6.4
+## Version 0.6.5
 
-Version 0.6.4 refines navigation, collection layout, graph focus, and inbound relationship presentation while preserving the complete 0.6 feature set:
+Version 0.6.5 adds user-selected Workspace Files roots and rounds the application's collection surfaces consistently while preserving the complete 0.6 feature set:
 
 - plain section headings throughout the application, without inline helper or exponent-style text;
 - click-to-centre Graph selection that reorients the 3D view around the chosen node;
 - immediate, stable Template-tree reconstruction after a successful Template deletion;
 - full-height Field Registry and global Instances tables that use the page's available vertical space instead of an arbitrary inner scroll box;
 - separate embedded inbound Bases for each exact source Template, without a pseudo-hierarchy inside a combined panel;
-- an explicit **Workspace Files** location on the Files page, with Copy Path and Open Folder controls;
+- one user-selected **Workspace Files** root per workspace, with a first-run explanation, native folder selection, and Copy Path and Open Folder controls;
+- a readable `Inbox`, `Templates/<lineage>/Instances/<instance>`, and `Archive` hierarchy whose stable-ID suffixes keep equal names collision-safe;
+- verified root changes and legacy-file migration that retain the prior folder as a backup, plus isolation rules that reject application-data and cross-workspace overlap;
 - corrected Windows Explorer selection for managed file paths containing spaces, while retaining collision-safe physical filenames and workspace isolation;
-- a more restrained Apple-inspired interface with larger body text, connected summary and collection surfaces, light and dark themes, and a configurable contrast-safe accent colour;
+- a more restrained Apple-inspired interface with larger body text, cohesive 14-pixel rounded collection shells, light and dark themes, and a configurable contrast-safe accent colour;
 - icon-free name editing by double-click, automatic save when focus leaves the editor, and F2 keyboard access;
 - completion that treats an empty Field contract as complete and otherwise requires every Field value;
 - continuously rendered force-directed Graph motion, readable node labels, short strong links, strong repulsion, and direct node dragging;
@@ -67,7 +69,7 @@ The application provides:
 - impact review and confirmation for structural and destructive changes;
 - transactional SQLite persistence, referential restrictions, integrity checks, managed file storage, and audit history.
 
-“Live” means every successful operation refreshes every relevant view in the active application window from the same canonical workspace database. It does not mean cloud synchronization, external-file synchronization, multi-user editing, or a second-window change subscription.
+“Live” means every successful operation refreshes every relevant view in the active application window from the same canonical workspace database. It does not mean Clade-provided cloud synchronization or conflict resolution, multi-user editing, or a second-window change subscription.
 
 ## Templates, Fields, Links, and completion
 
@@ -90,7 +92,7 @@ A Base is a live projection identified by a Template ID. It includes Instances g
 - each group contains only Instances of that exact Template;
 - empty branches are omitted, while an otherwise empty intermediate ancestor remains when it contains a nonempty descendant;
 - rows inside each exact group are sorted by creation time, newest first, with a stable-ID tie-breaker;
-- columns are the selected Template's complete effective contract—its inherited and directly introduced Fields—so descendant-only Fields do not leak into the parent Base.
+- columns are the selected Template's complete effective contract, including its inherited and directly introduced Fields, so descendant-only Fields do not leak into the parent Base.
 
 The global **Instances** destination applies the same pruning, exact-Template grouping, retained-intermediate-ancestor, and newest-first rules across every populated root branch in the workspace. Because unrelated root branches do not share one Field contract, this workspace-wide view uses universal columns: **Instance**, **Exact Template**, **Completion**, **Created**, and **Edited**. Dedicated Template Bases remain the place for effective Field columns and typed cell editing. Like the Field Registry, the collection fills the available page height and leaves vertical scrolling to the page.
 
@@ -100,7 +102,35 @@ When an Instance is the actual target of one or more Link values, its detail pag
 
 ## Files and managed attachments
 
-The Files workspace restores the former To Sort concept as a governed Inbox. Import uses Tauri's native Windows multi-file picker, without a PowerShell or console intermediary, and copies each selected file into the active workspace's managed storage while leaving the original untouched. The Files page displays the exact workspace storage path and can open that directory directly. Its contents remain Clade-managed and should be moved, archived, or deleted through Clade.
+Each workspace uses one user-selected **Workspace Files** root. On the first desktop launch of an unconfigured workspace, Clade explains what it will create and offers **Choose Folder** or **Not Now** before opening a native folder picker. New workspace creation presents the same explanation as part of its creation flow. Metadata remains available if setup is postponed, but **Import to Inbox** and **Import from Computer** remain blocked until a root is configured.
+
+The visible hierarchy is designed to remain understandable in File Explorer:
+
+```text
+<Workspace Files root>\
+  Inbox\
+    File name [stable-file-id].ext
+  Templates\
+    Root Template [stable-template-id]\
+      Child Template [stable-template-id]\
+        Instances\
+          Instance name [stable-instance-id]\
+            File name [stable-file-id].ext
+  Archive\
+    Inbox\
+    Templates\
+      <the same lineage and Instance structure>\
+```
+
+Readable names are sanitised for Windows, while full stable IDs in bracketed suffixes prevent collisions between objects with equal names. Original file extensions are retained. Clade also reserves a private `.clade` directory for its workspace marker and transaction staging.
+
+The Files workspace restores the former To Sort concept as a governed Inbox. Import uses Tauri's native Windows multi-file picker, without a PowerShell or console intermediary, and copies each selected file into the active workspace's selected root while leaving the original untouched. The Files page displays that exact path and provides **Copy Path**, **Open Folder**, and **Change Folder** controls.
+
+A Workspace Files root may be local or inside a user-managed cloud-synchronised directory, including iCloud Drive for Windows. Clade does not implement cloud sync or conflict resolution, so use one active Clade writer and let the selected storage provider synchronize ordinary files. Users may copy managed files elsewhere from Explorer, but should not rename, move, or delete Clade-managed entries outside Clade. Unrelated user-created files in the root are ignored rather than silently adopted.
+
+Changing the root copies every recorded Inbox file and attachment, verifies file size and SHA-256, and commits the new path only after verification succeeds. The prior folder is retained. Choosing a root for a workspace with legacy internal storage follows the same copy-and-verify process and retains the internal folder as a rollback backup. A missing or temporarily offline selected root does not prevent the metadata database from opening; file actions report that the root is unavailable until it is restored or changed.
+
+Clade rejects any selected root that overlaps its private application-data storage or another workspace's selected root, including parent and child overlap. Deleting a workspace removes its local metadata registration and database but never deletes its selected external Workspace Files root.
 
 An Inbox file is unowned and may be opened, revealed in File Explorer, archived, attached to an existing Instance, or used while creating a new wrapper Instance. Claiming it is atomic: the same immutable file ID moves from Inbox to the chosen Instance and cannot then be offered to another Instance.
 
@@ -127,18 +157,21 @@ Workspace display names are editable, but storage never depends on those names. 
 ```text
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspace-catalog.json
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\<opaque-workspace-id>.sqlite3
-%APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\<opaque-workspace-id>.attachments\
 ```
 
-Each workspace owns a separate SQLite database, attachment directory, revision history, Templates, Fields, Instances, values, and Links. Switching replaces the active repository; it never merges or shares records or files.
+The catalog records each workspace's selected Workspace Files root. A pre-0.6.5 `<opaque-workspace-id>.attachments` directory may remain beside the database as a retained migration backup, but it is not the configured root after migration.
 
-Deleting a workspace is blocked when it is active or is the final workspace. An allowed deletion requires a read-only preview, the expected revision, and the exact workspace ID as confirmation. Its database family and managed attachment directory are staged together so startup can reconcile either crash boundary.
+Each workspace owns a separate SQLite database, selected file root, revision history, Templates, Fields, Instances, values, and Links. Switching replaces the active repository; it never merges or shares records or files. Selected roots cannot overlap one another or Clade's private application-data directory.
+
+Deleting a workspace is blocked when it is active or is the final workspace. An allowed deletion requires a read-only preview, the expected revision, and the exact workspace ID as confirmation. Its local database family is staged so startup can reconcile either crash boundary. The selected external Workspace Files root and its contents are deliberately retained for the user.
 
 Theme, accent colour, and sidebar width are application presentation preferences and intentionally remain the same when switching workspaces. They are not workspace domain data.
 
 ## Upgrade preservation and schema v4
 
-Version 0.6.4 uses workspace schema version 4. Existing managed workspaces are migrated transactionally to add the unowned Files Inbox, immutable attachment ownership enforcement, Link target contracts, attachment metadata, and supporting indexes; their Templates, Fields, Instances, values, Links, and history are retained.
+Version 0.6.5 uses workspace schema version 4. Existing managed workspaces retain their Templates, Fields, Instances, values, Links, and history. When the user selects a Workspace Files root, legacy internally stored managed files are copied into it and verified before configuration commits. The legacy internal folder remains as a backup.
+
+A configured external root may be temporarily missing, offline, or unavailable without blocking metadata startup. Clade continues to open the workspace database and reports file actions as unavailable until the root returns or the user selects another verified destination.
 
 On the first catalog-aware launch, an existing 0.3 database named `metadata-knowledge-system-v3.sqlite3` and its SQLite sidecars are copied as bytes into isolated staging before current repository code opens them. Only that managed copy is migrated, checkpointed, and validated. The original database family remains byte-for-byte untouched in the application-data root as a rollback backup.
 
@@ -146,7 +179,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.4`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.5`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -156,9 +189,9 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.4_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.5_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
-Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, migration, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
+Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, metadata and legacy-file migration, Workspace Files setup and root safety, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 
 ## Browser preview
 
@@ -192,7 +225,7 @@ Build the Windows installer on a configured Windows machine:
 npm run tauri:build -- --bundles nsis -- --locked
 ```
 
-The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, full-height global collections, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, exact-Template inbound embedded Bases, click-to-centre WebGL2 graph projection and simulation, stable Template-tree refresh after deletion, Inbox and attachment ownership lifecycles, sidebar/Inspector/accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v4 migration, package-version consistency, and locked release provenance.
+The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, full-height global collections, cohesive 14-pixel rounded collection shells, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, exact-Template inbound embedded Bases, click-to-centre WebGL2 graph projection and simulation, stable Template-tree refresh after deletion, Workspace Files setup and import gating, readable collision-safe file paths, verified root changes, missing-root metadata startup, Inbox and attachment ownership lifecycles, external-root retention on workspace deletion, sidebar/Inspector/accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v4 migration, package-version consistency, and locked release provenance.
 
 ## Current limits
 
@@ -200,7 +233,7 @@ The acceptance suite verifies blank creation, absence of Snapshot data, stable-I
 - JSON export exists in the backend but has no interface.
 - No saved custom Base filters, user-defined groupings, or layouts beyond the canonical hierarchy projection.
 - No end-user undo for a committed operation.
-- No cloud sync, external-file sync, multi-user editing, or multi-window live subscription.
+- No Clade-provided cloud sync or conflict resolution, multi-user editing, or multi-window live subscription. A Workspace Files root may still be placed in a user-managed cloud or iCloud Drive folder.
 - No workspace duplicate, archive, export, or restore interface, and no automatic backup scheduler.
 - No automatic updater or code signing.
 

@@ -6,7 +6,7 @@ use crate::repository::{
     OperationResult, Repository, RepositoryError, WorkspaceState, WorkspaceSummary,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
-const CATALOG_VERSION: i64 = 1;
+const CATALOG_VERSION: i64 = 2;
 const CATALOG_FILE: &str = "workspace-catalog.json";
 const LEGACY_V3_DATABASE: &str = "metadata-knowledge-system-v3.sqlite3";
 const WORKSPACES_DIRECTORY: &str = "workspaces";
@@ -41,6 +41,7 @@ pub struct WorkspaceDescriptor {
     pub summary: WorkspaceSummary,
     pub created_at: String,
     pub updated_at: String,
+    pub files_directory: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +87,8 @@ struct StoredCatalog {
     version: i64,
     active_workspace_id: String,
     workspace_ids: Vec<String>,
+    #[serde(default)]
+    workspace_file_roots: BTreeMap<String, PathBuf>,
 }
 
 pub struct WorkspaceManager {
@@ -96,6 +99,8 @@ pub struct WorkspaceManager {
     attachment_storage: AttachmentStorage,
     #[cfg(test)]
     fail_next_delete_cleanup: bool,
+    #[cfg(test)]
+    fail_next_files_root_catalog_persist: bool,
 }
 
 impl WorkspaceManager {
@@ -116,8 +121,15 @@ impl WorkspaceManager {
 
         recover_catalog_backup(&catalog_path)?;
         let mut catalog = if catalog_path.exists() {
-            let catalog: StoredCatalog = serde_json::from_slice(&fs::read(&catalog_path)?)?;
-            validate_catalog(&catalog)?;
+            let mut catalog: StoredCatalog = serde_json::from_slice(&fs::read(&catalog_path)?)?;
+            if catalog.version == 1 {
+                catalog.version = CATALOG_VERSION;
+                catalog.workspace_file_roots.clear();
+                validate_catalog(&catalog)?;
+                persist_catalog(&catalog_path, &catalog)?;
+            } else {
+                validate_catalog(&catalog)?;
+            }
             catalog
         } else {
             // With no catalog, preservation wins: an interrupted staged
@@ -154,11 +166,13 @@ impl WorkspaceManager {
                 version: CATALOG_VERSION,
                 active_workspace_id,
                 workspace_ids,
+                workspace_file_roots: BTreeMap::new(),
             };
             persist_catalog(&catalog_path, &catalog)?;
             catalog
         };
 
+        validate_catalog_file_root_boundaries(&workspaces_directory, &catalog)?;
         reconcile_deletion_staging(&workspaces_directory, &catalog)?;
         recover_missing_legacy_catalog_entry(
             &app_data_directory,
@@ -171,17 +185,26 @@ impl WorkspaceManager {
         validate_catalog_databases(&workspaces_directory, &catalog)?;
         let active_path = database_path_for(&workspaces_directory, &catalog.active_workspace_id)?;
         let repository = Repository::open(active_path)?;
-        let attachment_storage = AttachmentStorage::new(workspaces_directory.clone());
+        let mut attachment_storage = AttachmentStorage::with_configured_roots(
+            workspaces_directory.clone(),
+            catalog.workspace_file_roots.clone().into_iter().collect(),
+        );
         for workspace_id in &catalog.workspace_ids {
-            attachment_storage.ensure_workspace(workspace_id).map_err(WorkspaceManagerError::Governance)?;
+            if !catalog.workspace_file_roots.contains_key(workspace_id) {
+                attachment_storage.ensure_workspace(workspace_id).map_err(WorkspaceManagerError::Governance)?;
+            }
         }
+        let active_state = repository.get_workspace_state()?;
         attachment_storage
-            .reconcile(
-                &catalog.active_workspace_id,
-                &repository.list_attachments()?,
-                &repository.list_inbox_files()?,
-            )
+            .set_workspace_layout(&catalog.active_workspace_id, &active_state)
             .map_err(WorkspaceManagerError::Governance)?;
+        // External/cloud roots may be temporarily offline. Metadata remains
+        // available; file commands report the unavailable configured folder.
+        let _ = attachment_storage.reconcile(
+            &catalog.active_workspace_id,
+            &repository.list_attachments()?,
+            &repository.list_inbox_files()?,
+        );
         Ok(Self {
             workspaces_directory,
             catalog_path,
@@ -190,6 +213,8 @@ impl WorkspaceManager {
             attachment_storage,
             #[cfg(test)]
             fail_next_delete_cleanup: false,
+            #[cfg(test)]
+            fail_next_files_root_catalog_persist: false,
         })
     }
 
@@ -247,6 +272,190 @@ impl WorkspaceManager {
         self.lifecycle_result()
     }
 
+    pub fn create_workspace_with_files_root(
+        &mut self,
+        name: &str,
+        selected_root: PathBuf,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        let name = validate_workspace_name(name)?;
+        self.ensure_unique_name(&name, None)?;
+        let canonical_root = self.validate_files_root_candidate(None, &selected_root)?;
+        let (repository, workspace_id) = create_blank_database(&self.workspaces_directory, &name)?;
+        let state = repository.get_workspace_state()?;
+        let prepared = match self.attachment_storage.prepare_workspace_root(
+            &workspace_id,
+            &canonical_root,
+            &state,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                drop(repository);
+                let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
+                let _ = remove_database_family(&database_path);
+                return Err(WorkspaceManagerError::Governance(error));
+            }
+        };
+
+        let mut next_catalog = self.catalog.clone();
+        next_catalog.workspace_ids.push(workspace_id.clone());
+        next_catalog.active_workspace_id = workspace_id.clone();
+        next_catalog.workspace_file_roots.insert(
+            workspace_id.clone(),
+            prepared.canonical_root.clone(),
+        );
+        #[cfg(test)]
+        let persist_result = if self.fail_next_files_root_catalog_persist {
+            self.fail_next_files_root_catalog_persist = false;
+            Err(WorkspaceManagerError::Governance(
+                "Injected Working Files catalog publication failure.".to_string(),
+            ))
+        } else {
+            persist_catalog(&self.catalog_path, &next_catalog)
+        };
+        #[cfg(not(test))]
+        let persist_result = persist_catalog(&self.catalog_path, &next_catalog);
+        if let Err(error) = persist_result {
+            if let Err(rollback) = self
+                .attachment_storage
+                .rollback_prepared_workspace_root(&prepared)
+            {
+                drop(repository);
+                let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
+                let _ = remove_database_family(&database_path);
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "{error} The selected-root hierarchy rollback also failed: {rollback}"
+                )));
+            }
+            drop(repository);
+            let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
+            let _ = remove_database_family(&database_path);
+            return Err(error);
+        }
+
+        self.catalog = next_catalog;
+        self.repository = repository;
+        self.attachment_storage.activate_configured_root(
+            &workspace_id,
+            prepared.canonical_root,
+        );
+        self.attachment_storage
+            .set_workspace_layout(&workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        self.lifecycle_result()
+    }
+
+    pub fn configure_workspace_files_directory(
+        &mut self,
+        workspace_id: &str,
+        selected_root: PathBuf,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        self.require_active_workspace_id(workspace_id)?;
+        let canonical_root = self.validate_files_root_candidate(Some(workspace_id), &selected_root)?;
+        if self
+            .catalog
+            .workspace_file_roots
+            .get(workspace_id)
+            .is_some_and(|current| current == &canonical_root)
+        {
+            let state = self.repository.get_workspace_state()?;
+            self.attachment_storage
+                .set_workspace_layout(workspace_id, &state)
+                .map_err(WorkspaceManagerError::Governance)?;
+            self.attachment_storage
+                .reconcile(
+                    workspace_id,
+                    &self.repository.list_attachments()?,
+                    &self.repository.list_inbox_files()?,
+                )
+                .map_err(WorkspaceManagerError::Governance)?;
+            return self.lifecycle_result();
+        }
+        let state = self.repository.get_workspace_state()?;
+        let previous_root = self
+            .catalog
+            .workspace_file_roots
+            .get(workspace_id)
+            .cloned()
+            .unwrap_or(attachment_directory_for(
+                &self.workspaces_directory,
+                workspace_id,
+            )
+            .map_err(WorkspaceManagerError::Governance)?);
+        self.attachment_storage
+            .set_workspace_layout(workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        // Repair any known crash boundary before copying when the current
+        // root is available. An offline old cloud root is still recoverable
+        // by selecting a complete same-workspace target.
+        let _ = self.attachment_storage.reconcile(
+            workspace_id,
+            &self.repository.list_attachments()?,
+            &self.repository.list_inbox_files()?,
+        );
+        let prepared = self
+            .attachment_storage
+            .prepare_workspace_root(workspace_id, &canonical_root, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let mut next_catalog = self.catalog.clone();
+        next_catalog.workspace_file_roots.insert(
+            workspace_id.to_string(),
+            prepared.canonical_root.clone(),
+        );
+        #[cfg(test)]
+        let persist_result = if self.fail_next_files_root_catalog_persist {
+            self.fail_next_files_root_catalog_persist = false;
+            Err(WorkspaceManagerError::Governance(
+                "Injected Working Files catalog publication failure.".to_string(),
+            ))
+        } else {
+            persist_catalog(&self.catalog_path, &next_catalog)
+        };
+        #[cfg(not(test))]
+        let persist_result = persist_catalog(&self.catalog_path, &next_catalog);
+        if let Err(error) = persist_result {
+            if let Err(rollback) = self
+                .attachment_storage
+                .rollback_prepared_workspace_root(&prepared)
+            {
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "{error} The selected-root hierarchy rollback also failed: {rollback}"
+                )));
+            }
+            return Err(error);
+        }
+        self.catalog = next_catalog;
+        self.attachment_storage.activate_configured_root(
+            workspace_id,
+            prepared.canonical_root,
+        );
+        self.attachment_storage
+            .set_workspace_layout(workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        self.attachment_storage
+            .reconcile(
+                workspace_id,
+                &self.repository.list_attachments()?,
+                &self.repository.list_inbox_files()?,
+            )
+            .map_err(WorkspaceManagerError::Governance)?;
+        self.lifecycle_result_with_warnings(vec![format!(
+            "The previous managed Files directory was preserved as a backup at {}.",
+            previous_root.display()
+        )])
+    }
+
+    pub fn validate_new_workspace_name(&self, name: &str) -> Result<(), WorkspaceManagerError> {
+        let name = validate_workspace_name(name)?;
+        self.ensure_unique_name(&name, None)
+    }
+
+    pub fn validate_active_workspace_id(
+        &self,
+        workspace_id: &str,
+    ) -> Result<(), WorkspaceManagerError> {
+        self.require_active_workspace_id(workspace_id)
+    }
+
     pub fn open_workspace(
         &mut self,
         workspace_id: &str,
@@ -266,12 +475,17 @@ impl WorkspaceManager {
             )));
         }
         self.attachment_storage
+            .set_workspace_layout(workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let storage_warning = self
+            .attachment_storage
             .reconcile(
                 workspace_id,
                 &repository.list_attachments()?,
                 &repository.list_inbox_files()?,
             )
-            .map_err(WorkspaceManagerError::Governance)?;
+            .err()
+            .map(|error| format!("Workspace metadata opened, but its Working Files directory is unavailable or needs attention: {error}"));
 
         let mut next_catalog = self.catalog.clone();
         next_catalog.active_workspace_id = workspace_id.to_string();
@@ -280,7 +494,7 @@ impl WorkspaceManager {
         // Assignment drops the previous SQLite connection. Nothing from the
         // former workspace remains attached to the active Repository.
         self.repository = repository;
-        self.lifecycle_result()
+        self.lifecycle_result_with_warnings(storage_warning.into_iter().collect())
     }
 
     pub fn rename_workspace(
@@ -337,10 +551,17 @@ impl WorkspaceManager {
             );
         }
         let warnings = if blockers.is_empty() {
-            vec![format!(
-                "Deleting “{}” permanently removes its separate database, audit history, and {} managed attachment(s).",
-                workspace.name, attachments
-            )]
+            if workspace.files_directory.is_some() {
+                vec![format!(
+                    "Deleting “{}” removes its database and audit history. Its user-selected Working Files directory and {} managed attachment(s) are retained as a backup.",
+                    workspace.name, attachments
+                )]
+            } else {
+                vec![format!(
+                    "Deleting “{}” permanently removes its separate database, audit history, and {} legacy managed attachment(s).",
+                    workspace.name, attachments
+                )]
+            }
         } else {
             Vec::new()
         };
@@ -389,34 +610,49 @@ impl WorkspaceManager {
         let database_path = database_path_for(&self.workspaces_directory, workspace_id)?;
         ensure_contained_database_file(&self.workspaces_directory, &database_path)?;
         let staged_path = deletion_staging_path(&database_path)?;
-        let attachment_path = self
-            .attachment_storage
-            .ensure_workspace(workspace_id)
-            .map_err(WorkspaceManagerError::Governance)?;
-        let staged_attachment_path = attachment_deletion_staging_path(&attachment_path)
-            .map_err(WorkspaceManagerError::Governance)?;
+        let legacy_attachment_paths = if self
+            .catalog
+            .workspace_file_roots
+            .contains_key(workspace_id)
+        {
+            None
+        } else {
+            let attachment_path = self
+                .attachment_storage
+                .ensure_workspace(workspace_id)
+                .map_err(WorkspaceManagerError::Governance)?;
+            let staged_attachment_path = attachment_deletion_staging_path(&attachment_path)
+                .map_err(WorkspaceManagerError::Governance)?;
+            Some((attachment_path, staged_attachment_path))
+        };
         move_database_family(&database_path, &staged_path)?;
-        if let Err(error) = move_managed_directory(
-            &self.workspaces_directory,
-            &attachment_path,
-            &staged_attachment_path,
-        ) {
-            let _ = move_database_family(&staged_path, &database_path);
-            return Err(error);
+        if let Some((attachment_path, staged_attachment_path)) = &legacy_attachment_paths {
+            if let Err(error) = move_managed_directory(
+                &self.workspaces_directory,
+                attachment_path,
+                staged_attachment_path,
+            ) {
+                let _ = move_database_family(&staged_path, &database_path);
+                return Err(error);
+            }
         }
 
         let mut next_catalog = self.catalog.clone();
         next_catalog.workspace_ids.retain(|id| id != workspace_id);
+        next_catalog.workspace_file_roots.remove(workspace_id);
         if let Err(error) = persist_catalog(&self.catalog_path, &next_catalog) {
-            let _ = move_managed_directory(
-                &self.workspaces_directory,
-                &staged_attachment_path,
-                &attachment_path,
-            );
+            if let Some((attachment_path, staged_attachment_path)) = &legacy_attachment_paths {
+                let _ = move_managed_directory(
+                    &self.workspaces_directory,
+                    staged_attachment_path,
+                    attachment_path,
+                );
+            }
             let _ = move_database_family(&staged_path, &database_path);
             return Err(error);
         }
         self.catalog = next_catalog;
+        self.attachment_storage.remove_configured_root(workspace_id);
         #[cfg(test)]
         let cleanup_result = if self.fail_next_delete_cleanup {
             self.fail_next_delete_cleanup = false;
@@ -425,14 +661,22 @@ impl WorkspaceManager {
             ))
         } else {
             remove_database_family(&staged_path).and_then(|_| {
-                remove_managed_directory(&self.workspaces_directory, &staged_attachment_path)
+                if let Some((_, staged_attachment_path)) = &legacy_attachment_paths {
+                    remove_managed_directory(&self.workspaces_directory, staged_attachment_path)
+                } else {
+                    Ok(())
+                }
             })
         };
         #[cfg(not(test))]
         let cleanup_result = remove_database_family(&staged_path).and_then(|_| {
-            remove_managed_directory(&self.workspaces_directory, &staged_attachment_path)
+            if let Some((_, staged_attachment_path)) = &legacy_attachment_paths {
+                remove_managed_directory(&self.workspaces_directory, staged_attachment_path)
+            } else {
+                Ok(())
+            }
         });
-        let warnings = cleanup_result
+        let mut warnings = cleanup_result
             .err()
             .map(|error| {
                 vec![format!(
@@ -440,6 +684,12 @@ impl WorkspaceManager {
                 )]
             })
             .unwrap_or_default();
+        if preview.workspace.files_directory.is_some() {
+            warnings.push(
+                "The former user-selected Working Files directory was preserved as a backup."
+                    .to_string(),
+            );
+        }
         self.lifecycle_result_with_warnings(warnings)
     }
 
@@ -469,9 +719,20 @@ impl WorkspaceManager {
                 Some(self.catalog.active_workspace_id.as_str()),
             )?;
         }
-        Ok(self
+        let result = self
             .repository
-            .commit_operation(operation, expected_revision)?)
+            .commit_operation(operation, expected_revision)?;
+        self.attachment_storage
+            .set_workspace_layout(&self.catalog.active_workspace_id, &result.state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        // Stable identity suffixes let reconciliation find and reorganise
+        // files after Template/Instance rename, reparent, or reclassification.
+        let _ = self.attachment_storage.reconcile(
+            &self.catalog.active_workspace_id,
+            &self.repository.list_attachments()?,
+            &self.repository.list_inbox_files()?,
+        );
+        Ok(result)
     }
 
     pub fn import_attachments_from_paths(
@@ -481,13 +742,14 @@ impl WorkspaceManager {
         expected_revision: i64,
     ) -> Result<WorkspaceState, WorkspaceManagerError> {
         let workspace_id = self.catalog.active_workspace_id.clone();
+        self.require_configured_files_directory(&workspace_id)?;
         // Validate ownership and revision before copying potentially large
         // files, then validate them again inside the metadata transaction.
         self.repository
             .validate_attachment_import(instance_id, expected_revision)?;
-        let prepared = self
+        let mut prepared = self
             .attachment_storage
-            .prepare_import(&workspace_id, &source_paths)
+            .prepare_instance_import(&workspace_id, instance_id, &source_paths)
             .map_err(WorkspaceManagerError::Governance)?;
         let inserts = prepared
             .records
@@ -501,8 +763,8 @@ impl WorkspaceManager {
                 checksum_sha256: record.checksum_sha256.clone(),
             })
             .collect::<Vec<_>>();
-        if let Err(error) = self.attachment_storage.publish_import(&prepared) {
-            self.attachment_storage.rollback_import(&prepared);
+        if let Err(error) = self.attachment_storage.publish_import(&mut prepared) {
+            self.attachment_storage.rollback_import(&mut prepared);
             return Err(WorkspaceManagerError::Governance(error));
         }
         match self
@@ -512,11 +774,11 @@ impl WorkspaceManager {
             Ok(state) => {
                 // An empty staging directory is harmless and startup removes it
                 // if cleanup is interrupted after the committed metadata write.
-                let _ = self.attachment_storage.finish_import(&prepared);
+                let _ = self.attachment_storage.finish_import(&mut prepared);
                 Ok(state)
             }
             Err(error) => {
-                self.attachment_storage.rollback_import(&prepared);
+                self.attachment_storage.rollback_import(&mut prepared);
                 Err(error.into())
             }
         }
@@ -528,9 +790,10 @@ impl WorkspaceManager {
         expected_workspace_id:&str,
         expected_revision:i64,
     )->Result<WorkspaceState,WorkspaceManagerError>{
+        self.require_configured_files_directory(expected_workspace_id)?;
         self.repository
             .validate_inbox_import(expected_workspace_id,expected_revision)?;
-        let prepared=self.attachment_storage
+        let mut prepared=self.attachment_storage
             .prepare_inbox_import(expected_workspace_id,&source_paths)
             .map_err(WorkspaceManagerError::Governance)?;
         let inserts=prepared.records.iter().map(|record|AttachmentInsert{
@@ -541,19 +804,19 @@ impl WorkspaceManager {
             size_bytes:record.size_bytes,
             checksum_sha256:record.checksum_sha256.clone(),
         }).collect::<Vec<_>>();
-        if let Err(error)=self.attachment_storage.publish_import(&prepared){
-            self.attachment_storage.rollback_import(&prepared);
+        if let Err(error)=self.attachment_storage.publish_import(&mut prepared){
+            self.attachment_storage.rollback_import(&mut prepared);
             return Err(WorkspaceManagerError::Governance(error));
         }
         match self.repository.insert_inbox_files(
             &inserts,expected_workspace_id,expected_revision
         ){
             Ok(state)=>{
-                let _=self.attachment_storage.finish_import(&prepared);
+                let _=self.attachment_storage.finish_import(&mut prepared);
                 Ok(state)
             }
             Err(error)=>{
-                self.attachment_storage.rollback_import(&prepared);
+                self.attachment_storage.rollback_import(&mut prepared);
                 Err(error.into())
             }
         }
@@ -582,7 +845,9 @@ impl WorkspaceManager {
         // contract on both sides of the filesystem/SQLite boundary.
         self.repository
             .validate_attachment_import(instance_id,expected_revision)?;
-        self.attachment_storage.claim_inbox_files(expected_workspace_id,&records)
+        self.attachment_storage.claim_inbox_files_for_instance(
+            expected_workspace_id,instance_id,&records
+        )
             .map_err(WorkspaceManagerError::Governance)?;
         match self.repository.attach_inbox_files(
             &file_ids,instance_id,expected_workspace_id,expected_revision
@@ -590,7 +855,9 @@ impl WorkspaceManager {
             Ok(state)=>Ok(state),
             Err(error)=>{
                 if let Err(rollback)=self.attachment_storage
-                    .rollback_inbox_claim_batch(expected_workspace_id,&records)
+                    .rollback_inbox_claim_batch_for_instance(
+                        expected_workspace_id,instance_id,&records
+                    )
                 {
                     return Err(WorkspaceManagerError::Governance(format!(
                         "{error} The Inbox batch rollback also failed: {rollback}"
@@ -895,6 +1162,19 @@ impl WorkspaceManager {
                 "Workspace file identity mismatch for {workspace_id}."
             )));
         }
+        let files_directory = self
+            .catalog
+            .workspace_file_roots
+            .get(workspace_id)
+            .map(|path| {
+                path.to_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| WorkspaceManagerError::Governance(
+                        "The configured Working Files directory cannot be represented safely in the interface."
+                            .to_string(),
+                    ))
+            })
+            .transpose()?;
         Ok(WorkspaceDescriptor {
             id: state.workspace.id,
             name: state.workspace.name,
@@ -903,6 +1183,7 @@ impl WorkspaceManager {
             summary: state.summary,
             created_at: state.workspace.created_at,
             updated_at: state.workspace.updated_at,
+            files_directory,
         })
     }
 
@@ -926,6 +1207,20 @@ impl WorkspaceManager {
         Ok(())
     }
 
+    pub fn require_configured_files_directory(
+        &self,
+        workspace_id: &str,
+    ) -> Result<(), WorkspaceManagerError> {
+        self.require_active_workspace_id(workspace_id)?;
+        if !self.catalog.workspace_file_roots.contains_key(workspace_id) {
+            return Err(WorkspaceManagerError::Governance(
+                "Choose a Working Files directory for this workspace before importing files."
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     fn ensure_unique_name(
         &self,
         name: &str,
@@ -941,6 +1236,48 @@ impl WorkspaceManager {
             )));
         }
         Ok(())
+    }
+
+    fn validate_files_root_candidate(
+        &self,
+        workspace_id: Option<&str>,
+        selected_root: &Path,
+    ) -> Result<PathBuf, WorkspaceManagerError> {
+        let canonical = fs::canonicalize(selected_root).map_err(|error| {
+            WorkspaceManagerError::Governance(format!(
+                "The selected Working Files directory is unavailable: {error}"
+            ))
+        })?;
+        if !canonical.is_dir() {
+            return Err(WorkspaceManagerError::Governance(
+                "The selected Working Files location must be a directory.".to_string(),
+            ));
+        }
+        let app_data = self
+            .workspaces_directory
+            .parent()
+            .ok_or_else(|| WorkspaceManagerError::Governance(
+                "Clade application-data storage has no parent directory.".to_string(),
+            ))?;
+        let managed = fs::canonicalize(app_data)?;
+        if canonical.starts_with(&managed) || managed.starts_with(&canonical) {
+            return Err(WorkspaceManagerError::Governance(
+                "Choose a Working Files directory outside Clade's private application-data storage."
+                    .to_string(),
+            ));
+        }
+        for (other_workspace_id, other_root) in &self.catalog.workspace_file_roots {
+            if Some(other_workspace_id.as_str()) == workspace_id && other_root == &canonical {
+                continue;
+            }
+            if canonical.starts_with(other_root) || other_root.starts_with(&canonical) {
+                return Err(WorkspaceManagerError::Governance(
+                    "Working Files directories cannot contain or overlap another workspace's directory."
+                        .to_string(),
+                ));
+            }
+        }
+        Ok(canonical)
     }
 
     #[cfg(test)]
@@ -1055,6 +1392,53 @@ fn validate_catalog(catalog: &StoredCatalog) -> Result<(), WorkspaceManagerError
     if !unique.contains(catalog.active_workspace_id.as_str()) {
         return Err(WorkspaceManagerError::Governance(
             "Workspace catalog does not contain its active workspace.".to_string(),
+        ));
+    }
+    for (workspace_id, root) in &catalog.workspace_file_roots {
+        if !unique.contains(workspace_id.as_str()) {
+            return Err(WorkspaceManagerError::Governance(
+                "Workspace catalog has a Working Files directory for an unknown workspace."
+                    .to_string(),
+            ));
+        }
+        if !root.is_absolute() {
+            return Err(WorkspaceManagerError::Governance(
+                "Configured Working Files directories must be stored as absolute canonical paths."
+                    .to_string(),
+            ));
+        }
+    }
+    let roots = catalog.workspace_file_roots.values().collect::<Vec<_>>();
+    for (index, root) in roots.iter().enumerate() {
+        if roots
+            .iter()
+            .skip(index + 1)
+            .any(|other| root.starts_with(other) || other.starts_with(root))
+        {
+            return Err(WorkspaceManagerError::Governance(
+                "Configured Working Files directories cannot overlap.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_catalog_file_root_boundaries(
+    workspaces_directory: &Path,
+    catalog: &StoredCatalog,
+) -> Result<(), WorkspaceManagerError> {
+    let app_data = workspaces_directory.parent().ok_or_else(|| {
+        WorkspaceManagerError::Governance(
+            "Clade application-data storage has no parent directory.".to_string(),
+        )
+    })?;
+    let canonical_app_data = fs::canonicalize(app_data)?;
+    if catalog.workspace_file_roots.values().any(|root| {
+        root.starts_with(&canonical_app_data) || canonical_app_data.starts_with(root)
+    }) {
+        return Err(WorkspaceManagerError::Governance(
+            "A configured Working Files directory overlaps Clade's private application-data storage."
+                .to_string(),
         ));
     }
     Ok(())
@@ -1753,7 +2137,7 @@ fn open_managed_directory(path:&Path)->Result<(),String>{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::{Operation, CURRENT_SCHEMA_VERSION};
+    use crate::repository::{Operation, ParentPatch, CURRENT_SCHEMA_VERSION};
     use std::hash::{Hash, Hasher};
 
     fn temporary_app_data(label: &str) -> PathBuf {
@@ -1787,6 +2171,40 @@ mod tests {
             .find(|template| template.name == name)
             .unwrap()
             .id
+    }
+
+    fn configure_active_files(
+        manager: &mut WorkspaceManager,
+        _app_data: &Path,
+        label: &str,
+    ) -> PathBuf {
+        let root = temporary_app_data(label);
+        fs::create_dir(&root).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        manager
+            .configure_workspace_files_directory(&workspace_id, root.clone())
+            .unwrap();
+        fs::canonicalize(root).unwrap()
+    }
+
+    fn files_with_identity(root: &Path, identity: &str) -> Vec<PathBuf> {
+        fn visit(directory: &Path, identity: &str, files: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                let file_type = entry.file_type().unwrap();
+                if file_type.is_dir() {
+                    visit(&entry.path(), identity, files);
+                } else if file_type.is_file()
+                    && entry.file_name().to_string_lossy().contains(identity)
+                {
+                    files.push(entry.path());
+                }
+            }
+        }
+
+        let mut files = Vec::new();
+        visit(root, identity, &mut files);
+        files
     }
 
     #[test]
@@ -2286,6 +2704,7 @@ mod tests {
                 version: CATALOG_VERSION,
                 active_workspace_id: second_id.clone(),
                 workspace_ids: vec![second_id.clone()],
+                workspace_file_roots: BTreeMap::new(),
             };
             persist_catalog(&manager.catalog_path, &committed_catalog).unwrap();
         }
@@ -2355,6 +2774,7 @@ mod tests {
         let directory=temporary_app_data("inbox-files");
         let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
         let first_workspace=manager.get_workspace_state().unwrap().workspace.id;
+        let files_root=configure_active_files(&mut manager,&directory,"working-inbox-files");
         let template_id=create_template(&mut manager,"Inbox Owner");
         let revision=manager.get_workspace_state().unwrap().workspace.revision;
         let result=manager.commit_operation(
@@ -2397,7 +2817,7 @@ mod tests {
         let revision=manager.get_workspace_state().unwrap().workspace.revision;
         let state=manager.archive_inbox_file(&delete_id,&first_workspace,revision).unwrap();
         let archived_path=manager.inbox_file_path(&delete_id,&first_workspace).unwrap();
-        assert!(archived_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("inbox-archive")));
+        assert!(archived_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("Archive")));
         let state=manager.permanently_delete_inbox_file(
             &delete_id,&first_workspace,state.workspace.revision
         ).unwrap();
@@ -2418,6 +2838,7 @@ mod tests {
         assert!(manager.attachment_file_path(&claim_id).unwrap().is_file());
         assert!(manager.integrity_audit().unwrap().valid);
         let _=fs::remove_dir_all(directory);
+        let _=fs::remove_dir_all(files_root);
     }
 
     #[test]
@@ -2425,6 +2846,7 @@ mod tests {
         let directory=temporary_app_data("batch-inbox-claim");
         let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
         let workspace_id=manager.get_workspace_state().unwrap().workspace.id;
+        let files_root=configure_active_files(&mut manager,&directory,"working-batch-inbox");
         let template_id=create_template(&mut manager,"Batch Claim Owner");
         let revision=manager.get_workspace_state().unwrap().workspace.revision;
         let result=manager.commit_operation(
@@ -2468,6 +2890,7 @@ mod tests {
         assert!(manager.attachment_file_path(&second_id).unwrap().is_file());
         assert!(manager.integrity_audit().unwrap().valid);
         let _=fs::remove_dir_all(directory);
+        let _=fs::remove_dir_all(files_root);
     }
 
     #[test]
@@ -2475,6 +2898,9 @@ mod tests {
         let directory = temporary_app_data("attachments");
         let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
         let owner_workspace = manager.get_workspace_state().unwrap().workspace.id;
+        let configured_root=configure_active_files(
+            &mut manager,&directory,"working-attachments"
+        );
         let template_id = create_template(&mut manager, "Attachment Owner");
         let revision = manager.get_workspace_state().unwrap().workspace.revision;
         let result = manager.commit_operation(
@@ -2511,17 +2937,16 @@ mod tests {
         assert_eq!(state.attachments[0].id,second_id);
         let state=manager.archive_attachment(&first_id,state.workspace.revision).unwrap();
         let archived_path=manager.attachment_file_path(&first_id).unwrap();
-        assert!(archived_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("archive")));
+        assert!(archived_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("Archive")));
         let state=manager.restore_attachment(&first_id,state.workspace.revision).unwrap();
         let restored_path=manager.attachment_file_path(&first_id).unwrap();
-        assert!(restored_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("active")));
+        assert!(restored_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("Templates")));
         let state=manager.archive_attachment(&second_id,state.workspace.revision).unwrap();
         let staged_for_delete=manager.attachment_file_path(&second_id).unwrap();
         let state=manager.permanently_delete_attachment(&second_id,state.workspace.revision).unwrap();
         assert!(!staged_for_delete.exists());
         assert_eq!(state.attachments.len(),1);
 
-        let attachment_directory=attachment_directory_for(&manager.workspaces_directory,&owner_workspace).unwrap();
         manager.create_workspace("Attachment-Free Workspace").unwrap();
         let preview=manager.preview_delete_workspace(&owner_workspace).unwrap();
         assert_eq!(preview.counts.attachments,1);
@@ -2529,7 +2954,412 @@ mod tests {
         manager.delete_workspace(
             &owner_workspace,preview.workspace.revision,&owner_workspace
         ).unwrap();
-        assert!(!attachment_directory.exists());
+        assert!(configured_root.exists());
+        assert!(configured_root.join(".clade").join("workspace.json").is_file());
         let _=fs::remove_dir_all(directory);
+        let _=fs::remove_dir_all(configured_root);
+    }
+
+    #[test]
+    fn catalog_v1_migrates_to_v2_without_configuring_legacy_workspaces() {
+        let directory = temporary_app_data("catalog-v2-migration");
+        let workspace_id;
+        {
+            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        }
+        let catalog_path = directory.join(CATALOG_FILE);
+        let mut catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+        catalog["version"] = serde_json::Value::from(1);
+        catalog
+            .as_object_mut()
+            .unwrap()
+            .remove("workspaceFileRoots");
+        fs::write(&catalog_path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
+
+        let manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let descriptor = manager
+            .list_workspaces()
+            .unwrap()
+            .workspaces
+            .into_iter()
+            .find(|workspace| workspace.id == workspace_id)
+            .unwrap();
+        assert!(descriptor.files_directory.is_none());
+        let migrated: serde_json::Value =
+            serde_json::from_slice(&fs::read(catalog_path).unwrap()).unwrap();
+        assert_eq!(migrated["version"], CATALOG_VERSION);
+        assert_eq!(migrated["workspaceFileRoots"], serde_json::json!({}));
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn unconfigured_workspaces_reject_every_new_file_import_without_mutation() {
+        let directory = temporary_app_data("unconfigured-import-block");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        let template_id = create_template(&mut manager, "Unconfigured Owner");
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let result = manager
+            .commit_operation(
+                Operation::CreateInstance {
+                    template_id,
+                    name: "No Files Yet".to_string(),
+                    notes: String::new(),
+                },
+                revision,
+            )
+            .unwrap();
+        let instance_id = result.state.instances[0].id.clone();
+        let source = directory.join("must-not-copy.txt");
+        fs::write(&source, b"source remains external").unwrap();
+        let revision = result.state.workspace.revision;
+        let inbox_error = manager
+            .import_inbox_files_from_paths(
+                vec![source.clone()],
+                &workspace_id,
+                revision,
+            )
+            .unwrap_err()
+            .to_string();
+        let attachment_error = manager
+            .import_attachments_from_paths(&instance_id, vec![source.clone()], revision)
+            .unwrap_err()
+            .to_string();
+        assert!(inbox_error.contains("Choose a Working Files directory"));
+        assert!(attachment_error.contains("Choose a Working Files directory"));
+        let state = manager.get_workspace_state().unwrap();
+        assert_eq!(state.workspace.revision, revision);
+        assert!(state.inbox_files.is_empty());
+        assert!(state.attachments.is_empty());
+        assert_eq!(fs::read(source).unwrap(), b"source remains external");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn readable_external_hierarchy_tracks_names_lineage_and_verified_relocation() {
+        let directory = temporary_app_data("readable-files-hierarchy");
+        let first_root = temporary_app_data("readable-files-first-root");
+        let second_root = temporary_app_data("readable-files-second-root");
+        fs::create_dir_all(&first_root).unwrap();
+        fs::create_dir_all(&second_root).unwrap();
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        manager
+            .configure_workspace_files_directory(&workspace_id, first_root.clone())
+            .unwrap();
+
+        let media_id = create_template(&mut manager, "Media: Root");
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let result = manager
+            .commit_operation(
+                Operation::CreateTemplate {
+                    name: "Video/Game".to_string(),
+                    definition: String::new(),
+                    parent_template_id: Some(media_id.clone()),
+                    naming_convention: "unique".to_string(),
+                },
+                revision,
+            )
+            .unwrap();
+        let game_id = result
+            .state
+            .templates
+            .iter()
+            .find(|template| template.name == "Video/Game")
+            .unwrap()
+            .id
+            .clone();
+        let result = manager
+            .commit_operation(
+                Operation::CreateInstance {
+                    template_id: game_id.clone(),
+                    name: "Elden Ring?".to_string(),
+                    notes: String::new(),
+                },
+                result.state.workspace.revision,
+            )
+            .unwrap();
+        let instance_id = result.state.instances[0].id.clone();
+        let source = directory.join("Cover Art.PNG");
+        fs::write(&source, b"readable hierarchy bytes").unwrap();
+        let state = manager
+            .import_attachments_from_paths(
+                &instance_id,
+                vec![source],
+                result.state.workspace.revision,
+            )
+            .unwrap();
+        let attachment_id = state.attachments[0].id.clone();
+        let first_path = manager.attachment_file_path(&attachment_id).unwrap();
+        let first_display = first_path.to_string_lossy();
+        assert!(first_display.contains(&format!("Media Root [{media_id}]")));
+        assert!(first_display.contains(&format!("Video Game [{game_id}]")));
+        assert!(first_display.contains(&format!("Elden Ring [{instance_id}]")));
+        assert!(first_display.contains(&format!("Cover Art [{attachment_id}].png")));
+
+        let result = manager
+            .commit_operation(
+                Operation::UpdateTemplate {
+                    template_id: media_id.clone(),
+                    name: Some("Library".to_string()),
+                    definition: None,
+                    naming_convention: None,
+                    parent_template_id: ParentPatch::Unchanged,
+                },
+                state.workspace.revision,
+            )
+            .unwrap();
+        manager
+            .commit_operation(
+                Operation::UpdateInstance {
+                    instance_id: instance_id.clone(),
+                    name: Some("Elden Ring Remastered".to_string()),
+                    notes: None,
+                    completed: None,
+                    template_id: None,
+                },
+                result.state.workspace.revision,
+            )
+            .unwrap();
+        let reorganised = manager.attachment_file_path(&attachment_id).unwrap();
+        assert!(reorganised
+            .to_string_lossy()
+            .contains(&format!("Library [{media_id}]")));
+        assert!(reorganised
+            .to_string_lossy()
+            .contains(&format!("Elden Ring Remastered [{instance_id}]")));
+        assert!(!first_path.exists());
+
+        let unknown = first_root.join("user-note.txt");
+        fs::write(&unknown, b"never adopted or removed").unwrap();
+        manager
+            .configure_workspace_files_directory(&workspace_id, second_root.clone())
+            .unwrap();
+        let relocated = manager.attachment_file_path(&attachment_id).unwrap();
+        assert!(relocated.starts_with(fs::canonicalize(&second_root).unwrap()));
+        assert_eq!(fs::read(&relocated).unwrap(), b"readable hierarchy bytes");
+        assert_eq!(fs::read(&reorganised).unwrap(), b"readable hierarchy bytes");
+        assert_eq!(fs::read(&unknown).unwrap(), b"never adopted or removed");
+        assert!(manager.integrity_audit().unwrap().valid);
+
+        let catalog = manager.list_workspaces().unwrap();
+        let descriptor = catalog
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == workspace_id)
+            .unwrap();
+        let canonical_second_root = fs::canonicalize(&second_root).unwrap();
+        assert_eq!(
+            descriptor.files_directory.as_deref(),
+            canonical_second_root.to_str()
+        );
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(first_root);
+        let _ = fs::remove_dir_all(second_root);
+    }
+
+    #[test]
+    fn external_reconciliation_finishes_a_committed_permanent_deletion() {
+        let directory = temporary_app_data("external-delete-reconciliation");
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        let files_root = configure_active_files(
+            &mut manager,
+            &directory,
+            "external-delete-reconciliation-root",
+        );
+        let template_id = create_template(&mut manager, "Deletion Owner");
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let result = manager
+            .commit_operation(
+                Operation::CreateInstance {
+                    template_id,
+                    name: "Disposable Owner".to_string(),
+                    notes: String::new(),
+                },
+                revision,
+            )
+            .unwrap();
+        let instance_id = result.state.instances[0].id.clone();
+        let source = directory.join("permanent-delete.txt");
+        fs::write(&source, b"delete after commit").unwrap();
+        let state = manager
+            .import_attachments_from_paths(
+                &instance_id,
+                vec![source],
+                result.state.workspace.revision,
+            )
+            .unwrap();
+        let attachment_id = state.attachments[0].id.clone();
+        let state = manager
+            .archive_attachment(&attachment_id, state.workspace.revision)
+            .unwrap();
+        let record = manager.repository.get_attachment(&attachment_id).unwrap();
+        let staged = manager
+            .attachment_storage
+            .stage_permanent_delete(&workspace_id, &record)
+            .unwrap();
+        let staged_name = staged.file_name().unwrap().to_owned();
+        manager
+            .repository
+            .delete_archived_attachment(&attachment_id, state.workspace.revision)
+            .unwrap();
+
+        manager
+            .attachment_storage
+            .reconcile(
+                &workspace_id,
+                &manager.repository.list_attachments().unwrap(),
+                &manager.repository.list_inbox_files().unwrap(),
+            )
+            .unwrap();
+
+        assert!(!staged.exists());
+        assert!(!files_root
+            .join(".clade")
+            .join("recovery")
+            .join(staged_name)
+            .exists());
+        assert!(files_with_identity(&files_root, &attachment_id).is_empty());
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(files_root);
+    }
+
+    #[test]
+    fn moved_offline_root_recovers_stale_stable_id_paths_and_rolls_them_back() {
+        let directory = temporary_app_data("moved-offline-root");
+        let original_root = temporary_app_data("moved-offline-root-original");
+        let moved_root = temporary_app_data("moved-offline-root-selected");
+        fs::create_dir_all(&original_root).unwrap();
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        manager
+            .configure_workspace_files_directory(&workspace_id, original_root.clone())
+            .unwrap();
+        let canonical_original = fs::canonicalize(&original_root).unwrap();
+        let template_id = create_template(&mut manager, "Offline Root Template");
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let result = manager
+            .commit_operation(
+                Operation::CreateInstance {
+                    template_id,
+                    name: "Before Offline Rename".to_string(),
+                    notes: String::new(),
+                },
+                revision,
+            )
+            .unwrap();
+        let instance_id = result.state.instances[0].id.clone();
+        let source = directory.join("offline-root-file.txt");
+        fs::write(&source, b"stable ID recovery bytes").unwrap();
+        let state = manager
+            .import_attachments_from_paths(
+                &instance_id,
+                vec![source],
+                result.state.workspace.revision,
+            )
+            .unwrap();
+        let attachment_id = state.attachments[0].id.clone();
+        let stale_path = manager.attachment_file_path(&attachment_id).unwrap();
+        let stale_relative = stale_path.strip_prefix(&canonical_original).unwrap().to_path_buf();
+
+        fs::rename(&canonical_original, &moved_root).unwrap();
+        manager
+            .commit_operation(
+                Operation::UpdateInstance {
+                    instance_id,
+                    name: Some("After Offline Rename".to_string()),
+                    notes: None,
+                    completed: None,
+                    template_id: None,
+                },
+                state.workspace.revision,
+            )
+            .unwrap();
+        let moved_stale_path = moved_root.join(&stale_relative);
+        assert!(moved_stale_path.is_file());
+
+        manager.fail_next_files_root_catalog_persist = true;
+        let error = manager
+            .configure_workspace_files_directory(&workspace_id, moved_root.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Injected Working Files catalog publication failure"));
+        assert!(moved_stale_path.is_file());
+        assert_eq!(
+            files_with_identity(&moved_root, &attachment_id),
+            vec![moved_stale_path.clone()]
+        );
+        assert_eq!(
+            manager
+                .catalog
+                .workspace_file_roots
+                .get(&workspace_id),
+            Some(&canonical_original)
+        );
+
+        manager
+            .configure_workspace_files_directory(&workspace_id, moved_root.clone())
+            .unwrap();
+        let configured_path = manager.attachment_file_path(&attachment_id).unwrap();
+        assert!(configured_path
+            .to_string_lossy()
+            .contains("After Offline Rename"));
+        assert_eq!(fs::read(configured_path).unwrap(), b"stable ID recovery bytes");
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(moved_root);
+    }
+
+    #[test]
+    fn configured_roots_cannot_overlap_app_data_or_another_workspace() {
+        let directory = temporary_app_data("working-root-overlap");
+        let first_root = temporary_app_data("working-root-overlap-first");
+        fs::create_dir_all(&first_root).unwrap();
+        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let first_id = manager.get_workspace_state().unwrap().workspace.id;
+        assert!(manager
+            .configure_workspace_files_directory(&first_id, directory.clone())
+            .is_err());
+        manager
+            .configure_workspace_files_directory(&first_id, first_root.clone())
+            .unwrap();
+        fs::create_dir(first_root.join("Nested")).unwrap();
+        assert!(manager
+            .create_workspace_with_files_root("Overlapping", first_root.join("Nested"))
+            .is_err());
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(first_root);
+    }
+
+    #[test]
+    fn unavailable_configured_root_does_not_block_metadata_recovery() {
+        let directory = temporary_app_data("offline-working-root");
+        let root = temporary_app_data("offline-working-root-selected");
+        let offline = root.with_extension("offline");
+        fs::create_dir_all(&root).unwrap();
+        let workspace_id;
+        {
+            let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+            workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+            manager
+                .configure_workspace_files_directory(&workspace_id, root.clone())
+                .unwrap();
+        }
+        fs::rename(&root, &offline).unwrap();
+        let manager = WorkspaceManager::open(directory.clone()).unwrap();
+        assert_eq!(manager.get_workspace_state().unwrap().workspace.id, workspace_id);
+        assert!(manager.workspace_files_path(&workspace_id).is_err());
+        assert!(manager
+            .list_workspaces()
+            .unwrap()
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == workspace_id && workspace.files_directory.is_some()));
+        drop(manager);
+        fs::rename(&offline, &root).unwrap();
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(root);
     }
 }
