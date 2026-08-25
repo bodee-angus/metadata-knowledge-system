@@ -3312,8 +3312,13 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // Keep Windows test vault roots short enough that the tests exercise
+        // Clade's managed hierarchy rather than the runner's long temp path.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        label.hash(&mut hasher);
+        let label_hash = hasher.finish() as u32;
         std::env::temp_dir().join(format!(
-            "mks-workspace-manager-{label}-{}-{stamp}",
+            "cw-{label_hash:08x}-{}-{stamp}",
             std::process::id()
         ))
     }
@@ -3940,7 +3945,11 @@ mod tests {
             persist_catalog(&manager.catalog_path, &committed_catalog).unwrap();
         }
         let reopened = open_blank_manager(directory.clone()).unwrap();
-        assert_eq!(reopened.list_workspaces().unwrap().workspaces.len(), 1);
+        // The untouched fresh-install Example Workspace is an unindexed,
+        // valid database here and is intentionally recovered alongside Keeper.
+        let recovered = reopened.list_workspaces().unwrap();
+        assert_eq!(recovered.workspaces.len(), 2);
+        assert!(!recovered.workspaces.iter().any(|workspace| workspace.id == first_id));
         assert_eq!(reopened.get_workspace_state().unwrap().workspace.id, second_id);
         assert!(!first_staged.exists());
         let _ = fs::remove_dir_all(directory);

@@ -2813,11 +2813,18 @@ fn storage_error(error: std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::{Hash, Hasher};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root(label: &str) -> PathBuf {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        std::env::temp_dir().join(format!("mks-attachment-storage-{label}-{}-{stamp}", std::process::id()))
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        label.hash(&mut hasher);
+        let label_hash = hasher.finish() as u32;
+        std::env::temp_dir().join(format!(
+            "ca-{label_hash:08x}-{}-{stamp}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -3124,6 +3131,7 @@ mod tests {
             )
             .unwrap();
         let importing = vault.join(PRIVATE_DIRECTORY).join(IMPORT_DIRECTORY);
+        fs::create_dir_all(&importing).unwrap();
         let owned = importing.join(format!(
             "portable_snapshot_{}_orphan.sqlite3",
             stable_identity_suffix(writer)
