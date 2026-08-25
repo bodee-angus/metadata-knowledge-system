@@ -4027,6 +4027,20 @@ mod tests{
                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
+             CREATE TABLE instances(id TEXT PRIMARY KEY);
+             CREATE TABLE instance_values(
+               instance_id TEXT NOT NULL,
+               field_id TEXT NOT NULL,
+               value_json TEXT NOT NULL,
+               PRIMARY KEY(instance_id,field_id)
+             );
+             CREATE TABLE instance_links(
+               instance_id TEXT NOT NULL,
+               field_id TEXT NOT NULL,
+               ordinal INTEGER NOT NULL,
+               target_instance_id TEXT NOT NULL,
+               PRIMARY KEY(instance_id,field_id,ordinal)
+             );
              INSERT INTO templates(id,name) VALUES('template_target','Target');
              INSERT INTO fields(id,name,field_type) VALUES('field_legacy','Legacy Link','link');"
         ).unwrap();
