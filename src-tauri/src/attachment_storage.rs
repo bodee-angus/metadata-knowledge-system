@@ -489,6 +489,8 @@ impl AttachmentStorage {
             }
             return Err(error);
         }
+        let preserve_legacy_files =
+            workspace_marker_version(&canonical_root)? == LEGACY_EXTERNAL_LAYOUT_VERSION;
 
         let mut created_files = Vec::new();
         let mut relocated_files = Vec::new();
@@ -502,14 +504,26 @@ impl AttachmentStorage {
                 )? {
                     continue;
                 }
-                if relocate_existing_target_file(
-                    &canonical_root,
-                    &destination,
-                    &record.id,
-                    record.size_bytes,
-                    &record.checksum_sha256,
-                    &mut relocated_files,
-                )? {
+                let reused_existing = if preserve_legacy_files {
+                    copy_existing_target_file(
+                        &canonical_root,
+                        &destination,
+                        &record.id,
+                        record.size_bytes,
+                        &record.checksum_sha256,
+                        &mut created_files,
+                    )
+                } else {
+                    relocate_existing_target_file(
+                        &canonical_root,
+                        &destination,
+                        &record.id,
+                        record.size_bytes,
+                        &record.checksum_sha256,
+                        &mut relocated_files,
+                    )
+                }?;
+                if reused_existing {
                     continue;
                 }
                 let source = self.file_path(workspace_id, record)?;
@@ -524,14 +538,26 @@ impl AttachmentStorage {
                 )? {
                     continue;
                 }
-                if relocate_existing_target_file(
-                    &canonical_root,
-                    &destination,
-                    &record.id,
-                    record.size_bytes,
-                    &record.checksum_sha256,
-                    &mut relocated_files,
-                )? {
+                let reused_existing = if preserve_legacy_files {
+                    copy_existing_target_file(
+                        &canonical_root,
+                        &destination,
+                        &record.id,
+                        record.size_bytes,
+                        &record.checksum_sha256,
+                        &mut created_files,
+                    )
+                } else {
+                    relocate_existing_target_file(
+                        &canonical_root,
+                        &destination,
+                        &record.id,
+                        record.size_bytes,
+                        &record.checksum_sha256,
+                        &mut relocated_files,
+                    )
+                }?;
+                if reused_existing {
                     continue;
                 }
                 let source = self.inbox_file_path(workspace_id, record)?;
@@ -2268,6 +2294,43 @@ fn relocate_existing_target_file(
     }
     fs::rename(source, destination).map_err(storage_error)?;
     relocated_files.push((source.to_path_buf(), destination.to_path_buf()));
+    Ok(true)
+}
+
+fn copy_existing_target_file(
+    root: &Path,
+    destination: &Path,
+    id: &str,
+    expected_size: i64,
+    expected_checksum: &str,
+    created_files: &mut Vec<PathBuf>,
+) -> Result<bool, String> {
+    let candidates = external_candidates(root, id)?;
+    let source = match candidates.as_slice() {
+        [] => return Ok(false),
+        [source] => source,
+        _ => {
+            return Err(format!(
+                "Managed file {id} exists in multiple locations inside the selected Working Files directory."
+            ))
+        }
+    };
+    if !verify_existing_destination(source, expected_size, expected_checksum)? {
+        return Ok(false);
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "Managed destination has no parent directory.".to_string())?;
+    ensure_managed_directory(root, parent)?;
+    if destination.exists() {
+        return Err("Managed file destination is already occupied.".to_string());
+    }
+    let (size, checksum) = copy_and_checksum(source, destination)?;
+    if size != expected_size || checksum != expected_checksum {
+        let _ = fs::remove_file(destination);
+        return Err("Copied managed bytes failed checksum verification.".to_string());
+    }
+    created_files.push(destination.to_path_buf());
     Ok(true)
 }
 
