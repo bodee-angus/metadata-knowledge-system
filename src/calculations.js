@@ -62,9 +62,77 @@ export function normalizeFunctionResultType(value, fallback = "number") {
   }[normalized] ?? fallback;
 }
 
+const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const FLOATING_DATETIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
+
+function floatingDisplayDate(match) {
+  const [, yearText, monthText, dayText, hourText = "0", minuteText = "0", secondText = "0", fractionText = ""] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  const millisecond = Number(fractionText.padEnd(3, "0").slice(0, 3) || 0);
+  const date = new Date(0);
+  date.setUTCHours(hour, minute, second, millisecond);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCFullYear() !== year
+    || date.getUTCMonth() !== month - 1
+    || date.getUTCDate() !== day
+    || date.getUTCHours() !== hour
+    || date.getUTCMinutes() !== minute
+    || date.getUTCSeconds() !== second) return null;
+  return date;
+}
+
+function displayDate(value) {
+  if (value instanceof Date) return Number.isFinite(value.valueOf()) ? { date: value, floating: false } : null;
+  const source = string(value).trim();
+  if (!source) return null;
+  const floatingMatch = source.match(DATE_ONLY_PATTERN) ?? source.match(FLOATING_DATETIME_PATTERN);
+  if (floatingMatch) {
+    const date = floatingDisplayDate(floatingMatch);
+    return date ? { date, floating: true } : null;
+  }
+  const date = new Date(source);
+  return Number.isFinite(date.valueOf()) ? { date, floating: false } : null;
+}
+
+function formatDisplayDate(value, options, locale) {
+  const parsed = displayDate(value);
+  if (!parsed) return value === null || value === undefined ? "" : String(value);
+  const formatOptions = parsed.floating ? { ...options, timeZone: "UTC" } : options;
+  try {
+    return new Intl.DateTimeFormat(locale, formatOptions).format(parsed.date);
+  } catch {
+    try {
+      return new Intl.DateTimeFormat(undefined, formatOptions).format(parsed.date);
+    } catch {
+      return String(value);
+    }
+  }
+}
+
+export function formatDateValue(value, locale = undefined) {
+  return formatDisplayDate(value, { dateStyle: "medium" }, locale);
+}
+
+export function formatDateTimeValue(value, locale = undefined) {
+  return formatDisplayDate(value, { dateStyle: "medium", timeStyle: "short" }, locale);
+}
+
+export function formatTemporalValue(value, valueType, locale = undefined) {
+  const type = normalizeFunctionResultType(valueType, string(valueType).trim());
+  if (type === "date") return formatDateValue(value, locale);
+  if (type === "datetime") return formatDateTimeValue(value, locale);
+  return value === null || value === undefined ? "" : String(value);
+}
+
 export function formatFunctionValue(value, resultType) {
   const type = normalizeFunctionResultType(resultType, "number");
   if (isBlankCalculationValue(value)) return "";
+  if (["date", "datetime"].includes(type)) return formatTemporalValue(value, type);
   if (type !== "duration") return type === "checkbox" ? (value ? "Yes" : "No") : String(value);
   const number = finiteNumber(value, "duration");
   const sign = number < 0 ? "−" : "";
@@ -666,12 +734,26 @@ function bucketDate(value, bucket) {
   return `${year}-${month}-${day}`;
 }
 
-function displayAnalysisValue(state, value) {
-  if (Array.isArray(value)) return value.map((entry) => displayAnalysisValue(state, entry)).join(", ");
+function analysisGroupValueType(state, groupBy) {
+  if (["createdAt", "updatedAt"].includes(groupBy?.systemField)) return "datetime";
+  if (groupBy?.kind !== "field") return "";
+  return fieldValueType(list(state.fields).find((field) => field.id === groupBy.fieldId));
+}
+
+function displayAnalysisValue(state, value, valueType = "") {
+  if (Array.isArray(value)) return value.map((entry) => displayAnalysisValue(state, entry, valueType)).join(", ");
   const instance = list(state.instances).find((entry) => entry.id === String(value));
   if (instance) return instance.name;
   const template = list(state.templates).find((entry) => entry.id === String(value));
-  return template?.name ?? String(value);
+  if (template) return template.name;
+  return ["date", "datetime"].includes(valueType) ? formatTemporalValue(value, valueType) : String(value);
+}
+
+function displayDateBucket(key, bucket) {
+  if (bucket === "year") return key;
+  if (bucket === "week") return `Week of ${formatDateValue(key)}`;
+  if (bucket === "month") return formatDisplayDate(`${key}-01`, { month: "long", year: "numeric" });
+  return formatDateValue(key);
 }
 
 function groupForInstance(state, instance, groupBy) {
@@ -683,12 +765,12 @@ function groupForInstance(state, instance, groupBy) {
   if (groupBy.dateBucket) {
     try {
       const key = bucketDate(value, groupBy.dateBucket);
-      return { key, label: key };
+      return { key, label: displayDateBucket(key, groupBy.dateBucket) };
     } catch {
       return { key: "invalid", label: "Invalid date" };
     }
   }
-  return { key: stableValueKey(value), label: displayAnalysisValue(state, value) };
+  return { key: stableValueKey(value), label: displayAnalysisValue(state, value, analysisGroupValueType(state, groupBy)) };
 }
 
 function measureValue(state, instances, measure) {

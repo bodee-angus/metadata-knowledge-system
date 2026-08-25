@@ -15,7 +15,7 @@ test("all package surfaces publish the same application version", async () => {
   const cargoLock = await readFile(new URL("../src-tauri/Cargo.lock", import.meta.url), "utf8");
   const tauriConfig = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
 
-  assert.equal(packageJson.version, "0.7.0");
+  assert.equal(packageJson.version, "0.8.0");
   assert.equal(packageLock.version, packageJson.version);
   assert.equal(packageLock.packages[""].version, packageJson.version);
   assert.match(cargoManifest, new RegExp(`^version = "${packageJson.version.replaceAll(".", "\\.")}"$`, "m"));
@@ -46,16 +46,18 @@ test("the locked Windows artifact is self-describing", async () => {
   assert.match(workflow, /Product: Clade/);
   assert.match(workflow, /Workspace catalog: workspace-catalog\.json/);
   assert.match(workflow, /Workspace databases: workspaces\/<opaque-workspace-id>\.sqlite3/);
-  assert.match(workflow, /Workspace Files root: user-selected per workspace; imports blocked until configured/);
-  assert.match(workflow, /Workspace Files hierarchy: Inbox; Templates\/<lineage>\/Instances\/<instance>; Archive; stable-ID suffixes/);
-  assert.match(workflow, /Workspace deletion removes selected external Workspace Files root: false/);
-  assert.match(workflow, /cohesive 14px rounded collection shells/);
+  assert.match(workflow, /Workspace Folder: user-selected complete portable vault per workspace; imports blocked until connected/);
+  assert.match(workflow, /Workspace Folder hierarchy: Inbox; Attachments\/<Template lineage>\/<Instance>; Archive; \.clade immutable database revisions/);
+  assert.match(workflow, /Portable safety: SHA-256 verified heads; parent-linked revisions; stale and divergent writers refused/);
+  assert.match(workflow, /Workspace removal or disconnect deletes portable Workspace Folder: false/);
+  assert.match(workflow, /cohesive rounded collections/);
   assert.match(workflow, /Function Fields; Analytics charts/);
-  assert.match(workflow, /Fresh or newly created workspace content: 0 Templates; 0 Fields; 0 Instances/);
+  assert.match(workflow, /Genuinely fresh install: removable generic Example Workspace plus separate blank My Workspace/);
+  assert.match(workflow, /Newly created workspace content: 0 Templates; 0 Fields; 0 Instances/);
   assert.match(workflow, /Legacy 0\.3 workspace: copied into one isolated catalog workspace when present/);
   assert.match(workflow, /Legacy 0\.3 rollback backup retained byte-for-byte when present: metadata-knowledge-system-v3\.sqlite3/);
   assert.match(workflow, /Data shared between workspaces: false/);
-  assert.match(workflow, /Snapshot or demonstration data bundled: false/);
+  assert.match(workflow, /Snapshot or user data bundled: false; generic Example Workspace authored for Clade/);
   assert.doesNotMatch(workflow, /Windows-Alpha-0\.2\.1/);
 
   const previewBuild = workflow.indexOf("npm run build:preview");

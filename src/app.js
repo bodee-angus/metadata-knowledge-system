@@ -47,6 +47,7 @@ import {
   commitWorkspaceOperation,
   createWorkspace,
   deleteWorkspace,
+  disconnectWorkspaceVault,
   isDesktopRuntime,
   importAttachments,
   importInboxFiles,
@@ -54,12 +55,14 @@ import {
   listWorkspaces,
   loadWorkspace,
   openWorkspace,
+  openWorkspaceVault,
   openWorkspaceFiles,
   previewWorkspaceOperation,
   previewDeleteWorkspace,
   permanentlyDeleteAttachment,
   reorderAttachments,
   renameWorkspace,
+  refreshWorkspaceVault,
   restoreAttachment,
   requestIntegrityAudit,
   openAttachment,
@@ -74,6 +77,8 @@ import { buildKnowledgeGraph, createKnowledgeGraphView } from "./graph.js";
 import {
   ANALYSIS_MEASURE_OPERATIONS,
   evaluateAnalysis,
+  formatDateTimeValue,
+  formatDateValue,
   formatFormula,
   formulaDependencies,
   normalizeAnalysisDefinition,
@@ -104,6 +109,7 @@ let adaptivePickerFrame = 0;
 let graphView = null;
 let renderedGraphProjection = null;
 let semanticNavigationTimer = 0;
+let templateFieldDrag = null;
 const workspaceFilesConfigurationCache = new Map();
 const workspaceFilesSetupPrompted = new Set();
 const workspaceFilesHydrationPending = new Set();
@@ -838,10 +844,22 @@ function updateChrome() {
   document.querySelector("#analysis-count").textContent = state.analyses.length;
   const managedFiles = state.attachments.length + (state.inboxFiles?.length ?? 0);
   document.querySelector("#file-count").textContent = managedFiles;
-  document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? "Clade workspace" : "Browser preview";
-  document.querySelector("#repository-status").textContent = runtime.error ? "Repository error" : runtime.ready ? runtime.persistent ? "Saved locally" : "Preview session" : "Connecting";
-  document.querySelector("#revision-label").textContent = runtime.ready ? `Revision ${state.workspace.revision}` : "Opening workspace";
-  document.querySelector("#status-dot").className = `status-dot ${runtime.error ? "error" : runtime.ready ? "ready" : ""}`;
+  const folderConnected = workspaceFilesConfiguration().status === "configured";
+  const vaultWarning = String(activeWorkspaceDescriptor()?.vaultWarning ?? "").trim();
+  const vaultNeedsAttention = runtime.ready && !runtime.error && Boolean(vaultWarning);
+  const repositoryStatus = runtime.error ? "Repository error" : vaultNeedsAttention ? "Workspace Folder needs attention" : runtime.ready ? runtime.persistent ? folderConnected ? "Saved to Workspace Folder" : "Saved on this computer" : "Preview session" : "Connecting";
+  const revisionLabel = runtime.ready ? `Revision ${state.workspace.revision}${vaultNeedsAttention ? " · Refresh available" : ""}` : "Opening workspace";
+  const statusCopy = document.querySelector(".sidebar-status-copy");
+  const refreshButton = document.querySelector("#vault-refresh-button");
+  document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? folderConnected ? "Portable workspace" : "Clade workspace" : "Browser preview";
+  document.querySelector("#repository-status").textContent = repositoryStatus;
+  document.querySelector("#revision-label").textContent = revisionLabel;
+  document.querySelector("#status-dot").className = `status-dot ${runtime.error ? "error" : vaultNeedsAttention ? "warning" : runtime.ready ? "ready" : ""}`;
+  statusCopy.title = vaultNeedsAttention ? vaultWarning : "";
+  statusCopy.setAttribute("aria-label", vaultNeedsAttention ? `${repositoryStatus}. ${vaultWarning}` : `${repositoryStatus}. ${revisionLabel}`);
+  refreshButton.hidden = !vaultNeedsAttention;
+  refreshButton.title = vaultNeedsAttention ? `Refresh Workspace Folder. ${vaultWarning}` : "";
+  refreshButton.setAttribute("aria-label", vaultNeedsAttention ? `Refresh Workspace Folder. ${vaultWarning}` : "Refresh Workspace Folder");
   document.querySelectorAll(".nav-item").forEach((node) => {
     const active = node.dataset.view === (route.kind === OBJECT_KINDS.WORKSPACE ? route.id : owningWorkspace(route.kind));
     node.classList.toggle("active", active);
@@ -1018,19 +1036,22 @@ function renderTemplateDetail(template) {
     </section>
     <section class="section-block">
       <div class="section-heading"><div><h2>Fields</h2></div><div>${button("Add existing Field", "add-field-to-template", { id: template.id })}${button("Define new Field", "create-field", { id: template.id, primary: true, icon: "+" })}</div></div>
-      ${contract.length ? `<div class="contract-list">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id), direct.length)).join("")}</div>` : emptyState({ compact: true, title: "Add the first Field", body: "Choose an existing Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
+      ${contract.length ? `<p id="field-order-help" class="visually-hidden">Drag a direct Field by its handle to reorder it. With a handle focused, use the Arrow keys, Home, or End. The new order saves automatically.</p><div class="contract-list" data-template-field-list data-template-id="${escapeAttr(template.id)}" aria-describedby="field-order-help">${contract.map((field, index) => contractRow(template, field, index, direct.findIndex((entry) => entry.id === field.id))).join("")}</div>` : emptyState({ compact: true, title: "Add the first Field", body: "Choose an existing Field or define a new one for this Template.", action: button("Define new Field", "create-field", { id: template.id, primary: true }) })}
     </section>
     ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Define Child Template", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
     <section class="danger-zone"><div><h2>Delete this Template</h2><p>Deletion is blocked while child Templates or Instances depend on it.</p></div>${button("Delete Template", "delete-template", { id: template.id, danger: true })}</section>`;
 }
 
-function contractRow(template, field, index, directIndex, directTotal) {
+function contractRow(template, field, index, directIndex) {
   const origin = state.templates.find((entry) => entry.id === field.originTemplateId);
-  return `<div class="contract-row">
+  const direct = !field.inherited;
+  const handle = direct ? `<button class="field-drag-handle" type="button" data-field-drag-handle data-field-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}" data-direct-index="${directIndex}" aria-label="Reorder ${escapeAttr(field.name)}" aria-describedby="field-order-help" aria-keyshortcuts="ArrowUp ArrowDown Home End"><svg viewBox="0 0 12 18" aria-hidden="true"><circle cx="3" cy="3" r="1.25"/><circle cx="9" cy="3" r="1.25"/><circle cx="3" cy="9" r="1.25"/><circle cx="9" cy="9" r="1.25"/><circle cx="3" cy="15" r="1.25"/><circle cx="9" cy="15" r="1.25"/></svg></button>` : '<span class="field-drag-spacer" aria-hidden="true"></span>';
+  return `<div class="contract-row ${direct ? "direct-field-row" : "inherited-field-row"}" data-contract-row data-field-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}"${direct ? ` data-direct-index="${directIndex}"` : ""}>
+    ${handle}
     <span class="order-number">${index + 1}</span>
     <div class="contract-identity">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)} · ${conceptLink("field-role", field.role)}</small></div>
     <div class="contract-origin">${field.inherited ? `<span class="badge inherited">Inherited</span>${origin ? semanticName("template", origin, { editable: false }) : ""}` : '<span class="badge direct">Defined here</span>'}</div>
-    <div class="row-actions">${field.inherited ? "" : `<button class="mini-action" type="button" data-action="move-field" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}" data-position="${directIndex - 1}" ${directIndex <= 0 ? "disabled" : ""} aria-label="Move up among direct Fields">↑</button><button class="mini-action" type="button" data-action="move-field" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}" data-position="${directIndex + 1}" ${directIndex >= directTotal - 1 ? "disabled" : ""} aria-label="Move down among direct Fields">↓</button><button class="mini-action danger-text" type="button" data-action="remove-field-from-template" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}">Remove</button>`}</div>
+    <div class="row-actions">${direct ? `<button class="mini-action danger-text" type="button" data-action="remove-field-from-template" data-id="${escapeAttr(field.id)}" data-template-id="${escapeAttr(template.id)}">Remove</button>` : ""}</div>
   </div>`;
 }
 
@@ -1104,8 +1125,9 @@ function formatAnalysisValue(value, measure) {
   const field = state.fields.find((entry) => entry.id === measure?.fieldId);
   const type = calculatedFieldType(field);
   if (type === "duration") return formatDuration(value);
+  if (type === "date") return formatDateValue(value) || String(value);
+  if (type === "datetime") return formatDateTimeValue(value) || String(value);
   if (typeof value === "number") return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-  if (["date", "datetime"].includes(type)) return formatTime(value) || String(value);
   return String(value);
 }
 
@@ -1378,7 +1400,7 @@ function workspaceFilesReady() {
 }
 
 function managedImportDisabledAttribute() {
-  return workspaceFilesReady() ? "" : ' disabled title="Choose a Workspace Files folder before importing."';
+  return workspaceFilesReady() ? "" : ' disabled title="Connect a Workspace Folder before importing."';
 }
 
 function attachmentCard(attachment, index, total) {
@@ -1419,19 +1441,20 @@ function archivedFileRow(file, owned) {
 function managedStoragePanel() {
   const configuration = workspaceFilesConfiguration();
   if (configuration.status === "unconfigured") {
+    const hasExistingData = state.workspace.revision > 0 || state.templates.length > 0 || state.fields.length > 0 || state.instances.length > 0 || state.attachments.length > 0 || state.inboxFiles.length > 0;
     return `<section class="managed-storage setup" aria-labelledby="managed-storage-title">
       <div class="managed-storage-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.6 2h9.4v8.25a2.25 2.25 0 0 1-2.25 2.25H5.75a2.25 2.25 0 0 1-2.25-2.25V7.5Z"/><path d="M5 7.5V6.25A2.25 2.25 0 0 1 7.25 4h3.1l1.65 2h4.75A2.25 2.25 0 0 1 19 8.25V9"/></svg></div>
-      <div class="managed-storage-body"><h2 id="managed-storage-title">Choose a Workspace Files Folder</h2><p>Imported files enter its Inbox, then move into Template and Instance folders when attached. The folder remains visible in Explorer, where its files can be copied normally.</p><div class="managed-storage-location unconfigured"><span>Location</span><code data-workspace-files-path>No folder selected</code></div></div>
-      <div class="managed-storage-action">${button("Choose Folder", "choose-workspace-files-directory", { primary: true })}</div>
+      <div class="managed-storage-body"><h2 id="managed-storage-title">Connect a Workspace Folder</h2><p>${hasExistingData ? "Choose a new folder to migrate this local workspace’s database, history, and attachments into it. Your current data remains in place until the new copy is complete and verified." : "Choose a new folder to make it the complete portable home for this local workspace, including its database, history, and attachments."} If the folder already contains a Clade workspace, open it with its existing identity instead.</p><div class="managed-storage-location unconfigured"><span>Workspace Folder</span><code data-workspace-files-path>No folder connected</code></div></div>
+      <div class="managed-storage-action">${button("Open Existing Folder", "open-existing-workspace-vault", { quiet: true })}${button(hasExistingData ? "Choose New Folder and Migrate" : "Choose New Folder", "choose-workspace-files-directory", { primary: true })}</div>
     </section>`;
   }
   const configured = configuration.status === "configured";
   const pathLabel = configured ? configuration.path : configuration.status === "loading" ? "Checking configuration…" : configuration.status === "error" ? "Location unavailable" : "Available in the installed application";
-  const disabled = configured ? "" : ' disabled title="Choose a Workspace Files folder first."';
+  const disabled = configured ? "" : ' disabled title="Connect a Workspace Folder first."';
   return `<section class="managed-storage ${configuration.status}" aria-labelledby="managed-storage-title">
     <div class="managed-storage-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.6 2h9.4v8.25a2.25 2.25 0 0 1-2.25 2.25H5.75a2.25 2.25 0 0 1-2.25-2.25V7.5Z"/><path d="M5 7.5V6.25A2.25 2.25 0 0 1 7.25 4h3.1l1.65 2h4.75A2.25 2.25 0 0 1 19 8.25V9"/></svg></div>
-    <div class="managed-storage-body"><h2 id="managed-storage-title">Workspace Files</h2><p>Imported files enter this workspace’s Inbox. When attached, Clade stores them in Template and Instance folders. Open the folder in Explorer to inspect or copy the managed files.</p><div class="managed-storage-location"><span>Location</span><code data-workspace-files-path aria-live="polite" title="${escapeAttr(configuration.path || configuration.error || "")}">${escapeHtml(pathLabel)}</code>${button("Copy Path", "copy-text", { quiet: true, extra: ` data-storage-path-copy data-copy-value="${escapeAttr(configuration.path)}"${disabled}` })}</div></div>
-    <div class="managed-storage-action">${configured ? button("Change Folder", "choose-workspace-files-directory", { quiet: true }) : configuration.status === "error" ? button("Choose Folder", "choose-workspace-files-directory", { quiet: true }) : ""}${button("Open Folder", "open-workspace-files", { extra: disabled })}</div>
+    <div class="managed-storage-body"><div class="managed-storage-title-line"><h2 id="managed-storage-title">Workspace Folder</h2>${configured ? '<span class="vault-status connected"><span aria-hidden="true"></span>Connected</span>' : ""}</div><p>This folder contains the complete portable workspace: Templates, Fields, Instances, history, and attachments. Let your cloud provider finish syncing before opening or refreshing it on another computer.</p><div class="managed-storage-location"><span>Workspace Folder</span><code data-workspace-files-path aria-live="polite" title="${escapeAttr(configuration.path || configuration.error || "")}">${escapeHtml(pathLabel)}</code>${button("Copy Path", "copy-text", { quiet: true, extra: ` data-storage-path-copy data-copy-value="${escapeAttr(configuration.path)}"${disabled}` })}</div></div>
+    <div class="managed-storage-action">${configured ? button("Refresh", "refresh-workspace-vault", { quiet: true }) : ""}${button("Open Folder", "open-workspace-files", { extra: disabled })}${configured ? button("Move Folder", "choose-workspace-files-directory", { quiet: true }) : configuration.status === "error" ? button("Choose Folder", "choose-workspace-files-directory", { quiet: true }) : ""}${configured ? button("Disconnect", "review-disconnect-workspace-vault", { quiet: true }) : ""}</div>
   </section>`;
 }
 
@@ -1443,7 +1466,7 @@ function renderFiles() {
   const archived = [...archivedInbox.map((file) => ({ file, owned: false })), ...archivedOwned.map((file) => ({ file, owned: true }))]
     .sort((left, right) => archivedFileSort(left.file, right.file));
   const importDisabled = managedImportDisabledAttribute();
-  contentPanel.innerHTML = `${pageHeader("Files", { subtitle: "Files copied into and managed by this workspace", actions: button("Import to Inbox", "import-inbox-files", { primary: true, extra: importDisabled }) })}
+  contentPanel.innerHTML = `${pageHeader("Files", { subtitle: "Attachments stored inside this portable workspace", actions: button("Import to Inbox", "import-inbox-files", { primary: true, extra: importDisabled }) })}
     ${managedStoragePanel()}
     <section class="file-lifecycle-summary"><div><strong>${inbox.length}</strong><span>Inbox</span></div><div><strong>${attached.length}</strong><span>Attached</span></div><div><strong>${archived.length}</strong><span>Archived</span></div></section>
     <section class="files-section"><div class="section-heading"><h2>Inbox</h2></div>${inbox.length ? `<div class="file-card-grid">${inbox.map(inboxFileCard).join("")}</div>` : emptyState({ compact: true, title: "Inbox empty", body: "Import files here before deciding which Instance should own them.", action: button("Import to Inbox", "import-inbox-files", { primary: true, extra: importDisabled }) })}</section>
@@ -1471,7 +1494,8 @@ async function hydrateWorkspaceFilesLocation() {
 
 function openWorkspaceFilesSetupPrompt() {
   if (!runtime.desktop || workspaceFilesReady()) return;
-  showModal(`${modalHeader("Choose a Workspace Files Folder", "Clade needs one user-selected folder for each workspace before files can be imported.")}<div class="workspace-files-prompt"><div class="managed-storage-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.6 2h9.4v8.25a2.25 2.25 0 0 1-2.25 2.25H5.75a2.25 2.25 0 0 1-2.25-2.25V7.5Z"/><path d="M5 7.5V6.25A2.25 2.25 0 0 1 7.25 4h3.1l1.65 2h4.75A2.25 2.25 0 0 1 19 8.25V9"/></svg></div><div><h3>Your files remain ordinary files</h3><p>Imports begin in the Inbox and move into Template and Instance folders when attached. You can open the selected folder in Explorer and copy its contents whenever you wish.</p></div></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">Not Now</button>${button("Choose Folder", "choose-workspace-files-directory", { primary: true })}</div>`, { label: "Set up Workspace Files" });
+  const hasExistingData = state.workspace.revision > 0 || state.templates.length > 0 || state.fields.length > 0 || state.instances.length > 0 || state.attachments.length > 0 || state.inboxFiles.length > 0;
+  showModal(`${modalHeader("Connect a Workspace Folder", "Choose whether to create a portable home for this local workspace or connect one that already exists.")}<div class="workspace-files-prompt"><div class="managed-storage-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.6 2h9.4v8.25a2.25 2.25 0 0 1-2.25 2.25H5.75a2.25 2.25 0 0 1-2.25-2.25V7.5Z"/><path d="M5 7.5V6.25A2.25 2.25 0 0 1 7.25 4h3.1l1.65 2h4.75A2.25 2.25 0 0 1 19 8.25V9"/></svg></div><div><h3>${hasExistingData ? "Migrate this local workspace to a new folder" : "Create a new Workspace Folder for this local workspace"}</h3><p>${hasExistingData ? "Clade copies the current database, history, and attachments into a new selected folder, verifies the result, and only then switches to it. Nothing is discarded if migration cannot complete." : "Choose a new local or cloud-synced folder. Clade will store this workspace’s database and attachments together there."}</p><p class="workspace-folder-choice-note"><strong>Already have a Clade Workspace Folder?</strong> Open Existing Folder connects the identity and data stored there. It does not merge with or replace this local workspace.</p></div></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">Not Now</button>${button("Open Existing Folder", "open-existing-workspace-vault")}${button(hasExistingData ? "Choose New Folder and Migrate" : "Choose New Folder", "choose-workspace-files-directory", { primary: true })}</div>`, { label: "Connect a Workspace Folder" });
 }
 
 function maybePromptWorkspaceFilesSetup() {
@@ -1538,11 +1562,13 @@ function renderInstanceDetail(instance) {
   if (!template) return renderNotFound();
   const fields = effectiveTemplateFields(state, template.id);
   const missing = fields.filter((field) => isBlank(instanceValue(state, instance.id, field.id)));
+  const baseHref = routeHash("base", template.id);
+  const baseAction = `<a class="button" href="${escapeAttr(baseHref)}" data-route aria-label="Open ${escapeAttr(template.name)} Base" title="Open ${escapeAttr(template.name)} Base">Open Base</a>`;
   contentPanel.innerHTML = `${pageHeader(semanticName("instance", instance, { className: "heading-link" }), {
     breadcrumb: `<a href="#/instances" data-route>Instances</a><span>›</span>${semanticName("template", template, { editable: false })}`,
-    actions: button("Edit Instance", "edit-instance", { id: instance.id, primary: true }),
+    actions: `${baseAction}${button("Edit Instance", "edit-instance", { id: instance.id, primary: true })}`,
   })}
-    <section class="record-status"><div><span class="badge ${instance.completed ? "complete" : "incomplete"}">${instance.completed ? "Complete" : "Incomplete"}</span><span>${!fields.length ? "This Template has no Fields" : missing.length ? `${collectionLabel(missing.length, "Field value")} remaining` : "Every Field has a value"}</span></div><a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open ${escapeHtml(template.name)} Base</a></section>
+    <section class="record-status"><div><span class="badge ${instance.completed ? "complete" : "incomplete"}">${instance.completed ? "Complete" : "Incomplete"}</span><span>${!fields.length ? "This Template has no Fields" : missing.length ? `${collectionLabel(missing.length, "Field value")} remaining` : "Every Field has a value"}</span></div></section>
     <section class="record-sheet">${fields.length ? fields.map((field) => instanceFieldRow(instance, field)).join("") : emptyState({ compact: true, title: "This Template has no Fields", body: "Add Fields to its Template contract before entering structured values.", action: `<a class="button primary" href="${escapeAttr(routeHash("template", template.id))}" data-route>Open Template</a>` })}</section>
     ${renderAttachments(instance)}
     ${renderEmbeddedBases(instance)}
@@ -1616,6 +1642,8 @@ function renderValue(field, value, error = "") {
   if (Array.isArray(value)) return `<span class="value-tags">${value.map((entry) => `<span>${escapeHtml(entry)}</span>`).join("")}</span>`;
   if (valueType === "duration") return `<span class="duration-value" title="${escapeAttr(`${Number(value).toLocaleString()} milliseconds`)}">${escapeHtml(formatDuration(value))}</span>`;
   if (valueType === "number" && Number.isFinite(Number(value))) return Number(value).toLocaleString();
+  if (valueType === "date") return `<time datetime="${escapeAttr(String(value))}">${escapeHtml(formatDateValue(value))}</time>`;
+  if (valueType === "datetime") return `<time datetime="${escapeAttr(String(value))}">${escapeHtml(formatDateTimeValue(value))}</time>`;
   return escapeHtml(value);
 }
 
@@ -1676,8 +1704,9 @@ function normalizedWorkspaceCatalog(value = workspaceCatalog) {
         name: state.workspace.name,
         active: true,
         revision: state.workspace.revision,
+        vaultWarning: String(entry.vaultWarning ?? "").trim() || null,
         summary: { templates: state.templates.length, fields: state.fields.length, instances: state.instances.length },
-      } : { ...entry, active: false }),
+      } : { ...entry, active: false, vaultWarning: String(entry.vaultWarning ?? "").trim() || null }),
     };
   }
   return {
@@ -1687,6 +1716,7 @@ function normalizedWorkspaceCatalog(value = workspaceCatalog) {
       name: state.workspace.name,
       active: true,
       revision: state.workspace.revision,
+      vaultWarning: null,
       summary: { templates: state.templates.length, fields: state.fields.length, instances: state.instances.length },
     }],
   };
@@ -1702,30 +1732,51 @@ function openWorkspaceManager() {
   const options = catalog.workspaces.map((entry) => ({ id: entry.id, name: entry.name, detail: `${workspaceSummary(entry)}${entry.id === catalog.activeWorkspaceId ? " · Active" : ""}` }));
   const cards = catalog.workspaces.map((entry) => {
     const active = entry.id === catalog.activeWorkspaceId;
-    return `<article class="workspace-card ${active ? "active" : ""}"><span class="workspace-card-mark" aria-hidden="true"></span><div><div class="workspace-card-title"><strong>${escapeHtml(entry.name)}</strong>${active ? '<span class="badge complete">Active</span>' : ""}</div><small>${escapeHtml(workspaceSummary(entry))} · Revision ${Number(entry.revision ?? 0)}</small></div><div class="workspace-card-actions">${button("Rename", "rename-catalog-workspace", { id: entry.id, quiet: true })}${button("Delete", "delete-catalog-workspace", { id: entry.id, danger: true, quiet: true, extra: active ? ' disabled title="Switch to another workspace before deleting this one."' : "" })}</div></article>`;
+    const folder = String(entry.filesDirectory ?? "").trim();
+    const vaultWarning = String(entry.vaultWarning ?? "").trim();
+    const warningDetail = vaultWarning.replace(/^Portable vault needs attention:\s*/i, "").trim() || "The Workspace Folder needs attention.";
+    const folderStatus = vaultWarning
+      ? `<span class="vault-status warning" title="${escapeAttr(vaultWarning)}"><span aria-hidden="true">!</span>Needs attention</span>`
+      : folder
+        ? '<span class="vault-status connected"><span aria-hidden="true"></span>Folder connected</span>'
+        : '<span class="vault-status local">This computer only</span>';
+    const refreshAction = active && vaultWarning
+      ? button("Refresh Folder", "refresh-workspace-vault", { quiet: true, extra: ' data-workspace-manager-refresh="true"' })
+      : "";
+    return `<article class="workspace-card ${active ? "active" : ""} ${vaultWarning ? "has-warning" : ""}">
+      <span class="workspace-card-mark" aria-hidden="true"></span>
+      <div>
+        <div class="workspace-card-title"><strong>${escapeHtml(entry.name)}</strong>${active ? '<span class="badge complete">Active</span>' : ""}${folderStatus}</div>
+        <small>${escapeHtml(workspaceSummary(entry))} · Revision ${Number(entry.revision ?? 0)}</small>
+        ${folder ? `<code class="workspace-card-path" title="${escapeAttr(folder)}">${escapeHtml(folder)}</code>` : ""}
+        ${vaultWarning ? `<p class="workspace-card-warning"><span aria-hidden="true">!</span><span>${escapeHtml(warningDetail)}</span></p>` : ""}
+      </div>
+      <div class="workspace-card-actions">${refreshAction}${button("Rename", "rename-catalog-workspace", { id: entry.id, quiet: true })}${button(folder ? "Remove" : "Delete", "delete-catalog-workspace", { id: entry.id, danger: true, quiet: true, extra: active ? ' disabled title="Switch to another workspace before removing it from this installation."' : "" })}</div>
+    </article>`;
   }).join("");
-  showModal(`${modalHeader("Workspaces", "Each workspace is a discrete local system with its own Templates, Fields, Instances, history, and database.")}
+  showModal(`${modalHeader("Workspaces", "A Workspace Folder contains the complete system and can be opened by another Clade installation after the folder finishes syncing.")}
     <div class="workspace-manager">
       <form class="workspace-open-form" data-form="open-workspace">
-        ${formField("Open workspace", searchablePicker({ name: "workspaceId", items: options, selected: catalog.activeWorkspaceId, blankLabel: null, required: true, searchLabel: "Search workspaces" }), "Selecting a workspace never merges or shares its data.")}
+        ${formField("Switch workspace", searchablePicker({ name: "workspaceId", items: options, selected: catalog.activeWorkspaceId, blankLabel: null, required: true, searchLabel: "Search workspaces" }), "Switching does not merge data between workspaces.")}
         <button class="button primary" type="submit">Open</button>
       </form>
-      <div class="workspace-manager-heading"><div><h3>${collectionLabel(catalog.workspaces.length, "workspace")}</h3></div>${button("New Workspace", "create-catalog-workspace", { icon: "+" })}</div>
+      <div class="workspace-manager-actions"><div><strong>Use a Workspace Folder</strong><small>Create a blank workspace or connect one that already exists in a local or cloud-synced folder.</small></div><div>${button("Open Existing Folder", "open-existing-workspace-vault")}${button("New Workspace", "create-catalog-workspace", { icon: "+", primary: true })}</div></div>
+      <div class="workspace-manager-heading"><div><h3>${collectionLabel(catalog.workspaces.length, "workspace")}</h3></div></div>
       <div class="workspace-card-list">${cards}</div>
     </div>`, { label: "Manage workspaces", wide: true });
 }
 
 function openCreateWorkspaceForm() {
-  showModal(`${modalHeader("New Workspace", "Create a completely empty system that shares no data with any other workspace.")}<form class="modal-form" data-form="create-workspace">${formField("Workspace name", '<input name="name" required autocomplete="off" autofocus placeholder="Name this workspace">', "The new workspace starts with 0 Templates, 0 Fields, and 0 Instances.")}<div class="isolation-note"><p><strong>Discrete by design</strong><small>Its database, schema, records, and history remain separate.</small></p></div><div class="workspace-files-form-note"><strong>Choose its Files folder next</strong><p>After you continue, Clade will ask where this workspace should keep imported files. Closing the folder chooser cancels creation without leaving a partial workspace.</p></div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Choose Folder and Create</button></div></form>`, { label: "Create workspace" });
+  showModal(`${modalHeader("New Workspace", "Create a blank portable workspace in a folder you choose.")}<form class="modal-form" data-form="create-workspace">${formField("Workspace name", '<input name="name" required autocomplete="off" autofocus placeholder="Name this workspace">', "The new workspace starts with 0 Templates, 0 Fields, and 0 Instances.")}<div class="isolation-note"><p><strong>Complete and portable</strong><small>Its database, history, and attachments live together without merging with another workspace.</small></p></div><div class="workspace-files-form-note"><strong>Choose its Workspace Folder next</strong><p>You can select a folder in iCloud Drive, OneDrive, Dropbox, or another location. After it finishes syncing, use Open Existing Folder on another computer to continue with the same data. Closing the folder chooser cancels creation without leaving a partial workspace.</p></div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Choose Folder and Create</button></div></form>`, { label: "Create workspace" });
 }
 
 function openRenameWorkspaceForm(workspaceId) {
   const descriptor = normalizedWorkspaceCatalog().workspaces.find((entry) => entry.id === workspaceId);
   if (!descriptor) return;
-  showModal(`${modalHeader("Rename Workspace", "The display name changes everywhere within this workspace without moving or merging its data.")}<form class="modal-form" data-form="rename-catalog-workspace" data-workspace-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor.revision ?? 0)}">${formField("Workspace name", `<input name="name" required autocomplete="off" autofocus value="${escapeAttr(descriptor.name)}">`)}<div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Rename Workspace</button></div></form>`, { label: "Rename workspace" });
+  showModal(`${modalHeader("Rename Workspace", "The display name changes throughout the workspace and in its portable metadata without moving the folder.")}<form class="modal-form" data-form="rename-catalog-workspace" data-workspace-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor.revision ?? 0)}">${formField("Workspace name", `<input name="name" required autocomplete="off" autofocus value="${escapeAttr(descriptor.name)}">`)}<div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Back</button><button class="button primary" type="submit">Rename Workspace</button></div></form>`, { label: "Rename workspace" });
 }
 
-async function applyWorkspaceLifecycle(action, success) {
+async function applyWorkspaceLifecycle(action, success, { closeDialog = true, resetRoute = true } = {}) {
   if (busy) return;
   setBusy(true, "Updating workspace");
   try {
@@ -1738,9 +1789,12 @@ async function applyWorkspaceLifecycle(action, success) {
     state = normalizeWorkspaceState(result.state);
     workspaceCatalog = normalizedWorkspaceCatalog(result.catalog);
     auditReport = null;
-    closeModal({ restoreFocus: false });
-    window.history.replaceState({}, "", "#/home");
-    route = parseRouteHash(window.location.hash);
+    workspaceFilesConfigurationCache.delete(state.workspace.id);
+    if (closeDialog && !modalLayer.hidden) closeModal({ restoreFocus: false });
+    if (resetRoute) {
+      window.history.replaceState({}, "", "#/home");
+      route = parseRouteHash(window.location.hash);
+    }
     render();
     toast(success);
     for (const warning of result.warnings ?? []) {
@@ -1760,20 +1814,22 @@ async function configureWorkspaceFilesDirectory() {
     return;
   }
   const workspaceId = state.workspace.id;
-  setBusy(true, "Choosing Workspace Files folder");
+  const movingExistingFolder = workspaceFilesReady();
+  const migratingExistingData = !movingExistingFolder && (state.workspace.revision > 0 || state.templates.length > 0 || state.fields.length > 0 || state.instances.length > 0 || state.attachments.length > 0 || state.inboxFiles.length > 0);
+  setBusy(true, movingExistingFolder ? "Moving Workspace Folder" : migratingExistingData ? "Migrating workspace" : "Creating Workspace Folder");
   try {
     const result = await chooseWorkspaceFilesDirectory(workspaceId);
     if (result == null || result.cancelled === true) {
       toast("Folder selection cancelled. Nothing was changed.", "warning");
       return;
     }
-    if (!result.state || !result.catalog) throw new WorkspaceError("Clade received an incomplete Workspace Files response.");
+    if (!result.state || !result.catalog) throw new WorkspaceError("Clade received an incomplete Workspace Folder response.");
     state = normalizeWorkspaceState(result.state);
     workspaceCatalog = normalizedWorkspaceCatalog(result.catalog);
     workspaceFilesConfigurationCache.delete(workspaceId);
     if (!modalLayer.hidden) closeModal({ restoreFocus: false });
     render();
-    toast("Workspace Files folder updated.");
+    toast(movingExistingFolder ? "Workspace Folder moved and verified." : migratingExistingData ? "Existing workspace migrated and verified." : "Workspace Folder connected.");
     for (const warning of result.warnings ?? []) {
       toast(typeof warning === "string" ? warning : warning.message ?? String(warning), "warning");
     }
@@ -1788,7 +1844,34 @@ async function configureWorkspaceFilesDirectory() {
 async function openCatalogWorkspace(workspaceId) {
   if (!runtime.desktop) throw new WorkspaceError("Multiple persistent workspaces are available in the installed desktop application.");
   if (workspaceId === normalizedWorkspaceCatalog().activeWorkspaceId) return closeModal();
-  return applyWorkspaceLifecycle(() => openWorkspace(workspaceId), "Workspace opened. Its data remains isolated from every other workspace.");
+  return applyWorkspaceLifecycle(() => openWorkspace(workspaceId), "Workspace opened.");
+}
+
+async function openExistingWorkspaceVault() {
+  if (!runtime.desktop) throw new WorkspaceError("Portable Workspace Folders are available in the installed desktop application.");
+  return applyWorkspaceLifecycle(
+    () => openWorkspaceVault(),
+    "Workspace Folder connected. This installation now uses the workspace stored there.",
+  );
+}
+
+async function refreshActiveWorkspaceVault() {
+  if (!runtime.desktop || busy) return;
+  if (!workspaceFilesReady()) {
+    openWorkspaceFilesSetupPrompt();
+    return;
+  }
+  return applyWorkspaceLifecycle(
+    () => refreshWorkspaceVault(state.workspace.id),
+    "Workspace refreshed from its folder.",
+    { closeDialog: false, resetRoute: false },
+  );
+}
+
+function reviewDisconnectWorkspaceVault() {
+  const configuration = workspaceFilesConfiguration();
+  if (configuration.status !== "configured") return;
+  showModal(`${modalHeader("Disconnect Workspace Folder", "Stop this Clade installation from synchronizing with the selected folder.")}<div class="impact-review disconnect-vault-review"><div class="workspace-files-form-note"><strong>No data or files will be deleted</strong><p>The Workspace Folder remains intact and can be opened again here or on another computer. This installation also preserves its local workspace cache. File imports remain paused until a Workspace Folder is connected.</p></div><div class="managed-storage-location"><span>Folder to preserve</span><code title="${escapeAttr(configuration.path)}">${escapeHtml(configuration.path)}</code></div></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button>${button("Disconnect Folder", "confirm-disconnect-workspace-vault", { danger: true })}</div>`, { label: "Disconnect Workspace Folder" });
 }
 
 async function reviewWorkspaceDeletion(workspaceId) {
@@ -1798,7 +1881,11 @@ async function reviewWorkspaceDeletion(workspaceId) {
     const preview = await previewDeleteWorkspace(workspaceId);
     const descriptor = preview.workspace ?? normalizedWorkspaceCatalog().workspaces.find((entry) => entry.id === workspaceId);
     const counts = preview.counts ?? {};
-    showModal(`${modalHeader(`Delete ${descriptor?.name ?? "Workspace"}`, "Deleting a workspace removes its separate database and cannot be undone.")}<div class="impact-review"><div class="impact-grid workspace-impact"><div><strong>${Number(counts.templates ?? 0)}</strong><span>Templates</span></div><div><strong>${Number(counts.fields ?? 0)}</strong><span>Fields</span></div><div><strong>${Number(counts.instances ?? 0)}</strong><span>Instances</span></div><div><strong>${Number(counts.auditEntries ?? 0)}</strong><span>History</span></div></div>${(preview.warnings ?? []).map((warning) => `<div class="warning-list"><p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? String(warning))}</p></div>`).join("")}${(preview.blockers ?? []).length ? `<div class="blocker-list"><strong>This workspace cannot be deleted</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? String(blocker))}</p>`).join("")}</div>` : `<label class="confirmation-field"><span>Type the workspace ID to confirm</span><input data-workspace-delete-confirmation autocomplete="off" placeholder="${escapeAttr(workspaceId)}"><small>${escapeHtml(workspaceId)}</small></label>`}</div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Cancel</button>${preview.allowed !== false ? `<button class="button danger" type="button" data-action="confirm-delete-catalog-workspace" data-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor?.revision ?? 0)}" disabled>Delete Workspace</button>` : ""}</div>`, { label: "Delete workspace" });
+    const portable = Boolean(String(descriptor?.filesDirectory ?? "").trim());
+    const title = portable ? `Remove ${descriptor?.name ?? "Workspace"}` : `Delete ${descriptor?.name ?? "Workspace"}`;
+    const summary = portable ? "Remove this installation’s connection and local cache. The portable Workspace Folder remains untouched." : "This workspace exists only on this computer. Deleting its local database cannot be undone.";
+    const preservedFolder = portable ? `<div class="workspace-files-form-note"><strong>The Workspace Folder will be preserved</strong><p>You can reconnect it at any time with Open Existing Folder. Nothing inside the selected folder is deleted.</p></div>` : "";
+    showModal(`${modalHeader(title, summary)}<div class="impact-review">${preservedFolder}<div class="impact-grid workspace-impact"><div><strong>${Number(counts.templates ?? 0)}</strong><span>Templates</span></div><div><strong>${Number(counts.fields ?? 0)}</strong><span>Fields</span></div><div><strong>${Number(counts.instances ?? 0)}</strong><span>Instances</span></div><div><strong>${Number(counts.auditEntries ?? 0)}</strong><span>History</span></div></div>${(preview.warnings ?? []).map((warning) => `<div class="warning-list"><p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? String(warning))}</p></div>`).join("")}${(preview.blockers ?? []).length ? `<div class="blocker-list"><strong>This workspace cannot be ${portable ? "removed" : "deleted"}</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? String(blocker))}</p>`).join("")}</div>` : `<label class="confirmation-field"><span>Type the workspace ID to confirm</span><input data-workspace-delete-confirmation autocomplete="off" placeholder="${escapeAttr(workspaceId)}"><small>${escapeHtml(workspaceId)}</small></label>`}</div><div class="modal-actions"><button class="button" type="button" data-action="manage-workspaces">Cancel</button>${preview.allowed !== false ? `<button class="button danger" type="button" data-action="confirm-delete-catalog-workspace" data-id="${escapeAttr(workspaceId)}" data-revision="${Number(descriptor?.revision ?? 0)}" data-preserves-vault="${portable}" disabled>${portable ? "Remove from This Computer" : "Delete Local Workspace"}</button>` : ""}</div>`, { label: portable ? "Remove workspace" : "Delete local workspace" });
   } catch (error) {
     toast(error.message ?? String(error), "error");
   } finally {
@@ -2340,9 +2427,114 @@ async function commitOperation(operation, options = {}) {
   } catch (error) {
     toast(error.message ?? String(error), "error");
     if (/revision|conflict|changed/i.test(error.message ?? "") && runtime.desktop) await refreshFromRepository();
+    else if (options.renderOnError) render();
   } finally {
     setBusy(false);
   }
+}
+
+function directFieldRows(list) {
+  return [...list.querySelectorAll(":scope > [data-contract-row][data-direct-index]")];
+}
+
+function refreshContractOrderNumbers(list) {
+  [...list.querySelectorAll(":scope > [data-contract-row]")].forEach((row, index) => {
+    const number = row.querySelector(".order-number");
+    if (number) number.textContent = String(index + 1);
+  });
+  directFieldRows(list).forEach((row, index) => {
+    row.dataset.directIndex = String(index);
+    const handle = row.querySelector("[data-field-drag-handle]");
+    if (handle) handle.dataset.directIndex = String(index);
+  });
+}
+
+function fieldDragHandle(fieldId, templateId) {
+  return [...document.querySelectorAll("[data-field-drag-handle]")]
+    .find((handle) => handle.dataset.fieldId === fieldId && handle.dataset.templateId === templateId);
+}
+
+async function saveTemplateFieldOrder(templateId, fieldId, position, { restoreFocus = false } = {}) {
+  return commitOperation({ kind: "reorderTemplateField", templateId, fieldId, position }, {
+    success: "Field order saved.",
+    closeDialog: false,
+    renderOnError: true,
+    after: restoreFocus ? () => fieldDragHandle(fieldId, templateId)?.focus() : undefined,
+  });
+}
+
+function beginTemplateFieldDrag(event) {
+  const handle = event.target.closest?.("[data-field-drag-handle]");
+  if (!handle || busy || event.button !== 0 || event.isPrimary === false) return;
+  const row = handle.closest("[data-contract-row]");
+  const list = handle.closest("[data-template-field-list]");
+  if (!row || !list) return;
+  event.preventDefault();
+  handle.focus({ preventScroll: true });
+  handle.setPointerCapture?.(event.pointerId);
+  templateFieldDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    startPosition: directFieldRows(list).indexOf(row),
+    fieldId: handle.dataset.fieldId,
+    templateId: handle.dataset.templateId,
+    handle,
+    row,
+    list,
+    moved: false,
+  };
+  handle.setAttribute("aria-grabbed", "true");
+  row.classList.add("is-dragging");
+  list.classList.add("field-drag-active");
+  document.body.classList.add("reordering-template-fields");
+}
+
+function moveTemplateFieldDrag(event) {
+  const drag = templateFieldDrag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
+  event.preventDefault();
+  drag.moved = true;
+  const siblings = directFieldRows(drag.list).filter((row) => row !== drag.row);
+  const before = siblings.find((row) => {
+    const bounds = row.getBoundingClientRect();
+    return event.clientY < bounds.top + bounds.height / 2;
+  });
+  if (before) drag.list.insertBefore(drag.row, before);
+  else drag.list.append(drag.row);
+  refreshContractOrderNumbers(drag.list);
+}
+
+function endTemplateFieldDrag(event, { cancelled = false } = {}) {
+  const drag = templateFieldDrag;
+  if (!drag || (event?.pointerId !== undefined && drag.pointerId !== event.pointerId)) return;
+  templateFieldDrag = null;
+  try { drag.handle.releasePointerCapture?.(drag.pointerId); } catch { /* Pointer cancellation may release capture first. */ }
+  drag.handle.removeAttribute("aria-grabbed");
+  drag.row.classList.remove("is-dragging");
+  drag.list.classList.remove("field-drag-active");
+  document.body.classList.remove("reordering-template-fields");
+  const position = directFieldRows(drag.list).indexOf(drag.row);
+  if (cancelled || !drag.moved || position < 0 || position === drag.startPosition) {
+    if (cancelled && drag.moved) render();
+    return;
+  }
+  saveTemplateFieldOrder(drag.templateId, drag.fieldId, position);
+}
+
+function handleTemplateFieldReorderKeydown(event) {
+  const handle = event.target.closest?.("[data-field-drag-handle]");
+  if (!handle || busy || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return false;
+  const list = handle.closest("[data-template-field-list]");
+  const rows = list ? directFieldRows(list) : [];
+  const row = handle.closest("[data-contract-row]");
+  const current = rows.indexOf(row);
+  if (current < 0) return false;
+  const position = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : event.key === "ArrowUp" ? Math.max(0, current - 1) : Math.min(rows.length - 1, current + 1);
+  event.preventDefault();
+  if (position !== current) saveTemplateFieldOrder(handle.dataset.templateId, handle.dataset.fieldId, position, { restoreFocus: true });
+  return true;
 }
 
 async function refreshFromRepository() {
@@ -2557,7 +2749,7 @@ async function handleForm(form) {
     const name = String(new FormData(form).get("name") ?? "").trim();
     if (!name) throw new WorkspaceError("A workspace name is required.");
     if (!runtime.desktop) throw new WorkspaceError("Multiple persistent workspaces are available in the installed desktop application.");
-    return applyWorkspaceLifecycle(() => createWorkspace(name), `Created the empty workspace “${name}”.`);
+    return applyWorkspaceLifecycle(() => createWorkspace(name), `Created “${name}” in its portable Workspace Folder.`);
   }
   if (form.dataset.form === "rename-catalog-workspace") {
     const name = String(new FormData(form).get("name") ?? "").trim();
@@ -2641,6 +2833,20 @@ async function handleAction(target) {
     graphView?.focus?.(target.dataset.kind, id);
     dismissGraphSearch();
     return;
+  }
+  if (action === "open-existing-workspace-vault") return openExistingWorkspaceVault();
+  if (action === "refresh-workspace-vault") {
+    if (target.dataset.workspaceManagerRefresh === "true" && !modalLayer.hidden) closeModal({ restoreFocus: false });
+    return refreshActiveWorkspaceVault();
+  }
+  if (action === "review-disconnect-workspace-vault") return reviewDisconnectWorkspaceVault();
+  if (action === "confirm-disconnect-workspace-vault") {
+    workspaceFilesSetupPrompted.add(state.workspace.id);
+    return applyWorkspaceLifecycle(
+      () => disconnectWorkspaceVault(state.workspace.id, state.workspace.revision),
+      "Workspace Folder disconnected. Both the folder and this installation’s local cache were preserved.",
+      { resetRoute: false },
+    );
   }
   if (action === "choose-workspace-files-directory") return configureWorkspaceFilesDirectory();
   if (action === "import-inbox-files") {
@@ -2732,7 +2938,11 @@ async function handleAction(target) {
   if (action === "confirm-delete-catalog-workspace") {
     const confirmation = modalLayer.querySelector("[data-workspace-delete-confirmation]")?.value ?? "";
     if (confirmation !== id) return;
-    return applyWorkspaceLifecycle(() => deleteWorkspace(id, Number(target.dataset.revision), confirmation), "Workspace deleted. Other workspaces were not changed.");
+    const preservesVault = target.dataset.preservesVault === "true";
+    return applyWorkspaceLifecycle(
+      () => deleteWorkspace(id, Number(target.dataset.revision), confirmation),
+      preservesVault ? "Workspace removed from this computer. Its Workspace Folder was preserved." : "Local workspace deleted. Other workspaces were not changed.",
+    );
   }
   if (action === "close-modal") return closeModal();
   if (action === "cancel-inline-rename") return render();
@@ -2755,7 +2965,6 @@ async function handleAction(target) {
   if (action === "delete-instance") return reviewOperation({ kind: "deleteInstance", instanceId: id }, { success: "Instance deleted.", after: () => { window.location.hash = "#/instances"; } });
   if (action === "delete-analysis") return reviewOperation({ kind: "deleteAnalysis", analysisId: id }, { success: "Analysis deleted.", after: () => { window.location.hash = "#/analytics"; } });
   if (action === "remove-field-from-template") return reviewOperation({ kind: "removeTemplateField", templateId: target.dataset.templateId, fieldId: id }, { success: "Field removed from Template." });
-  if (action === "move-field") return reviewOperation({ kind: "reorderTemplateField", templateId: target.dataset.templateId, fieldId: id, position: Number(target.dataset.position) }, { success: "Field order updated." });
   if (action === "clear-value") {
     const form = target.closest("form");
     return commitOperation({ kind: "clearInstanceValue", instanceId: form.dataset.instanceId, fieldId: form.dataset.fieldId }, { success: "Value cleared." });
@@ -2803,12 +3012,19 @@ document.addEventListener("click", (event) => {
   if (routeLink && modalLayer.contains(routeLink)) closeModal({ restoreFocus: false });
 });
 
+document.addEventListener("pointerdown", beginTemplateFieldDrag);
+document.addEventListener("pointermove", moveTemplateFieldDrag, { passive: false });
+document.addEventListener("pointerup", (event) => endTemplateFieldDrag(event));
+document.addEventListener("pointercancel", (event) => endTemplateFieldDrag(event, { cancelled: true }));
+
 document.addEventListener("submit", (event) => {
   event.preventDefault();
   handleForm(event.target).catch((error) => toast(error.message ?? String(error), "error"));
 });
 
 document.addEventListener("keydown", (event) => {
+  if (handleTemplateFieldReorderKeydown(event)) return;
+  if (event.key === "Escape" && templateFieldDrag) { event.preventDefault(); endTemplateFieldDrag(null, { cancelled: true }); return; }
   if (handleGraphSearchKeydown(event)) return;
   if (handleTreeKeydown(event)) return;
   if (handlePickerKeydown(event)) return;

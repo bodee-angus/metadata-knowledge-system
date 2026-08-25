@@ -70,11 +70,11 @@ test("workspace create/open/rename operations retain isolated repositories and p
   assert.match(rust, /persist_catalog/i);
   assert.match(rust, /(?:serde_json::from_slice|load[_a-z]*catalog|read[_a-z]*catalog)/i);
 
-  assert.match(rust, /first_catalog_workspace_is_blank_and_active_persists[\s\S]{0,1400}\(0,\s*0,\s*0\)[\s\S]{0,300}audit_entries\.is_empty/i,
-    "A newly created workspace must be demonstrably empty.");
+  assert.match(rust, /fresh_install_creates_example_plus_blank_once_and_new_workspaces_stay_blank[\s\S]{0,1800}Example Workspace[\s\S]{0,800}My Workspace[\s\S]{0,1000}\(0,\s*0,\s*0\)[\s\S]{0,600}audit_entries\.is_empty/i,
+    "A genuinely fresh install must create separate removable example data and a demonstrably blank ordinary workspace.");
   assert.match(rust, /workspaces_have_separate_databases_domain_records_links_and_audits/i,
     "Native tests must prove that similarly named objects and revisions cannot leak between workspace databases.");
-  assert.match(rust, /first_catalog_workspace_is_blank_and_active_persists[\s\S]{0,1800}WorkspaceManager::open/i,
+  assert.match(rust, /fresh_install_creates_example_plus_blank_once_and_new_workspaces_stay_blank[\s\S]{0,2800}WorkspaceManager::open/i,
     "Native tests must prove that the active workspace survives application restart.");
   assert.match(rust, /inactive_workspace_can_be_renamed_without_switching_or_cross_contamination/i);
 });

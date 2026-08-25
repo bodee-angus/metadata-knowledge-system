@@ -1,9 +1,10 @@
 use crate::calculations;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{backup::Backup, params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use thiserror::Error;
 
 pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
@@ -956,6 +957,89 @@ impl Repository {
     pub fn checkpoint_for_copy(&self) -> Result<(), RepositoryError> {
         self.connection
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    /// Writes a transactionally consistent, standalone SQLite image. Portable
+    /// vault snapshots never copy the live database or its WAL files directly.
+    pub(crate) fn snapshot_to(&self, destination: &Path) -> Result<(), RepositoryError> {
+        if destination.exists() {
+            return Err(RepositoryError::Governance(
+                "Portable snapshot destination is already occupied.".to_string(),
+            ));
+        }
+        let mut output = Connection::open(destination)?;
+        let backup = Backup::new(&self.connection, &mut output)?;
+        backup.run_to_completion(64, Duration::from_millis(10), None)?;
+        drop(backup);
+        output.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
+        Ok(())
+    }
+
+    /// Reads a portable image without opening it through the migration path or
+    /// changing either the image or the current local working copy. Callers use
+    /// this before restore so a validly hashed but foreign/mislabelled database
+    /// can never replace user data.
+    pub(crate) fn inspect_portable_image(source: &Path) -> Result<WorkspaceState, RepositoryError> {
+        let connection = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.execute_batch(
+            "PRAGMA query_only=ON;
+             PRAGMA foreign_keys=ON;
+             PRAGMA busy_timeout=5000;",
+        )?;
+        let quick_check: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if quick_check != "ok" {
+            return Err(RepositoryError::Governance(format!(
+                "Portable workspace database failed SQLite quick_check: {quick_check}."
+            )));
+        }
+        let migration_table_count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema
+             WHERE type='table' AND name='schema_migrations'",
+            [],
+            |row| row.get(0),
+        )?;
+        if migration_table_count != 1 {
+            return Err(RepositoryError::Governance(
+                "Portable workspace snapshot has no supported schema metadata.".to_string(),
+            ));
+        }
+        let (schema_version, migration_count): (i64, i64) = connection.query_row(
+            "SELECT COALESCE(MAX(version), 0), COUNT(*) FROM schema_migrations",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let unexpected_migrations: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version < 1 OR version > ?1",
+            [CURRENT_SCHEMA_VERSION],
+            |row| row.get(0),
+        )?;
+        if schema_version != CURRENT_SCHEMA_VERSION
+            || migration_count != CURRENT_SCHEMA_VERSION
+            || unexpected_migrations != 0
+        {
+            return Err(RepositoryError::Governance(format!(
+                "Portable workspace schema {schema_version} is not the expected schema {CURRENT_SCHEMA_VERSION}."
+            )));
+        }
+        validate_storage_integrity(&connection)?;
+        let path_text = source.to_string_lossy().into_owned();
+        load_workspace_state(&connection, &path_text)
+    }
+
+    /// Replaces this installation's private working copy from a verified
+    /// portable snapshot while retaining the same local database identity.
+    pub(crate) fn restore_from_portable_image(&mut self, source: &Path) -> Result<(), RepositoryError> {
+        let input = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let backup = Backup::new(&input, &mut self.connection)?;
+        backup.run_to_completion(64, Duration::from_millis(10), None)?;
+        drop(backup);
+        self.connection.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;",
+        )?;
         Ok(())
     }
 }
@@ -3915,6 +3999,21 @@ mod tests{
     use super::*;
     use std::time::{SystemTime,UNIX_EPOCH};
 
+    fn temporary_database_path(label:&str)->PathBuf{
+        let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!(
+            "clade-{label}-{}-{stamp}.sqlite3",
+            std::process::id()
+        ))
+    }
+
+    fn remove_test_database_family(path:&Path){
+        let _=std::fs::remove_file(path);
+        let _=std::fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _=std::fs::remove_file(path.with_extension("sqlite3-shm"));
+        let _=std::fs::remove_file(path.with_extension("sqlite3-journal"));
+    }
+
     fn commit(repository:&mut Repository,operation:Operation)->OperationResult{
         let revision=repository.get_workspace_state().unwrap().workspace.revision;
         repository.commit_operation(operation,revision).unwrap()
@@ -3972,6 +4071,99 @@ mod tests{
         assert_eq!((state.summary.templates,state.summary.fields,state.summary.instances),(0,0,0));
         assert!(state.templates.is_empty()&&state.fields.is_empty()&&state.instances.is_empty()&&state.audit_entries.is_empty());
         assert_eq!(state.workspace.revision,0);
+    }
+
+    #[test]
+    fn portable_image_inspection_loads_a_current_snapshot_without_migrating_it(){
+        let live=temporary_database_path("portable-inspection-live");
+        let snapshot=temporary_database_path("portable-inspection-snapshot");
+        let expected_workspace_id;
+        {
+            let mut repository=Repository::open(live.clone()).unwrap();
+            template(&mut repository,"Portable Template",None);
+            expected_workspace_id=repository.get_workspace_state().unwrap().workspace.id;
+            repository.snapshot_to(&snapshot).unwrap();
+        }
+
+        let inspected=Repository::inspect_portable_image(&snapshot).unwrap();
+        assert_eq!(inspected.workspace.id,expected_workspace_id);
+        assert_eq!(inspected.summary.templates,1);
+        assert_eq!(inspected.templates[0].name,"Portable Template");
+        let connection=Connection::open_with_flags(
+            &snapshot,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).unwrap();
+        assert_eq!(connection.query_row(
+            "SELECT MAX(version) FROM schema_migrations",[],|row|row.get::<_,i64>(0)
+        ).unwrap(),CURRENT_SCHEMA_VERSION);
+
+        drop(connection);
+        remove_test_database_family(&snapshot);
+        remove_test_database_family(&live);
+    }
+
+    #[test]
+    fn portable_image_inspection_rejects_an_old_schema_without_upgrading_it(){
+        let live=temporary_database_path("portable-old-schema-live");
+        let snapshot=temporary_database_path("portable-old-schema-snapshot");
+        {
+            let repository=Repository::open(live.clone()).unwrap();
+            repository.snapshot_to(&snapshot).unwrap();
+        }
+        {
+            let connection=Connection::open(&snapshot).unwrap();
+            connection.execute(
+                "DELETE FROM schema_migrations WHERE version=?1",
+                [CURRENT_SCHEMA_VERSION],
+            ).unwrap();
+        }
+
+        let error=Repository::inspect_portable_image(&snapshot).unwrap_err();
+        assert!(error.to_string().contains("schema"));
+        let connection=Connection::open_with_flags(
+            &snapshot,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).unwrap();
+        assert_eq!(connection.query_row(
+            "SELECT MAX(version) FROM schema_migrations",[],|row|row.get::<_,i64>(0)
+        ).unwrap(),CURRENT_SCHEMA_VERSION-1);
+
+        drop(connection);
+        remove_test_database_family(&snapshot);
+        remove_test_database_family(&live);
+    }
+
+    #[test]
+    fn portable_image_inspection_rejects_logically_invalid_current_data(){
+        let live=temporary_database_path("portable-invalid-live");
+        let snapshot=temporary_database_path("portable-invalid-snapshot");
+        let second_field;
+        {
+            let mut repository=Repository::open(live.clone()).unwrap();
+            let template_id=template(&mut repository,"Portable Contract",None);
+            let first_field=field(&mut repository,"Portable First","text",false);
+            second_field=field(&mut repository,"Portable Second","text",false);
+            commit(&mut repository,Operation::AddTemplateField{
+                template_id:template_id.clone(),field_id:first_field,position:None,
+            });
+            commit(&mut repository,Operation::AddTemplateField{
+                template_id,field_id:second_field.clone(),position:None,
+            });
+            repository.snapshot_to(&snapshot).unwrap();
+        }
+        {
+            let connection=Connection::open(&snapshot).unwrap();
+            connection.execute(
+                "UPDATE template_fields SET position=0 WHERE field_id=?1",
+                [&second_field],
+            ).unwrap();
+        }
+
+        let error=Repository::inspect_portable_image(&snapshot).unwrap_err();
+        assert!(error.to_string().contains("Ordered Field contracts"));
+
+        remove_test_database_family(&snapshot);
+        remove_test_database_family(&live);
     }
 
     #[test]

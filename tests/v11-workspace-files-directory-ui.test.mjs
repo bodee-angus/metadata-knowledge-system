@@ -6,27 +6,28 @@ const application = fs.readFileSync(new URL("../src/app.js", import.meta.url), "
 const desktop = fs.readFileSync(new URL("../src/desktop.js", import.meta.url), "utf8");
 const styles = fs.readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
-test("the desktop bridge exposes user-selected Workspace Files configuration", () => {
+test("the desktop bridge exposes user-selected portable Workspace Folder configuration", () => {
   assert.match(desktop, /export function chooseWorkspaceFilesDirectory\(expectedWorkspaceId\)[\s\S]*invoke\("choose_workspace_files_directory", \{ expectedWorkspaceId \}\)/);
   assert.match(application, /Object\.hasOwn\(descriptor, "filesDirectory"\)/);
   assert.match(application, /descriptor\.filesDirectory \?\? ""/);
-  assert.match(application, /button\("Change Folder", "choose-workspace-files-directory"/);
+  assert.match(application, /button\("Move Folder", "choose-workspace-files-directory"/);
   assert.match(application, /button\("Copy Path", "copy-text"/);
   assert.match(application, /button\("Open Folder", "open-workspace-files"/);
 });
 
-test("an unconfigured workspace explains storage before asking for a folder", () => {
-  assert.match(application, />Choose a Workspace Files Folder</);
-  assert.match(application, /Imported files enter its Inbox, then move into Template and Instance folders when attached\./);
-  assert.match(application, /The folder remains visible in Explorer, where its files can be copied normally\./);
+test("an unconfigured workspace explains safe whole-workspace migration before asking for a folder", () => {
+  assert.match(application, />Connect a Workspace Folder</);
+  assert.match(application, /migrate this local workspace’s database, history, and attachments/);
+  assert.match(application, /current data remains in place until the new copy is complete and verified/);
   assert.match(application, /function maybePromptWorkspaceFilesSetup\(\)/);
   assert.match(application, /workspaceFilesSetupPrompted\.has\(workspaceId\)/);
   assert.match(application, />Not Now</);
-  assert.match(application, /button\("Choose Folder", "choose-workspace-files-directory"/);
+  assert.match(application, /"Choose New Folder and Migrate"[\s\S]*"choose-workspace-files-directory"/);
+  assert.match(application, /button\("Open Existing Folder", "open-existing-workspace-vault"/);
 });
 
-test("imports stay blocked until the active workspace has a Files folder", () => {
-  assert.match(application, /function managedImportDisabledAttribute\(\)[\s\S]*disabled title="Choose a Workspace Files folder before importing\./);
+test("imports stay blocked until the active workspace has a portable folder", () => {
+  assert.match(application, /function managedImportDisabledAttribute\(\)[\s\S]*disabled title="Connect a Workspace Folder before importing\./);
   assert.match(application, /button\("Import to Inbox", "import-inbox-files", \{ primary: true, extra: importDisabled \}\)/);
   assert.match(application, /button\("Import from Computer", "import-attachments", \{ id: instance\.id, primary: true, extra: managedImportDisabledAttribute\(\) \}\)/);
   assert.match(application, /if \(action === "import-inbox-files"\) \{\s*if \(!workspaceFilesReady\(\)\) \{ openWorkspaceFilesSetupPrompt\(\); return; \}/);

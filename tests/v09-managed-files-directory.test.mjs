@@ -15,7 +15,8 @@ test("the managed Files root is exposed only through the active workspace bounda
   assert.match(desktop, /generate_handler!\[[\s\S]*workspace_files_path,[\s\S]*open_workspace_files,/);
 });
 
-test("Windows Explorer receives a separate selection switch and native path argument", () => {
-  assert.match(backend, /configure_windows_explorer_reveal\([\s\S]*command\.arg\("\/select,"\)\.arg\(path\)/);
-  assert.doesNotMatch(backend, /format!\("\/select,\{\}",\s*path\.display\(\)\)/);
+test("Windows reveals native paths through PIDLs without Explorer command-line parsing", () => {
+  assert.match(backend, /fn reveal_managed_file\([\s\S]*ILCreateFromPathW[\s\S]*ILFindLastID[\s\S]*SHOpenFolderAndSelectItems/);
+  assert.match(backend, /fn open_windows_shell_target\([\s\S]*ShellExecuteW/);
+  assert.doesNotMatch(backend, /Command::new\("explorer\.exe"\)/);
 });

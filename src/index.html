@@ -72,8 +72,9 @@
         </section>
 
         <footer class="sidebar-footer">
-          <span class="status-dot" id="status-dot"></span>
-          <span><strong id="repository-status">Connecting</strong><small id="revision-label">Local workspace</small></span>
+          <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+          <span class="sidebar-status-copy" role="status" aria-live="polite" aria-atomic="true"><strong id="repository-status">Connecting</strong><small id="revision-label">Local workspace</small></span>
+          <button class="button quiet sidebar-refresh-button" id="vault-refresh-button" type="button" data-action="refresh-workspace-vault" hidden>Refresh</button>
         </footer>
         <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-label="Resize navigation panel" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="520" aria-valuenow="268" tabindex="0"><span aria-hidden="true"></span></div>
       </aside>

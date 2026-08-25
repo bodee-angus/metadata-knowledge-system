@@ -1,5 +1,6 @@
 mod attachment_storage;
 mod calculations;
+mod example_workspace;
 mod repository;
 mod workspace_manager;
 
@@ -102,6 +103,44 @@ async fn choose_workspace_files_directory(
         .configure_workspace_files_directory(&expected_workspace_id, path)
         .map_err(|error| error.to_string())?;
     Ok(Some(result))
+}
+
+#[tauri::command]
+async fn open_workspace_vault(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<WorkspaceLifecycleResult>, String> {
+    let Some(path) = pick_workspace_files_directory(&window)? else {
+        return Ok(None);
+    };
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .open_workspace_vault(path)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn refresh_workspace_vault(
+    state: State<'_, AppState>,
+    expected_workspace_id: String,
+) -> Result<WorkspaceLifecycleResult, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .refresh_workspace_vault(&expected_workspace_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn disconnect_workspace_vault(
+    state: State<'_, AppState>,
+    expected_workspace_id: String,
+    expected_revision: i64,
+) -> Result<WorkspaceLifecycleResult, String> {
+    let mut manager = state.manager.lock().map_err(|_| lock_error())?;
+    manager
+        .disconnect_workspace_vault(&expected_workspace_id, expected_revision)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -456,6 +495,9 @@ pub fn run() {
             list_workspaces,
             create_workspace,
             choose_workspace_files_directory,
+            open_workspace_vault,
+            refresh_workspace_vault,
+            disconnect_workspace_vault,
             open_workspace,
             rename_workspace,
             preview_delete_workspace,

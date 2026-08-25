@@ -1,23 +1,29 @@
 use crate::attachment_storage::{
     attachment_deletion_staging_path, attachment_directory_for, AttachmentStorage,
+    PortableVaultHead, PortableVaultInfo, PortableVaultPublication, PreparedWorkspaceRoot,
 };
+use crate::example_workspace::populate_example_workspace;
 use crate::repository::{
     AttachmentInsert, AuditCheck, AuditReport, ImpactPreview, Operation,
     OperationResult, Repository, RepositoryError, WorkspaceState, WorkspaceSummary,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+use uuid::Uuid;
 
 const CATALOG_VERSION: i64 = 2;
 const CATALOG_FILE: &str = "workspace-catalog.json";
 const LEGACY_V3_DATABASE: &str = "metadata-knowledge-system-v3.sqlite3";
 const WORKSPACES_DIRECTORY: &str = "workspaces";
+const INSTALLATION_ID_FILE: &str = "installation-id";
 
 #[derive(Debug, Error)]
 pub enum WorkspaceManagerError {
@@ -42,6 +48,10 @@ pub struct WorkspaceDescriptor {
     pub created_at: String,
     pub updated_at: String,
     pub files_directory: Option<String>,
+    /// Present when the local cache is usable but its portable vault is
+    /// offline, incomplete, or needs an explicit refresh. Mutations fail
+    /// closed until this warning is resolved.
+    pub vault_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,10 +107,27 @@ pub struct WorkspaceManager {
     catalog: StoredCatalog,
     repository: Repository,
     attachment_storage: AttachmentStorage,
+    writer_id: String,
+    observed_vault_heads: BTreeMap<String, String>,
+    vault_warnings: BTreeMap<String, String>,
     #[cfg(test)]
     fail_next_delete_cleanup: bool,
     #[cfg(test)]
     fail_next_files_root_catalog_persist: bool,
+    #[cfg(test)]
+    fail_next_vault_publication: bool,
+}
+
+struct LocalMutationBackup {
+    path: Option<PathBuf>,
+}
+
+impl Drop for LocalMutationBackup {
+    fn drop(&mut self) {
+        if let Some(path)=self.path.take(){
+            let _=fs::remove_file(path);
+        }
+    }
 }
 
 impl WorkspaceManager {
@@ -152,16 +179,31 @@ impl WorkspaceManager {
             } else {
                 None
             };
-            if workspace_ids.is_empty() {
-                let (_, workspace_id) =
-                    create_blank_database(&workspaces_directory, "Untitled Workspace")?;
-                workspace_ids.push(workspace_id);
-            }
-            // On the first multi-workspace launch, the v3 workspace the user
-            // was already working in remains active. Recovered additional
-            // workspace files are kept as separate, selectable entries.
-            let active_workspace_id =
-                legacy_workspace_id.unwrap_or_else(|| workspace_ids[0].clone());
+            let active_workspace_id = if workspace_ids.is_empty()
+                && legacy_workspace_id.is_none()
+            {
+                // Only a genuinely fresh installation receives removable,
+                // generic learning data. Recovery, upgrade, and portable-vault
+                // paths never enter this branch.
+                let (mut example, example_id) =
+                    create_blank_database(&workspaces_directory, "Example Workspace")?;
+                if let Err(error) = populate_example_workspace(&mut example) {
+                    drop(example);
+                    let example_path = database_path_for(&workspaces_directory, &example_id)?;
+                    let _ = remove_database_family(&example_path);
+                    return Err(error.into());
+                }
+                let (_, blank_id) =
+                    create_blank_database(&workspaces_directory, "My Workspace")?;
+                workspace_ids.push(example_id.clone());
+                workspace_ids.push(blank_id);
+                example_id
+            } else {
+                // On an upgraded installation, the v3 workspace the user was
+                // already working in remains active. Recovered additional
+                // workspace files remain separate and selectable.
+                legacy_workspace_id.unwrap_or_else(|| workspace_ids[0].clone())
+            };
             let catalog = StoredCatalog {
                 version: CATALOG_VERSION,
                 active_workspace_id,
@@ -184,7 +226,7 @@ impl WorkspaceManager {
         }
         validate_catalog_databases(&workspaces_directory, &catalog)?;
         let active_path = database_path_for(&workspaces_directory, &catalog.active_workspace_id)?;
-        let repository = Repository::open(active_path)?;
+        let mut repository = Repository::open(active_path)?;
         let mut attachment_storage = AttachmentStorage::with_configured_roots(
             workspaces_directory.clone(),
             catalog.workspace_file_roots.clone().into_iter().collect(),
@@ -194,27 +236,88 @@ impl WorkspaceManager {
                 attachment_storage.ensure_workspace(workspace_id).map_err(WorkspaceManagerError::Governance)?;
             }
         }
-        let active_state = repository.get_workspace_state()?;
-        attachment_storage
-            .set_workspace_layout(&catalog.active_workspace_id, &active_state)
-            .map_err(WorkspaceManagerError::Governance)?;
-        // External/cloud roots may be temporarily offline. Metadata remains
-        // available; file commands report the unavailable configured folder.
-        let _ = attachment_storage.reconcile(
+        // Writer identity belongs to this installation, not this process. A
+        // stable ID makes cloud-vault revision records diagnostically useful
+        // across restarts while separate installations remain distinguishable.
+        let writer_id = load_or_create_writer_id(&app_data_directory)?;
+        let mut observed_vault_heads = BTreeMap::new();
+        let mut vault_warnings = BTreeMap::new();
+        match synchronise_repository_on_open(
+            &mut attachment_storage,
+            &mut repository,
             &catalog.active_workspace_id,
-            &repository.list_attachments()?,
-            &repository.list_inbox_files()?,
-        );
+            &writer_id,
+        ) {
+            Ok(Some(head)) => {
+                observed_vault_heads.insert(
+                    catalog.active_workspace_id.clone(),
+                    head.snapshot_sha256,
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // A cloud provider can expose a temporarily incomplete folder.
+                // Keep the verified local cache readable and fail mutations
+                // closed instead of making the whole application unlaunchable.
+                let local = repository.get_workspace_state()?;
+                attachment_storage
+                    .set_workspace_layout(&catalog.active_workspace_id, &local)
+                    .map_err(WorkspaceManagerError::Governance)?;
+                vault_warnings.insert(
+                    catalog.active_workspace_id.clone(),
+                    format!("Portable vault needs attention: {error}"),
+                );
+            }
+        }
+        // Upgrade and refresh every other connected vault as well. The local
+        // catalog remains useful while a cloud folder is temporarily offline.
+        for workspace_id in catalog
+            .workspace_ids
+            .iter()
+            .filter(|id| *id != &catalog.active_workspace_id)
+        {
+            if !catalog.workspace_file_roots.contains_key(workspace_id) {
+                continue;
+            }
+            let path = database_path_for(&workspaces_directory, workspace_id)?;
+            let mut inactive_repository = Repository::open(path)?;
+            match synchronise_repository_on_open(
+                &mut attachment_storage,
+                &mut inactive_repository,
+                workspace_id,
+                &writer_id,
+            ) {
+                Ok(Some(head)) => {
+                    observed_vault_heads.insert(workspace_id.clone(), head.snapshot_sha256);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let local = inactive_repository.get_workspace_state()?;
+                    attachment_storage
+                        .set_workspace_layout(workspace_id, &local)
+                        .map_err(WorkspaceManagerError::Governance)?;
+                    vault_warnings.insert(
+                        workspace_id.clone(),
+                        format!("Portable vault needs attention: {error}"),
+                    );
+                }
+            }
+        }
         Ok(Self {
             workspaces_directory,
             catalog_path,
             catalog,
             repository,
             attachment_storage,
+            writer_id,
+            observed_vault_heads,
+            vault_warnings,
             #[cfg(test)]
             fail_next_delete_cleanup: false,
             #[cfg(test)]
             fail_next_files_root_catalog_persist: false,
+            #[cfg(test)]
+            fail_next_vault_publication: false,
         })
     }
 
@@ -295,6 +398,44 @@ impl WorkspaceManager {
                 return Err(WorkspaceManagerError::Governance(error));
             }
         };
+        if let Err(error) = self
+            .attachment_storage
+            .verify_portable_files(&prepared.canonical_root, &state)
+        {
+            let rollback = self
+                .attachment_storage
+                .rollback_prepared_workspace_root(&prepared)
+                .err();
+            drop(repository);
+            let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
+            let _ = remove_database_family(&database_path);
+            return Err(WorkspaceManagerError::Governance(match rollback {
+                Some(rollback) => format!(
+                    "{error} The selected-root hierarchy rollback also failed: {rollback}"
+                ),
+                None => error,
+            }));
+        }
+        let publication = match self.attachment_storage.publish_vault_snapshot_at(
+            &prepared.canonical_root,
+            &workspace_id,
+            &state.workspace.name,
+            state.workspace.revision,
+            &self.writer_id,
+            None,
+            |path| repository.snapshot_to(path).map_err(|error| error.to_string()),
+        ) {
+            Ok(publication) => publication,
+            Err(error) => {
+                let _ = self
+                    .attachment_storage
+                    .rollback_prepared_workspace_root(&prepared);
+                drop(repository);
+                let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
+                let _ = remove_database_family(&database_path);
+                return Err(WorkspaceManagerError::Governance(error));
+            }
+        };
 
         let mut next_catalog = self.catalog.clone();
         next_catalog.workspace_ids.push(workspace_id.clone());
@@ -315,15 +456,20 @@ impl WorkspaceManager {
         #[cfg(not(test))]
         let persist_result = persist_catalog(&self.catalog_path, &next_catalog);
         if let Err(error) = persist_result {
-            if let Err(rollback) = self
-                .attachment_storage
-                .rollback_prepared_workspace_root(&prepared)
-            {
+            if let Err(rollback) = rollback_unpublished_catalog_vault(
+                &self.attachment_storage,
+                &publication,
+                &prepared,
+            ) {
+                // A different installation advanced the shared head after this
+                // publication. Its new revision may reference the files copied
+                // by `prepared`. The ordered rollback helper never deletes the
+                // payload unless it first restores the exact prior head.
                 drop(repository);
                 let database_path = database_path_for(&self.workspaces_directory, &workspace_id)?;
                 let _ = remove_database_family(&database_path);
                 return Err(WorkspaceManagerError::Governance(format!(
-                    "{error} The selected-root hierarchy rollback also failed: {rollback}"
+                    "{error} The portable vault/catalog cleanup did not complete: {rollback} Any payload still referenced by the external vault was preserved intact."
                 )));
             }
             drop(repository);
@@ -341,6 +487,8 @@ impl WorkspaceManager {
         self.attachment_storage
             .set_workspace_layout(&workspace_id, &state)
             .map_err(WorkspaceManagerError::Governance)?;
+        self.observed_vault_heads
+            .insert(workspace_id.clone(), publication.head.snapshot_sha256);
         self.lifecycle_result()
     }
 
@@ -396,6 +544,38 @@ impl WorkspaceManager {
             .attachment_storage
             .prepare_workspace_root(workspace_id, &canonical_root, &state)
             .map_err(WorkspaceManagerError::Governance)?;
+        if let Err(error) = self
+            .attachment_storage
+            .verify_portable_files(&prepared.canonical_root, &state)
+        {
+            let rollback = self
+                .attachment_storage
+                .rollback_prepared_workspace_root(&prepared)
+                .err();
+            return Err(WorkspaceManagerError::Governance(match rollback {
+                Some(rollback) => format!(
+                    "{error} The selected-root hierarchy rollback also failed: {rollback}"
+                ),
+                None => error,
+            }));
+        }
+        let publication = match self.attachment_storage.publish_vault_snapshot_at(
+            &prepared.canonical_root,
+            workspace_id,
+            &state.workspace.name,
+            state.workspace.revision,
+            &self.writer_id,
+            None,
+            |path| self.repository.snapshot_to(path).map_err(|error| error.to_string()),
+        ) {
+            Ok(publication) => publication,
+            Err(error) => {
+                let _ = self
+                    .attachment_storage
+                    .rollback_prepared_workspace_root(&prepared);
+                return Err(WorkspaceManagerError::Governance(error));
+            }
+        };
         let mut next_catalog = self.catalog.clone();
         next_catalog.workspace_file_roots.insert(
             workspace_id.to_string(),
@@ -413,12 +593,16 @@ impl WorkspaceManager {
         #[cfg(not(test))]
         let persist_result = persist_catalog(&self.catalog_path, &next_catalog);
         if let Err(error) = persist_result {
-            if let Err(rollback) = self
-                .attachment_storage
-                .rollback_prepared_workspace_root(&prepared)
-            {
+            if let Err(rollback) = rollback_unpublished_catalog_vault(
+                &self.attachment_storage,
+                &publication,
+                &prepared,
+            ) {
+                // Another writer may now rely on both the immutable child and
+                // the human-readable payload. The ordered helper preserves it
+                // when the shared head can no longer be rolled back safely.
                 return Err(WorkspaceManagerError::Governance(format!(
-                    "{error} The selected-root hierarchy rollback also failed: {rollback}"
+                    "{error} The portable vault/catalog cleanup did not complete: {rollback} Any payload still referenced by the external vault was preserved intact."
                 )));
             }
             return Err(error);
@@ -438,9 +622,278 @@ impl WorkspaceManager {
                 &self.repository.list_inbox_files()?,
             )
             .map_err(WorkspaceManagerError::Governance)?;
+        self.observed_vault_heads.insert(
+            workspace_id.to_string(),
+            publication.head.snapshot_sha256,
+        );
+        self.vault_warnings.remove(workspace_id);
         self.lifecycle_result_with_warnings(vec![format!(
-            "The previous managed Files directory was preserved as a backup at {}.",
+            "The previous complete Clade vault was preserved as a backup at {}.",
             previous_root.display()
+        )])
+    }
+
+    pub fn open_workspace_vault(
+        &mut self,
+        selected_root: PathBuf,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        let info = self
+            .attachment_storage
+            .inspect_portable_vault(&selected_root)
+            .map_err(WorkspaceManagerError::Governance)?;
+        self.validate_files_root_candidate(Some(&info.workspace_id), &info.canonical_root)?;
+        let already_cataloged = self
+            .catalog
+            .workspace_ids
+            .iter()
+            .any(|id| id == &info.workspace_id);
+        let database_path = database_path_for(&self.workspaces_directory, &info.workspace_id)?;
+
+        // Inspect the verified image read-only before it is allowed anywhere
+        // near a local working copy. The marker hash alone cannot prove the
+        // database inside belongs to this workspace/revision.
+        validate_portable_image(&self.attachment_storage, &info)?;
+
+        let mut rollback_path = None;
+        let mut repository = if already_cataloged {
+            ensure_contained_database_file(&self.workspaces_directory, &database_path)?;
+            let mut repository = Repository::open(database_path.clone())?;
+            let local = repository.get_workspace_state()?;
+            if local.workspace.revision > info.head.workspace_revision {
+                return Err(WorkspaceManagerError::Governance(
+                    "This installation has a newer local recovery revision. Clade preserved it and did not overwrite either copy."
+                        .to_string(),
+                ));
+            }
+            let backup = database_path.with_extension(format!(
+                "sqlite3.vault-open-rollback.{}",
+                Uuid::new_v4().simple()
+            ));
+            if let Err(error) = repository.snapshot_to(&backup) {
+                let _ = fs::remove_file(&backup);
+                return Err(error.into());
+            }
+            if let Err(error) = repository.restore_from_portable_image(&info.snapshot_path) {
+                if let Err(rollback) = repository.restore_from_portable_image(&backup) {
+                    return Err(WorkspaceManagerError::Governance(format!(
+                        "{error} Local cache rollback also failed: {rollback}. Recovery image preserved at {}.",
+                        backup.display()
+                    )));
+                }
+                let _ = fs::remove_file(&backup);
+                return Err(error.into());
+            }
+            rollback_path = Some(backup);
+            repository
+        } else {
+            if database_path.exists() {
+                return Err(WorkspaceManagerError::Governance(
+                    "A local workspace database already occupies this vault identity.".to_string(),
+                ));
+            }
+            let temporary = database_path.with_extension(format!(
+                "sqlite3.importing.{}",
+                Uuid::new_v4().simple()
+            ));
+            let expected_size = fs::metadata(&info.snapshot_path)?.len();
+            let (size, checksum) = match copy_file_with_checksum(&info.snapshot_path, &temporary) {
+                Ok(result) => result,
+                Err(error) => {
+                    let _ = fs::remove_file(&temporary);
+                    return Err(error);
+                }
+            };
+            if size != expected_size || checksum != info.head.snapshot_sha256 {
+                let _ = fs::remove_file(&temporary);
+                return Err(WorkspaceManagerError::Governance(
+                    "The imported portable workspace snapshot failed verification.".to_string(),
+                ));
+            }
+            if let Err(error) = fs::rename(&temporary, &database_path) {
+                let _ = fs::remove_file(&temporary);
+                return Err(error.into());
+            }
+            match Repository::open(database_path.clone()) {
+                Ok(repository) => repository,
+                Err(error) => {
+                    let _ = remove_database_family(&database_path);
+                    return Err(error.into());
+                }
+            }
+        };
+        // Stage every fallible storage operation against a clone. The live
+        // manager and catalog remain untouched until the imported database,
+        // readable hierarchy, and catalog publication all succeed.
+        #[cfg(test)]
+        let fail_catalog_publication = if self.fail_next_files_root_catalog_persist {
+            self.fail_next_files_root_catalog_persist = false;
+            true
+        } else {
+            false
+        };
+        let prepared = (|| -> Result<
+            (WorkspaceState, AttachmentStorage, StoredCatalog),
+            WorkspaceManagerError,
+        > {
+            let state = repository.get_workspace_state()?;
+            validate_loaded_vault_state(&state, &info)?;
+            let mut staged_storage = self.attachment_storage.clone();
+            staged_storage.activate_configured_root(
+                &info.workspace_id,
+                info.canonical_root.clone(),
+            );
+            staged_storage
+                .set_workspace_layout(&info.workspace_id, &state)
+                .map_err(WorkspaceManagerError::Governance)?;
+            staged_storage
+                .reconcile(
+                    &info.workspace_id,
+                    &repository.list_attachments()?,
+                    &repository.list_inbox_files()?,
+                )
+                .map_err(WorkspaceManagerError::Governance)?;
+
+            let mut next_catalog = self.catalog.clone();
+            if !already_cataloged {
+                next_catalog.workspace_ids.push(info.workspace_id.clone());
+            }
+            next_catalog.active_workspace_id = info.workspace_id.clone();
+            next_catalog.workspace_file_roots.insert(
+                info.workspace_id.clone(),
+                info.canonical_root.clone(),
+            );
+            #[cfg(test)]
+            if fail_catalog_publication {
+                return Err(WorkspaceManagerError::Governance(
+                    "Injected vault-open catalog publication failure.".to_string(),
+                ));
+            }
+            persist_catalog(&self.catalog_path, &next_catalog)?;
+            Ok((state, staged_storage, next_catalog))
+        })();
+        let (_state, staged_storage, next_catalog) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if already_cataloged {
+                    if let Some(backup) = rollback_path.take() {
+                        if let Err(rollback) = repository.restore_from_portable_image(&backup) {
+                            return Err(WorkspaceManagerError::Governance(format!(
+                                "{error} Local cache rollback also failed: {rollback}. Recovery image preserved at {}.",
+                                backup.display()
+                            )));
+                        }
+                        let _ = fs::remove_file(backup);
+                    }
+                } else {
+                    drop(repository);
+                    let _ = remove_database_family(&database_path);
+                }
+                return Err(error);
+            }
+        };
+        if let Some(backup) = rollback_path.take() {
+            let _ = fs::remove_file(backup);
+        }
+
+        self.catalog = next_catalog;
+        self.attachment_storage = staged_storage;
+        self.observed_vault_heads.insert(
+            info.workspace_id.clone(),
+            info.head.snapshot_sha256,
+        );
+        self.vault_warnings.remove(&info.workspace_id);
+        self.repository = repository;
+        self.lifecycle_result()
+    }
+
+    pub fn refresh_workspace_vault(
+        &mut self,
+        expected_workspace_id: &str,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        self.require_active_workspace_id(expected_workspace_id)?;
+        let info = self
+            .attachment_storage
+            .portable_vault_info(expected_workspace_id)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let local = self.repository.get_workspace_state()?;
+        if local.workspace.revision > info.head.workspace_revision {
+            return Err(WorkspaceManagerError::Governance(
+                "This installation has a newer local recovery revision. Clade preserved it and did not overwrite either copy."
+                    .to_string(),
+            ));
+        }
+        validate_portable_image(&self.attachment_storage, &info)?;
+        let mut rollback = self.begin_local_mutation_backup()?;
+        let applied = (|| -> Result<WorkspaceState, WorkspaceManagerError> {
+            self.repository
+                .restore_from_portable_image(&info.snapshot_path)?;
+            let state = self.repository.get_workspace_state()?;
+            validate_loaded_vault_state(&state, &info)?;
+            self.attachment_storage
+                .set_workspace_layout(expected_workspace_id, &state)
+                .map_err(WorkspaceManagerError::Governance)?;
+            self.attachment_storage
+                .reconcile(
+                    expected_workspace_id,
+                    &self.repository.list_attachments()?,
+                    &self.repository.list_inbox_files()?,
+                )
+                .map_err(WorkspaceManagerError::Governance)?;
+            Ok(state)
+        })();
+        let _state = match applied {
+            Ok(state) => state,
+            Err(error) => {
+                if let Some(path) = rollback.path.clone() {
+                    if let Err(rollback_error) = self.restore_local_mutation(&path) {
+                        let preserved = rollback.path.take().unwrap_or(path);
+                        return Err(WorkspaceManagerError::Governance(format!(
+                            "{error} Local cache rollback also failed: {rollback_error}. Recovery image preserved at {}.",
+                            preserved.display()
+                        )));
+                    }
+                }
+                return Err(error);
+            }
+        };
+        self.observed_vault_heads.insert(
+            expected_workspace_id.to_string(),
+            info.head.snapshot_sha256,
+        );
+        self.vault_warnings.remove(expected_workspace_id);
+        self.lifecycle_result()
+    }
+
+    pub fn disconnect_workspace_vault(
+        &mut self,
+        expected_workspace_id: &str,
+        expected_revision: i64,
+    ) -> Result<WorkspaceLifecycleResult, WorkspaceManagerError> {
+        self.require_active_workspace_id(expected_workspace_id)?;
+        let state = self.repository.get_workspace_state()?;
+        if state.workspace.revision != expected_revision {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "The workspace changed from revision {expected_revision} to {}. Try again.",
+                state.workspace.revision
+            )));
+        }
+        self.preflight_active_vault()?;
+        let mut next_catalog = self.catalog.clone();
+        let preserved = next_catalog
+            .workspace_file_roots
+            .remove(expected_workspace_id)
+            .ok_or_else(|| WorkspaceManagerError::Governance(
+                "This workspace is not connected to a portable Clade vault.".to_string()
+            ))?;
+        persist_catalog(&self.catalog_path, &next_catalog)?;
+        self.catalog = next_catalog;
+        self.attachment_storage
+            .remove_configured_root(expected_workspace_id);
+        self.observed_vault_heads.remove(expected_workspace_id);
+        self.vault_warnings.remove(expected_workspace_id);
+        self.lifecycle_result_with_warnings(vec![format!(
+            "The portable vault was disconnected from this installation and preserved at {}.",
+            preserved.display()
         )])
     }
 
@@ -467,7 +920,26 @@ impl WorkspaceManager {
 
         let path = database_path_for(&self.workspaces_directory, workspace_id)?;
         ensure_contained_database_file(&self.workspaces_directory, &path)?;
-        let repository = Repository::open(path)?;
+        let mut repository = Repository::open(path)?;
+        let sync_result = synchronise_repository_on_open(
+            &mut self.attachment_storage,
+            &mut repository,
+            workspace_id,
+            &self.writer_id,
+        );
+        let (synced_head, sync_warning) = match sync_result {
+            Ok(head) => (head, None),
+            Err(error) => {
+                let local = repository.get_workspace_state()?;
+                self.attachment_storage
+                    .set_workspace_layout(workspace_id, &local)
+                    .map_err(WorkspaceManagerError::Governance)?;
+                (
+                    None,
+                    Some(format!("Portable vault needs attention: {error}")),
+                )
+            }
+        };
         let state = repository.get_workspace_state()?;
         if state.workspace.id != workspace_id {
             return Err(WorkspaceManagerError::Governance(format!(
@@ -477,15 +949,21 @@ impl WorkspaceManager {
         self.attachment_storage
             .set_workspace_layout(workspace_id, &state)
             .map_err(WorkspaceManagerError::Governance)?;
-        let storage_warning = self
-            .attachment_storage
-            .reconcile(
-                workspace_id,
-                &repository.list_attachments()?,
-                &repository.list_inbox_files()?,
-            )
-            .err()
-            .map(|error| format!("Workspace metadata opened, but its Working Files directory is unavailable or needs attention: {error}"));
+        let storage_warning = if sync_warning.is_some() {
+            // Never reorganize a conflicted, incomplete, or offline external
+            // vault from stale local metadata. The cache remains readable and
+            // mutations stay blocked until an explicit successful refresh.
+            None
+        } else {
+            self.attachment_storage
+                .reconcile(
+                    workspace_id,
+                    &repository.list_attachments()?,
+                    &repository.list_inbox_files()?,
+                )
+                .err()
+                .map(|error| format!("Workspace metadata opened, but its Working Files directory is unavailable or needs attention: {error}"))
+        };
 
         let mut next_catalog = self.catalog.clone();
         next_catalog.active_workspace_id = workspace_id.to_string();
@@ -494,7 +972,27 @@ impl WorkspaceManager {
         // Assignment drops the previous SQLite connection. Nothing from the
         // former workspace remains attached to the active Repository.
         self.repository = repository;
-        self.lifecycle_result_with_warnings(storage_warning.into_iter().collect())
+        let mut lifecycle_warnings = Vec::new();
+        if let Some(warning) = sync_warning.clone() {
+            lifecycle_warnings.push(warning);
+        }
+        if let Some(warning) = storage_warning.clone() {
+            lifecycle_warnings.push(warning);
+        }
+        if sync_warning.is_none() && storage_warning.is_none() {
+            if let Some(head) = synced_head {
+            self.observed_vault_heads
+                .insert(workspace_id.to_string(),head.snapshot_sha256);
+            self.vault_warnings.remove(workspace_id);
+            }
+        } else {
+            self.observed_vault_heads.remove(workspace_id);
+            self.vault_warnings.insert(
+                workspace_id.to_string(),
+                lifecycle_warnings.join(" "),
+            );
+        }
+        self.lifecycle_result_with_warnings(lifecycle_warnings)
     }
 
     pub fn rename_workspace(
@@ -509,8 +1007,13 @@ impl WorkspaceManager {
         let operation = Operation::RenameWorkspace { name };
 
         if workspace_id == self.catalog.active_workspace_id {
-            self.repository
+            let prior_vault_head=self.preflight_active_vault()?;
+            let rollback_snapshot=self.begin_local_mutation_backup()?;
+            let result=self.repository
                 .commit_operation(operation, expected_revision)?;
+            self.publish_active_vault(
+                &result.state,prior_vault_head.as_deref(),rollback_snapshot
+            )?;
         } else {
             let path = database_path_for(&self.workspaces_directory, workspace_id)?;
             ensure_contained_database_file(&self.workspaces_directory, &path)?;
@@ -521,7 +1024,92 @@ impl WorkspaceManager {
                     "Workspace file identity mismatch for {workspace_id}. No rename was performed."
                 )));
             }
-            repository.commit_operation(operation, expected_revision)?;
+            let expected_head=if self.catalog.workspace_file_roots.contains_key(workspace_id){
+                let expected=self.observed_vault_heads.get(workspace_id).ok_or_else(||
+                    WorkspaceManagerError::Governance(
+                        "The portable vault is offline or has not been synchronized. Open it before editing."
+                            .to_string()
+                    )
+                )?.clone();
+                let actual=self.attachment_storage.current_vault_head(workspace_id)
+                    .map_err(WorkspaceManagerError::Governance)?;
+                if actual.snapshot_sha256!=expected{
+                    return Err(WorkspaceManagerError::Governance(
+                        "This portable Clade vault changed on another installation. Open it before editing."
+                            .to_string()
+                    ));
+                }
+                Some(expected)
+            }else{None};
+            let mut rollback = if expected_head.is_some() {
+                let backup = self.workspaces_directory.join(format!(
+                    "{workspace_id}.inactive-rename-rollback.{}.sqlite3",
+                    Uuid::new_v4().simple()
+                ));
+                if let Err(error) = repository.snapshot_to(&backup) {
+                    let _ = fs::remove_file(&backup);
+                    return Err(error.into());
+                }
+                LocalMutationBackup { path: Some(backup) }
+            } else {
+                LocalMutationBackup { path: None }
+            };
+            let result=repository.commit_operation(operation, expected_revision)?;
+            if let Some(root)=self.catalog.workspace_file_roots.get(workspace_id).cloned(){
+                let readiness = (|| -> Result<(), String> {
+                    self.attachment_storage.reconcile(
+                        workspace_id,
+                        &repository.list_attachments().map_err(|error| error.to_string())?,
+                        &repository.list_inbox_files().map_err(|error| error.to_string())?,
+                    )?;
+                    self.attachment_storage.verify_portable_files(&root, &result.state)
+                })();
+                #[cfg(test)]
+                let publication = if let Err(error) = readiness {
+                    Err(error)
+                } else if self.fail_next_vault_publication {
+                    self.fail_next_vault_publication = false;
+                    Err("Injected portable-vault publication failure.".to_string())
+                } else {
+                    self.attachment_storage.publish_vault_snapshot_at(
+                        &root,workspace_id,&result.state.workspace.name,
+                        result.state.workspace.revision,&self.writer_id,
+                        expected_head.as_deref(),
+                        |path|repository.snapshot_to(path).map_err(|error|error.to_string()),
+                    )
+                };
+                #[cfg(not(test))]
+                let publication = match readiness {
+                    Err(error) => Err(error),
+                    Ok(()) => self.attachment_storage.publish_vault_snapshot_at(
+                        &root,workspace_id,&result.state.workspace.name,
+                        result.state.workspace.revision,&self.writer_id,
+                        expected_head.as_deref(),
+                        |path|repository.snapshot_to(path).map_err(|error|error.to_string()),
+                    ),
+                };
+                let publication = match publication {
+                    Ok(publication) => publication,
+                    Err(error) => {
+                        if let Some(path) = rollback.path.clone() {
+                            if let Err(rollback_error) = repository.restore_from_portable_image(&path) {
+                                let preserved = rollback.path.take().unwrap_or(path);
+                                return Err(WorkspaceManagerError::Governance(format!(
+                                    "{error} The inactive workspace rollback also failed: {rollback_error}. Recovery image preserved at {}.",
+                                    preserved.display()
+                                )));
+                            }
+                        }
+                        return Err(WorkspaceManagerError::Governance(format!(
+                            "{error} The inactive workspace rename was rolled back; the synchronized vault remains authoritative."
+                        )));
+                    }
+                };
+                self.observed_vault_heads.insert(
+                    workspace_id.to_string(),publication.head.snapshot_sha256
+                );
+                self.vault_warnings.remove(workspace_id);
+            }
         }
         self.lifecycle_result()
     }
@@ -653,6 +1241,8 @@ impl WorkspaceManager {
         }
         self.catalog = next_catalog;
         self.attachment_storage.remove_configured_root(workspace_id);
+        self.observed_vault_heads.remove(workspace_id);
+        self.vault_warnings.remove(workspace_id);
         #[cfg(test)]
         let cleanup_result = if self.fail_next_delete_cleanup {
             self.fail_next_delete_cleanup = false;
@@ -719,19 +1309,19 @@ impl WorkspaceManager {
                 Some(self.catalog.active_workspace_id.as_str()),
             )?;
         }
+        let prior_vault_head = self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         let result = self
             .repository
             .commit_operation(operation, expected_revision)?;
         self.attachment_storage
             .set_workspace_layout(&self.catalog.active_workspace_id, &result.state)
             .map_err(WorkspaceManagerError::Governance)?;
-        // Stable identity suffixes let reconciliation find and reorganise
-        // files after Template/Instance rename, reparent, or reclassification.
-        let _ = self.attachment_storage.reconcile(
-            &self.catalog.active_workspace_id,
-            &self.repository.list_attachments()?,
-            &self.repository.list_inbox_files()?,
-        );
+        // `publish_active_vault` performs mandatory reconciliation and complete
+        // payload verification; any failure restores this DB snapshot.
+        self.publish_active_vault(
+            &result.state,prior_vault_head.as_deref(),rollback_snapshot
+        )?;
         Ok(result)
     }
 
@@ -743,6 +1333,8 @@ impl WorkspaceManager {
     ) -> Result<WorkspaceState, WorkspaceManagerError> {
         let workspace_id = self.catalog.active_workspace_id.clone();
         self.require_configured_files_directory(&workspace_id)?;
+        let prior_vault_head = self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         // Validate ownership and revision before copying potentially large
         // files, then validate them again inside the metadata transaction.
         self.repository
@@ -772,10 +1364,18 @@ impl WorkspaceManager {
             .insert_attachments(instance_id, &inserts, expected_revision)
         {
             Ok(state) => {
-                // An empty staging directory is harmless and startup removes it
-                // if cleanup is interrupted after the committed metadata write.
-                let _ = self.attachment_storage.finish_import(&mut prepared);
-                Ok(state)
+                match self.publish_active_vault(
+                    &state,prior_vault_head.as_deref(),rollback_snapshot
+                ){
+                    Ok(())=>{
+                        let _=self.attachment_storage.finish_import(&mut prepared);
+                        Ok(state)
+                    }
+                    Err(error)=>{
+                        self.attachment_storage.rollback_import(&mut prepared);
+                        Err(error)
+                    }
+                }
             }
             Err(error) => {
                 self.attachment_storage.rollback_import(&mut prepared);
@@ -791,6 +1391,8 @@ impl WorkspaceManager {
         expected_revision:i64,
     )->Result<WorkspaceState,WorkspaceManagerError>{
         self.require_configured_files_directory(expected_workspace_id)?;
+        let prior_vault_head = self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         self.repository
             .validate_inbox_import(expected_workspace_id,expected_revision)?;
         let mut prepared=self.attachment_storage
@@ -812,8 +1414,18 @@ impl WorkspaceManager {
             &inserts,expected_workspace_id,expected_revision
         ){
             Ok(state)=>{
-                let _=self.attachment_storage.finish_import(&mut prepared);
-                Ok(state)
+                match self.publish_active_vault(
+                    &state,prior_vault_head.as_deref(),rollback_snapshot
+                ){
+                    Ok(())=>{
+                        let _=self.attachment_storage.finish_import(&mut prepared);
+                        Ok(state)
+                    }
+                    Err(error)=>{
+                        self.attachment_storage.rollback_import(&mut prepared);
+                        Err(error)
+                    }
+                }
             }
             Err(error)=>{
                 self.attachment_storage.rollback_import(&mut prepared);
@@ -834,6 +1446,8 @@ impl WorkspaceManager {
         &mut self,file_ids:Vec<String>,instance_id:&str,
         expected_workspace_id:&str,expected_revision:i64
     )->Result<WorkspaceState,WorkspaceManagerError>{
+        let prior_vault_head=self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         // Validate the entire ordered selection and its proposed owner before
         // any managed byte moves. Repository validation is repeated inside the
         // one SQLite ownership transaction.
@@ -852,7 +1466,12 @@ impl WorkspaceManager {
         match self.repository.attach_inbox_files(
             &file_ids,instance_id,expected_workspace_id,expected_revision
         ){
-            Ok(state)=>Ok(state),
+            Ok(state)=>{
+                self.publish_active_vault(
+                    &state,prior_vault_head.as_deref(),rollback_snapshot
+                )?;
+                Ok(state)
+            },
             Err(error)=>{
                 if let Err(rollback)=self.attachment_storage
                     .rollback_inbox_claim_batch_for_instance(
@@ -887,6 +1506,8 @@ impl WorkspaceManager {
     pub fn permanently_delete_inbox_file(
         &mut self,file_id:&str,expected_workspace_id:&str,expected_revision:i64
     )->Result<WorkspaceState,WorkspaceManagerError>{
+        let prior_vault_head=self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         let record=self.repository.validate_inbox_file_transition(
             file_id,"archived",expected_workspace_id,expected_revision
         )?;
@@ -897,8 +1518,15 @@ impl WorkspaceManager {
             file_id,expected_workspace_id,expected_revision
         ){
             Ok(state)=>{
-                let _=self.attachment_storage.finish_permanent_delete(&staged);
-                Ok(state)
+                match self.publish_active_vault(
+                    &state,prior_vault_head.as_deref(),rollback_snapshot
+                ){
+                    Ok(())=>{
+                        let _=self.attachment_storage.finish_permanent_delete(&staged);
+                        Ok(state)
+                    }
+                    Err(error)=>Err(error),
+                }
             }
             Err(error)=>{
                 if let Err(rollback)=self.attachment_storage.rollback_inbox_permanent_delete(
@@ -955,6 +1583,8 @@ impl WorkspaceManager {
         &mut self,file_id:&str,expected_status:&str,next_status:&str,
         expected_workspace_id:&str,expected_revision:i64,
     )->Result<WorkspaceState,WorkspaceManagerError>{
+        let prior_vault_head=self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         let record=self.repository.validate_inbox_file_transition(
             file_id,expected_status,expected_workspace_id,expected_revision
         )?;
@@ -968,7 +1598,12 @@ impl WorkspaceManager {
         match self.repository.set_inbox_file_status(
             file_id,next_status,expected_workspace_id,expected_revision
         ){
-            Ok(state)=>Ok(state),
+            Ok(state)=>{
+                self.publish_active_vault(
+                    &state,prior_vault_head.as_deref(),rollback_snapshot
+                )?;
+                Ok(state)
+            },
             Err(error)=>{
                 if let Err(rollback)=self.attachment_storage.rollback_inbox_state_move(
                     expected_workspace_id,&record,next_status
@@ -989,12 +1624,18 @@ impl WorkspaceManager {
         status: &str,
         expected_revision: i64,
     ) -> Result<WorkspaceState, WorkspaceManagerError> {
-        Ok(self.repository.reorder_attachments(
+        let prior_vault_head=self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
+        let state=self.repository.reorder_attachments(
             instance_id,
             &attachment_ids,
             status,
             expected_revision,
-        )?)
+        )?;
+        self.publish_active_vault(
+            &state,prior_vault_head.as_deref(),rollback_snapshot
+        )?;
+        Ok(state)
     }
 
     pub fn archive_attachment(
@@ -1018,6 +1659,8 @@ impl WorkspaceManager {
         attachment_id: &str,
         expected_revision: i64,
     ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        let prior_vault_head=self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         let workspace_id = self.catalog.active_workspace_id.clone();
         let record = self.repository.get_attachment(attachment_id)?;
         let staged = self
@@ -1029,10 +1672,15 @@ impl WorkspaceManager {
             .delete_archived_attachment(attachment_id, expected_revision)
         {
             Ok(state) => {
-                // The database is authoritative after commit. A failed physical
-                // cleanup leaves the file in .deleting for startup reconciliation.
-                let _ = self.attachment_storage.finish_permanent_delete(&staged);
-                Ok(state)
+                match self.publish_active_vault(
+                    &state,prior_vault_head.as_deref(),rollback_snapshot
+                ){
+                    Ok(())=>{
+                        let _=self.attachment_storage.finish_permanent_delete(&staged);
+                        Ok(state)
+                    }
+                    Err(error)=>Err(error),
+                }
             }
             Err(error) => {
                 self.attachment_storage.rollback_permanent_delete(
@@ -1072,6 +1720,8 @@ impl WorkspaceManager {
         next_status: &str,
         expected_revision: i64,
     ) -> Result<WorkspaceState, WorkspaceManagerError> {
+        let prior_vault_head=self.preflight_active_vault()?;
+        let rollback_snapshot=self.begin_local_mutation_backup()?;
         let workspace_id = self.catalog.active_workspace_id.clone();
         let record = self.repository.get_attachment(attachment_id)?;
         if record.status != expected_status {
@@ -1093,7 +1743,12 @@ impl WorkspaceManager {
             next_status,
             expected_revision,
         ) {
-            Ok(state) => Ok(state),
+            Ok(state) => {
+                self.publish_active_vault(
+                    &state,prior_vault_head.as_deref(),rollback_snapshot
+                )?;
+                Ok(state)
+            },
             Err(error) => {
                 self.attachment_storage
                     .rollback_state_move(&workspace_id, &record, next_status);
@@ -1184,6 +1839,7 @@ impl WorkspaceManager {
             created_at: state.workspace.created_at,
             updated_at: state.workspace.updated_at,
             files_directory,
+            vault_warning: self.vault_warnings.get(workspace_id).cloned(),
         })
     }
 
@@ -1218,6 +1874,143 @@ impl WorkspaceManager {
                     .to_string(),
             ));
         }
+        Ok(())
+    }
+
+    fn preflight_active_vault(&self) -> Result<Option<String>, WorkspaceManagerError> {
+        let workspace_id = &self.catalog.active_workspace_id;
+        if !self.catalog.workspace_file_roots.contains_key(workspace_id) {
+            return Ok(None);
+        }
+        let expected = self.observed_vault_heads.get(workspace_id).ok_or_else(|| {
+            WorkspaceManagerError::Governance(
+                "The portable vault is offline or has not been synchronized. Reconnect or refresh it before editing."
+                    .to_string(),
+            )
+        })?;
+        let actual = self
+            .attachment_storage
+            .current_vault_head(workspace_id)
+            .map_err(WorkspaceManagerError::Governance)?;
+        if &actual.snapshot_sha256 != expected {
+            return Err(WorkspaceManagerError::Governance(
+                "This portable Clade vault changed on another installation. Refresh it before editing; no data was overwritten."
+                    .to_string(),
+            ));
+        }
+        Ok(Some(expected.clone()))
+    }
+
+    fn publish_active_vault(
+        &mut self,
+        state: &WorkspaceState,
+        expected_head_sha256: Option<&str>,
+        mut backup: LocalMutationBackup,
+    ) -> Result<(), WorkspaceManagerError> {
+        let workspace_id = self.catalog.active_workspace_id.clone();
+        let Some(root) = self
+            .catalog
+            .workspace_file_roots
+            .get(&workspace_id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let readiness = (|| -> Result<(), String> {
+            self.attachment_storage.reconcile_for_publication(
+                &workspace_id,
+                &self.repository.list_attachments().map_err(|error| error.to_string())?,
+                &self.repository.list_inbox_files().map_err(|error| error.to_string())?,
+            )?;
+            self.attachment_storage
+                .verify_portable_files(&root, state)
+        })();
+        if let Err(error) = readiness {
+            if let Some(path) = backup.path.clone() {
+                if let Err(rollback) = self.restore_local_mutation(&path) {
+                    let preserved = backup.path.take().unwrap_or(path);
+                    return Err(WorkspaceManagerError::Governance(format!(
+                        "{error} The local rollback also failed: {rollback}. The recovery image was preserved at {}.",
+                        preserved.display()
+                    )));
+                }
+            }
+            return Err(WorkspaceManagerError::Governance(format!(
+                "{error} The local change was rolled back because the portable vault payload was not complete."
+            )));
+        }
+        #[cfg(test)]
+        let publication = if self.fail_next_vault_publication {
+            self.fail_next_vault_publication = false;
+            Err("Injected portable-vault publication failure.".to_string())
+        } else {
+            self.attachment_storage.publish_vault_snapshot_at(
+                &root,
+                &workspace_id,
+                &state.workspace.name,
+                state.workspace.revision,
+                &self.writer_id,
+                expected_head_sha256,
+                |path| self.repository.snapshot_to(path).map_err(|error| error.to_string()),
+            )
+        };
+        #[cfg(not(test))]
+        let publication = self.attachment_storage.publish_vault_snapshot_at(
+            &root,
+            &workspace_id,
+            &state.workspace.name,
+            state.workspace.revision,
+            &self.writer_id,
+            expected_head_sha256,
+            |path| self.repository.snapshot_to(path).map_err(|error| error.to_string()),
+        );
+        let publication=match publication{
+            Ok(publication)=>publication,
+            Err(error)=>{
+                if let Some(path)=backup.path.clone(){
+                    if let Err(rollback)=self.restore_local_mutation(&path){
+                        let preserved = backup.path.take().unwrap_or(path);
+                        return Err(WorkspaceManagerError::Governance(format!(
+                            "{error} The local rollback also failed: {rollback}. The recovery image was preserved at {}.",
+                            preserved.display()
+                        )));
+                    }
+                }
+                return Err(WorkspaceManagerError::Governance(format!(
+                    "{error} The local change was rolled back; the synchronized vault remains authoritative."
+                )));
+            }
+        };
+        self.observed_vault_heads
+            .insert(workspace_id, publication.head.snapshot_sha256);
+        self.vault_warnings.remove(&self.catalog.active_workspace_id);
+        Ok(())
+    }
+
+    fn begin_local_mutation_backup(&self)->Result<LocalMutationBackup,WorkspaceManagerError>{
+        if !self.catalog.workspace_file_roots.contains_key(&self.catalog.active_workspace_id){
+            return Ok(LocalMutationBackup{path:None});
+        }
+        let path=self.workspaces_directory.join(format!(
+            "{}.rollback.{}.sqlite3",
+            self.catalog.active_workspace_id,
+            Uuid::new_v4().simple()
+        ));
+        self.repository.snapshot_to(&path)?;
+        Ok(LocalMutationBackup{path:Some(path)})
+    }
+
+    fn restore_local_mutation(&mut self,path:&Path)->Result<(),WorkspaceManagerError>{
+        self.repository.restore_from_portable_image(path)?;
+        let state=self.repository.get_workspace_state()?;
+        self.attachment_storage
+            .set_workspace_layout(&self.catalog.active_workspace_id,&state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        self.attachment_storage.reconcile(
+            &self.catalog.active_workspace_id,
+            &self.repository.list_attachments()?,
+            &self.repository.list_inbox_files()?,
+        ).map_err(WorkspaceManagerError::Governance)?;
         Ok(())
     }
 
@@ -1287,6 +2080,315 @@ impl WorkspaceManager {
             &self.catalog.active_workspace_id,
         )
     }
+}
+
+/// Reverses a vault publication that could not be made durable in the local
+/// catalog. Ordering is a safety invariant: if another installation advanced
+/// the head, `rollback_vault_publication` fails and the copied payload must not
+/// be removed because the newer head may already reference it.
+fn rollback_unpublished_catalog_vault(
+    attachment_storage: &AttachmentStorage,
+    publication: &PortableVaultPublication,
+    prepared: &PreparedWorkspaceRoot,
+) -> Result<(), String> {
+    attachment_storage.rollback_vault_publication(publication)?;
+    attachment_storage.rollback_prepared_workspace_root(prepared)
+}
+
+fn synchronise_repository_on_open(
+    attachment_storage: &mut AttachmentStorage,
+    repository: &mut Repository,
+    workspace_id: &str,
+    writer_id: &str,
+) -> Result<Option<PortableVaultHead>, WorkspaceManagerError> {
+    let Some(root) = attachment_storage.configured_root(workspace_id).map(Path::to_path_buf) else {
+        let state = repository.get_workspace_state()?;
+        attachment_storage
+            .set_workspace_layout(workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        return Ok(None);
+    };
+    if !root.exists() {
+        let state = repository.get_workspace_state()?;
+        attachment_storage
+            .set_workspace_layout(workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        return Err(WorkspaceManagerError::Governance(format!(
+            "The portable vault directory is unavailable: {}",
+            root.display()
+        )));
+    }
+    let version = attachment_storage
+        .configured_root_layout_version(workspace_id)
+        .map_err(WorkspaceManagerError::Governance)?;
+    if version == 1 {
+        // The existing local database is authoritative during the one-time
+        // attachment-only upgrade. New layout bytes and a verified snapshot
+        // are copied first; the old DB and old attachment hierarchy remain as
+        // rollback backups.
+        let state = repository.get_workspace_state()?;
+        if state.workspace.id != workspace_id {
+            return Err(WorkspaceManagerError::Governance(
+                "Local workspace identity does not match its vault migration target.".to_string(),
+            ));
+        }
+        ensure_pre_portable_migration_backup(repository, &state)?;
+        attachment_storage
+            .set_workspace_layout(workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let prepared = attachment_storage
+            .prepare_workspace_root(workspace_id, &root, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        // The exact new readable paths were copied and checksum verified by
+        // `prepare_workspace_root`. During v1 migration the original Templates
+        // hierarchy intentionally remains beside them as a rollback backup, so
+        // use the verifier's v1-aware duplicate policy and do not reorganize it.
+        let readiness = attachment_storage
+            .verify_portable_files(&root, &state)
+            .map_err(WorkspaceManagerError::Governance);
+        if let Err(error) = readiness {
+            let rollback = attachment_storage
+                .rollback_prepared_workspace_root(&prepared)
+                .err();
+            return Err(match rollback {
+                Some(rollback) => WorkspaceManagerError::Governance(format!(
+                    "{error} The selected-root hierarchy rollback also failed: {rollback}"
+                )),
+                None => error,
+            });
+        }
+        let publication = attachment_storage.publish_vault_snapshot_at(
+            &root,
+            workspace_id,
+            &state.workspace.name,
+            state.workspace.revision,
+            writer_id,
+            None,
+            |path| repository.snapshot_to(path).map_err(|error| error.to_string()),
+        );
+        let publication = match publication {
+            Ok(publication) => publication,
+            Err(error) => {
+                let _ = attachment_storage.rollback_prepared_workspace_root(&prepared);
+                return Err(WorkspaceManagerError::Governance(error));
+            }
+        };
+        return Ok(Some(publication.head));
+    }
+    let info = attachment_storage
+        .portable_vault_info(workspace_id)
+        .map_err(WorkspaceManagerError::Governance)?;
+    let local_state = repository.get_workspace_state()?;
+    if local_state.workspace.revision > info.head.workspace_revision {
+        // A process can stop after syncing its immutable child DB/sidecar but
+        // before atomically advancing workspace.json. Because writer identity
+        // persists across launches, republishing the exact local image reuses
+        // only that matching child; a sibling or different writer still fails
+        // closed inside `publish_vault_snapshot_at`.
+        attachment_storage
+            .set_workspace_layout(workspace_id, &local_state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        let recovery = (|| -> Result<PortableVaultHead, WorkspaceManagerError> {
+            attachment_storage
+                .reconcile_for_publication(
+                    workspace_id,
+                    &repository.list_attachments()?,
+                    &repository.list_inbox_files()?,
+                )
+                .map_err(WorkspaceManagerError::Governance)?;
+            attachment_storage
+                .verify_portable_files(&root, &local_state)
+                .map_err(WorkspaceManagerError::Governance)?;
+            Ok(attachment_storage
+                .publish_vault_snapshot_at(
+                    &root,
+                    workspace_id,
+                    &local_state.workspace.name,
+                    local_state.workspace.revision,
+                    writer_id,
+                    Some(&info.head.snapshot_sha256),
+                    |path| repository.snapshot_to(path).map_err(|error| error.to_string()),
+                )
+                .map_err(WorkspaceManagerError::Governance)?
+                .head)
+        })();
+        return recovery.map(Some).map_err(|error| {
+            WorkspaceManagerError::Governance(format!(
+                "This installation has a newer local recovery revision, but Clade could not safely resume its interrupted vault publication: {error} Both copies were preserved."
+            ))
+        });
+    }
+    validate_portable_image(attachment_storage, &info)?;
+    let live_path = PathBuf::from(&local_state.workspace.database_path);
+    let rollback_path = live_path.with_extension(format!(
+        "sqlite3.sync-rollback.{}",
+        Uuid::new_v4().simple()
+    ));
+    repository.snapshot_to(&rollback_path)?;
+    let applied = (|| -> Result<(), WorkspaceManagerError> {
+        repository.restore_from_portable_image(&info.snapshot_path)?;
+        let state = repository.get_workspace_state()?;
+        if state.workspace.id != workspace_id
+            || state.workspace.revision != info.head.workspace_revision
+        {
+            return Err(WorkspaceManagerError::Governance(
+                "Portable workspace snapshot identity or revision does not match its vault head."
+                    .to_string(),
+            ));
+        }
+        attachment_storage
+            .set_workspace_layout(workspace_id, &state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        attachment_storage
+            .reconcile(
+                workspace_id,
+                &repository.list_attachments()?,
+                &repository.list_inbox_files()?,
+            )
+            .map_err(WorkspaceManagerError::Governance)?;
+        Ok(())
+    })();
+    if let Err(error) = applied {
+        if let Err(rollback_error) = repository.restore_from_portable_image(&rollback_path) {
+            return Err(WorkspaceManagerError::Governance(format!(
+                "{error} Local cache rollback also failed: {rollback_error}. Recovery image preserved at {}.",
+                rollback_path.display()
+            )));
+        }
+        let _ = fs::remove_file(&rollback_path);
+        attachment_storage
+            .set_workspace_layout(workspace_id, &local_state)
+            .map_err(WorkspaceManagerError::Governance)?;
+        return Err(error);
+    }
+    let _ = fs::remove_file(&rollback_path);
+    Ok(Some(info.head))
+}
+
+fn ensure_pre_portable_migration_backup(
+    repository: &Repository,
+    state: &WorkspaceState,
+) -> Result<PathBuf, WorkspaceManagerError> {
+    let live = PathBuf::from(&state.workspace.database_path);
+    let parent = live.parent().ok_or_else(|| {
+        WorkspaceManagerError::Governance(
+            "Local workspace database has no backup directory.".to_string(),
+        )
+    })?;
+    let backup = parent.join(format!(
+        "{}.pre-portable-v1-backup.sqlite3",
+        state.workspace.id
+    ));
+    if !backup.exists() {
+        repository.snapshot_to(&backup)?;
+    }
+    let preserved = Repository::inspect_portable_image(&backup)?;
+    if preserved.workspace.id != state.workspace.id
+        || preserved.workspace.revision > state.workspace.revision
+    {
+        return Err(WorkspaceManagerError::Governance(
+            "The retained pre-portable migration backup failed identity or revision verification."
+                .to_string(),
+        ));
+    }
+    Ok(backup)
+}
+
+fn validate_loaded_vault_state(
+    state: &WorkspaceState,
+    info: &PortableVaultInfo,
+) -> Result<(), WorkspaceManagerError> {
+    if state.workspace.id != info.workspace_id
+        || state.workspace.revision != info.head.workspace_revision
+    {
+        return Err(WorkspaceManagerError::Governance(
+            "Portable workspace snapshot identity or revision does not match its vault head."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_portable_image(
+    attachment_storage: &AttachmentStorage,
+    info: &PortableVaultInfo,
+) -> Result<WorkspaceState, WorkspaceManagerError> {
+    let state = Repository::inspect_portable_image(&info.snapshot_path)?;
+    validate_loaded_vault_state(&state, info)?;
+    // A cloud-sync provider may publish the small head marker and SQLite image
+    // before its large attachment payloads arrive. Verify every byte referenced
+    // by this revision before replacing the local cache.
+    attachment_storage
+        .verify_portable_files(&info.canonical_root, &state)
+        .map_err(|error| {
+            WorkspaceManagerError::Governance(format!(
+                "Portable vault revision is incomplete; Clade preserved the local cache. {error}"
+            ))
+        })?;
+    Ok(state)
+}
+
+fn copy_file_with_checksum(source: &Path, destination: &Path) -> Result<(u64, String), WorkspaceManagerError> {
+    let mut input=File::open(source)?;
+    let mut output=fs::OpenOptions::new().create_new(true).write(true).open(destination)?;
+    let mut digest=Sha256::new();
+    let mut buffer=vec![0_u8;1024*1024];
+    let mut size=0_u64;
+    loop{
+        let read=input.read(&mut buffer)?;
+        if read==0{break;}
+        output.write_all(&buffer[..read])?;
+        digest.update(&buffer[..read]);
+        size=size.checked_add(read as u64).ok_or_else(||
+            WorkspaceManagerError::Governance("Portable workspace snapshot is too large.".to_string())
+        )?;
+    }
+    output.sync_all()?;
+    Ok((size,format!("{:x}",digest.finalize())))
+}
+
+fn load_or_create_writer_id(app_data_directory: &Path) -> Result<String, WorkspaceManagerError> {
+    let path = app_data_directory.join(INSTALLATION_ID_FILE);
+    reject_symlink_if_present(&path, "Installation identity")?;
+    if path.exists() {
+        let value = String::from_utf8(fs::read(&path)?).map_err(|_| {
+            WorkspaceManagerError::Governance(
+                "The installation identity is not valid UTF-8.".to_string(),
+            )
+        })?;
+        let value = value.trim().to_string();
+        validate_writer_id(&value)?;
+        return Ok(value);
+    }
+    let value = format!("writer_{}", Uuid::new_v4().simple());
+    let temporary = app_data_directory.join(format!(
+        ".installation-id-{}.creating",
+        Uuid::new_v4().simple()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)?;
+    file.write_all(value.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    Ok(value)
+}
+
+fn validate_writer_id(value: &str) -> Result<(), WorkspaceManagerError> {
+    let token = value.strip_prefix("writer_").ok_or_else(|| {
+        WorkspaceManagerError::Governance("Installation identity is malformed.".to_string())
+    })?;
+    if token.len() != 32 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(WorkspaceManagerError::Governance(
+            "Installation identity is malformed.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_workspace_name(name: &str) -> Result<String, WorkspaceManagerError> {
@@ -2070,11 +3172,7 @@ fn remove_directory_if_present(path: &Path) -> Result<(), WorkspaceManagerError>
 
 #[cfg(target_os = "windows")]
 fn open_managed_file(path: &Path) -> Result<(), String> {
-    Command::new("explorer.exe")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Could not open the attachment: {error}"))
+    open_windows_shell_target(path, "attachment")
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2088,22 +3186,95 @@ fn open_managed_file(path: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn reveal_managed_file(path: &Path) -> Result<(), String> {
-    let mut command=Command::new("explorer.exe");
-    configure_windows_explorer_reveal(&mut command,path);
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Could not reveal the attachment: {error}"))
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    let shell_path=normalise_windows_shell_path(path);
+    let wide=shell_path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    // SHOpenFolderAndSelectItems requires an absolute parent PIDL and a child
+    // PIDL. This avoids Explorer's ambiguous `/select,` command-line parser.
+    unsafe{
+        let item=ILCreateFromPathW(wide.as_ptr());
+        if item.is_null(){
+            return Err("Could not resolve the attachment for File Explorer.".to_string());
+        }
+        let child=ILFindLastID(item);
+        let child_copy=if child.is_null(){ptr::null_mut()}else{ILClone(child)};
+        if child_copy.is_null()||ILRemoveLastID(item)==0{
+            if !child_copy.is_null(){ILFree(child_copy);}
+            ILFree(item);
+            return Err("Could not resolve the attachment's containing directory.".to_string());
+        }
+        // ILRemoveLastID mutates `item`, so the pointer returned by
+        // ILFindLastID would otherwise be dangling here. The relative clone
+        // remains valid through the Shell call and is then freed explicitly.
+        let selected=[child_copy as *const std::ffi::c_void];
+        let result=SHOpenFolderAndSelectItems(item,1,selected.as_ptr(),0);
+        ILFree(child_copy);
+        ILFree(item);
+        if result<0{
+            return Err(format!("Could not reveal the attachment in File Explorer (HRESULT 0x{:08X}).",result as u32));
+        }
+    }
+    Ok(())
 }
 
-// Explorer's documented selection syntax treats `/select,` as a switch and
-// the target path as a separate argument. Concatenating them forces Rust to
-// quote the entire switch when a path contains spaces, which can open an
-// Explorer window without selecting anything. Keeping the Path argument
-// separate also preserves non-Unicode Windows paths without lossy formatting.
+#[cfg(target_os = "windows")]
+fn open_windows_shell_target(path:&Path,label:&str)->Result<(),String>{
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    let operation="open\0".encode_utf16().collect::<Vec<_>>();
+    let shell_path=normalise_windows_shell_path(path);
+    let target=shell_path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    let result=unsafe{
+        ShellExecuteW(
+            ptr::null_mut(),operation.as_ptr(),target.as_ptr(),
+            ptr::null(),ptr::null(),1,
+        )
+    };
+    if result<=32{
+        Err(format!("Could not open the {label} in its default application (ShellExecute error {result})."))
+    }else{
+        Ok(())
+    }
+}
+
 #[cfg(any(target_os = "windows", test))]
-fn configure_windows_explorer_reveal(command:&mut Command,path:&Path){
-    command.arg("/select,").arg(path);
+fn normalise_windows_shell_path(path:&Path)->PathBuf{
+    use std::ffi::OsString;
+    let text=path.as_os_str().to_string_lossy();
+    if let Some(rest)=text.strip_prefix(r"\\?\UNC\"){
+        return PathBuf::from(OsString::from(format!(r"\\{rest}")));
+    }
+    if let Some(rest)=text.strip_prefix(r"\\?\"){
+        return PathBuf::from(OsString::from(rest));
+    }
+    path.to_path_buf()
+}
+
+#[cfg(target_os = "windows")]
+#[link(name="shell32")]
+extern "system"{
+    fn ShellExecuteW(
+        hwnd:*mut std::ffi::c_void,
+        operation:*const u16,
+        file:*const u16,
+        parameters:*const u16,
+        directory:*const u16,
+        show_command:i32,
+    )->isize;
+    fn ILCreateFromPathW(path:*const u16)->*mut std::ffi::c_void;
+    fn ILFindLastID(item:*const std::ffi::c_void)->*const std::ffi::c_void;
+    fn ILClone(item:*const std::ffi::c_void)->*mut std::ffi::c_void;
+    fn ILRemoveLastID(item:*mut std::ffi::c_void)->i32;
+    fn ILFree(item:*mut std::ffi::c_void);
+    fn SHOpenFolderAndSelectItems(
+        folder:*const std::ffi::c_void,
+        child_count:u32,
+        children:*const *const std::ffi::c_void,
+        flags:u32,
+    )->i32;
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2118,11 +3289,7 @@ fn reveal_managed_file(path: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn open_managed_directory(path:&Path)->Result<(),String>{
-    Command::new("explorer.exe")
-        .arg(path)
-        .spawn()
-        .map(|_|())
-        .map_err(|error|format!("Could not open the managed Files directory: {error}"))
+    open_windows_shell_target(path,"managed Files directory")
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2149,6 +3316,29 @@ mod tests {
             "mks-workspace-manager-{label}-{}-{stamp}",
             std::process::id()
         ))
+    }
+
+    /// Most manager tests exercise blank-workspace behavior rather than the
+    /// removable first-run tutorial. Select the separately created blank
+    /// workspace while leaving the dedicated fresh-install test on the raw
+    /// startup path.
+    fn open_blank_manager(directory: PathBuf) -> Result<WorkspaceManager, WorkspaceManagerError> {
+        let mut manager = WorkspaceManager::open(directory)?;
+        if manager.get_workspace_state()?.workspace.name == "Example Workspace" {
+            let blank_id = manager
+                .list_workspaces()?
+                .workspaces
+                .into_iter()
+                .find(|workspace| workspace.name == "My Workspace")
+                .ok_or_else(|| {
+                    WorkspaceManagerError::Governance(
+                        "Fresh install did not create its blank workspace.".to_string(),
+                    )
+                })?
+                .id;
+            manager.open_workspace(&blank_id)?;
+        }
+        Ok(manager)
     }
 
     fn create_template(manager: &mut WorkspaceManager, name: &str) -> String {
@@ -2188,6 +3378,7 @@ mod tests {
     }
 
     fn files_with_identity(root: &Path, identity: &str) -> Vec<PathBuf> {
+        let suffix = crate::attachment_storage::stable_identity_suffix(identity);
         fn visit(directory: &Path, identity: &str, files: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(directory).unwrap() {
                 let entry = entry.unwrap();
@@ -2203,25 +3394,30 @@ mod tests {
         }
 
         let mut files = Vec::new();
-        visit(root, identity, &mut files);
+        visit(root, &suffix, &mut files);
         files
     }
 
     #[test]
-    fn explorer_reveal_keeps_the_switch_separate_from_paths_with_spaces(){
-        let path=PathBuf::from(r"C:\Users\Clade User\AppData\Roaming\Clade\report.pdf");
-        let mut command=Command::new("explorer.exe");
-        configure_windows_explorer_reveal(&mut command,&path);
-        let arguments=command.get_args().collect::<Vec<_>>();
-        assert_eq!(arguments.len(),2);
-        assert_eq!(arguments[0],std::ffi::OsStr::new("/select,"));
-        assert_eq!(arguments[1],path.as_os_str());
+    fn windows_shell_paths_remove_extended_prefixes_without_losing_spaces(){
+        assert_eq!(
+            normalise_windows_shell_path(Path::new(
+                r"\\?\C:\Users\Clade User\Documents\report.pdf"
+            )),
+            PathBuf::from(r"C:\Users\Clade User\Documents\report.pdf")
+        );
+        assert_eq!(
+            normalise_windows_shell_path(Path::new(
+                r"\\?\UNC\server\Clade Vault\report.pdf"
+            )),
+            PathBuf::from(r"\\server\Clade Vault\report.pdf")
+        );
     }
 
     #[test]
     fn managed_files_directory_is_disclosed_only_for_the_active_workspace(){
         let directory=temporary_app_data("managed-files-path");
-        let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager=open_blank_manager(directory.clone()).unwrap();
         let first_workspace=manager.get_workspace_state().unwrap().workspace.id;
         let first_path=manager.workspace_files_path(&first_workspace).unwrap();
         let expected_directory_name=format!("{first_workspace}.attachments");
@@ -2351,30 +3547,57 @@ mod tests {
     }
 
     #[test]
-    fn first_catalog_workspace_is_blank_and_active_persists() {
+    fn fresh_install_creates_example_plus_blank_once_and_new_workspaces_stay_blank() {
         let directory = temporary_app_data("first-run");
-        let first_id;
         {
             let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
-            let first = manager.get_workspace_state().unwrap();
-            first_id = first.workspace.id.clone();
+            let example = manager.get_workspace_state().unwrap();
+            assert_eq!(example.workspace.name, "Example Workspace");
             assert_eq!(
                 (
-                    first.summary.templates,
-                    first.summary.fields,
-                    first.summary.instances
+                    example.summary.templates,
+                    example.summary.fields,
+                    example.summary.instances,
+                    example.summary.analyses,
+                ),
+                (4, 7, 5, 1)
+            );
+            let fresh_catalog = manager.list_workspaces().unwrap();
+            assert_eq!(fresh_catalog.workspaces.len(), 2);
+            let blank = fresh_catalog
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.name == "My Workspace")
+                .unwrap();
+            assert_eq!(
+                (blank.summary.templates, blank.summary.fields, blank.summary.instances),
+                (0, 0, 0)
+            );
+            let second = manager.create_workspace("Second Workspace").unwrap();
+            assert_eq!(second.state.workspace.name, "Second Workspace");
+            assert_eq!(second.catalog.workspaces.len(), 3);
+            assert_eq!(
+                (
+                    second.state.summary.templates,
+                    second.state.summary.fields,
+                    second.state.summary.instances,
                 ),
                 (0, 0, 0)
             );
-            assert!(first.audit_entries.is_empty());
-            let second = manager.create_workspace("Second Workspace").unwrap();
-            assert_eq!(second.state.workspace.name, "Second Workspace");
-            assert_eq!(second.catalog.workspaces.len(), 2);
-            assert_ne!(second.state.workspace.id, first_id);
+            assert!(second.state.audit_entries.is_empty());
         }
         let reopened = WorkspaceManager::open(directory.clone()).unwrap();
         assert_eq!(reopened.get_workspace_state().unwrap().workspace.name, "Second Workspace");
-        assert_eq!(reopened.list_workspaces().unwrap().workspaces.len(), 2);
+        let reopened_catalog = reopened.list_workspaces().unwrap();
+        assert_eq!(reopened_catalog.workspaces.len(), 3);
+        assert_eq!(
+            reopened_catalog
+                .workspaces
+                .iter()
+                .filter(|workspace| workspace.name == "Example Workspace")
+                .count(),
+            1
+        );
         let _ = fs::remove_dir_all(directory);
     }
 
@@ -2384,7 +3607,7 @@ mod tests {
         let original_id;
         let recovered_id;
         {
-            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let manager = open_blank_manager(directory.clone()).unwrap();
             original_id = manager.get_workspace_state().unwrap().workspace.id;
             let (repository, workspace_id) =
                 create_blank_database(&manager.workspaces_directory, "Recovered Create")
@@ -2395,10 +3618,10 @@ mod tests {
             // Simulate process termination before catalog publication.
         }
 
-        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        let reopened = open_blank_manager(directory.clone()).unwrap();
         let catalog = reopened.list_workspaces().unwrap();
         assert_eq!(catalog.active_workspace_id, original_id);
-        assert_eq!(catalog.workspaces.len(), 2);
+        assert_eq!(catalog.workspaces.len(), 3);
         let recovered = catalog
             .workspaces
             .iter()
@@ -2419,7 +3642,7 @@ mod tests {
     #[test]
     fn workspaces_have_separate_databases_domain_records_links_and_audits() {
         let directory = temporary_app_data("isolation");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let first_id = manager.get_workspace_state().unwrap().workspace.id;
         let first_template = create_template(&mut manager, "First Only");
         let revision = manager.get_workspace_state().unwrap().workspace.revision;
@@ -2539,7 +3762,7 @@ mod tests {
     #[test]
     fn display_names_never_control_paths_and_traversal_ids_are_rejected() {
         let directory = temporary_app_data("safe-paths");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let created = manager.create_workspace("Projects / 2026 .. \\ West").unwrap();
         let id = created.state.workspace.id;
         let path = manager.active_database_path().unwrap();
@@ -2558,7 +3781,11 @@ mod tests {
     #[test]
     fn deletion_is_previewed_confirmed_revision_checked_and_never_removes_active_or_last() {
         let directory = temporary_app_data("delete");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
+        let example = manager
+            .list_workspaces().unwrap().workspaces.into_iter()
+            .find(|workspace| workspace.name == "Example Workspace").unwrap();
+        manager.delete_workspace(&example.id, example.revision, &example.id).unwrap();
         let first_id = manager.get_workspace_state().unwrap().workspace.id;
         let only = manager.preview_delete_workspace(&first_id).unwrap();
         assert!(!only.allowed);
@@ -2596,7 +3823,11 @@ mod tests {
         let first_id;
         let staged_path;
         {
-            let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let mut manager = open_blank_manager(directory.clone()).unwrap();
+            let example = manager
+                .list_workspaces().unwrap().workspaces.into_iter()
+                .find(|workspace| workspace.name == "Example Workspace").unwrap();
+            manager.delete_workspace(&example.id, example.revision, &example.id).unwrap();
             first_id = manager.get_workspace_state().unwrap().workspace.id;
             create_template(&mut manager, "To Be Deleted");
             let revision = manager.get_workspace_state().unwrap().workspace.revision;
@@ -2614,7 +3845,7 @@ mod tests {
             assert!(staged_path.exists());
             assert!(manager.preview_delete_workspace(&first_id).is_err());
         }
-        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        let reopened = open_blank_manager(directory.clone()).unwrap();
         assert_eq!(reopened.list_workspaces().unwrap().workspaces.len(), 1);
         assert!(!staged_path.exists());
         let _ = fs::remove_dir_all(directory);
@@ -2630,7 +3861,7 @@ mod tests {
 
         let managed_path;
         {
-            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let manager = open_blank_manager(directory.clone()).unwrap();
             let state = manager.get_workspace_state().unwrap();
             assert_eq!(state.workspace.id, legacy_id);
             assert_eq!(state.templates[0].name, "Legacy Template");
@@ -2655,7 +3886,7 @@ mod tests {
         }
         assert_eq!(family_fingerprint(&legacy_path), source_before);
         remove_database_family(&managed_path).unwrap();
-        let restored = WorkspaceManager::open(directory.clone()).unwrap();
+        let restored = open_blank_manager(directory.clone()).unwrap();
         assert_eq!(
             restored.get_workspace_state().unwrap().templates[0].name,
             "Legacy Template"
@@ -2674,7 +3905,7 @@ mod tests {
         let first_path;
         let first_staged;
         {
-            let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let mut manager = open_blank_manager(directory.clone()).unwrap();
             first_id = manager.get_workspace_state().unwrap().workspace.id;
             second_id = manager.create_workspace("Keeper").unwrap().state.workspace.id;
             first_path = database_path_for(&manager.workspaces_directory, &first_id).unwrap();
@@ -2684,7 +3915,7 @@ mod tests {
 
         // Catalog still references the staged ID: reopening restores it.
         {
-            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let manager = open_blank_manager(directory.clone()).unwrap();
             assert!(first_path.exists());
             assert!(!first_staged.exists());
             assert!(manager
@@ -2698,7 +3929,7 @@ mod tests {
         // Catalog no longer references the staged ID: reopening completes
         // file cleanup instead of resurrecting a confirmed deletion.
         {
-            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let manager = open_blank_manager(directory.clone()).unwrap();
             move_database_family(&first_path, &first_staged).unwrap();
             let committed_catalog = StoredCatalog {
                 version: CATALOG_VERSION,
@@ -2708,7 +3939,7 @@ mod tests {
             };
             persist_catalog(&manager.catalog_path, &committed_catalog).unwrap();
         }
-        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        let reopened = open_blank_manager(directory.clone()).unwrap();
         assert_eq!(reopened.list_workspaces().unwrap().workspaces.len(), 1);
         assert_eq!(reopened.get_workspace_state().unwrap().workspace.id, second_id);
         assert!(!first_staged.exists());
@@ -2718,7 +3949,7 @@ mod tests {
     #[test]
     fn inactive_workspace_can_be_renamed_without_switching_or_cross_contamination() {
         let directory = temporary_app_data("rename");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let first_id = manager.get_workspace_state().unwrap().workspace.id;
         let first_revision = manager.get_workspace_state().unwrap().workspace.revision;
         let second_id = manager.create_workspace("Second").unwrap().state.workspace.id;
@@ -2738,7 +3969,7 @@ mod tests {
     #[test]
     fn active_inline_rename_is_immediately_reflected_in_the_live_catalog() {
         let directory = temporary_app_data("inline-rename");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let first_name = manager.get_workspace_state().unwrap().workspace.name;
         manager.create_workspace("Second").unwrap();
         let active_id = manager.get_workspace_state().unwrap().workspace.id;
@@ -2772,7 +4003,7 @@ mod tests {
     #[test]
     fn inbox_file_lifecycle_preserves_identity_owner_and_workspace_boundaries(){
         let directory=temporary_app_data("inbox-files");
-        let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager=open_blank_manager(directory.clone()).unwrap();
         let first_workspace=manager.get_workspace_state().unwrap().workspace.id;
         let files_root=configure_active_files(&mut manager,&directory,"working-inbox-files");
         let template_id=create_template(&mut manager,"Inbox Owner");
@@ -2844,7 +4075,7 @@ mod tests {
     #[test]
     fn batch_inbox_claim_is_end_to_end_atomic_and_keeps_the_requested_order(){
         let directory=temporary_app_data("batch-inbox-claim");
-        let mut manager=WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager=open_blank_manager(directory.clone()).unwrap();
         let workspace_id=manager.get_workspace_state().unwrap().workspace.id;
         let files_root=configure_active_files(&mut manager,&directory,"working-batch-inbox");
         let template_id=create_template(&mut manager,"Batch Claim Owner");
@@ -2896,7 +4127,7 @@ mod tests {
     #[test]
     fn attachment_bytes_follow_metadata_lifecycle_and_workspace_isolation() {
         let directory = temporary_app_data("attachments");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let owner_workspace = manager.get_workspace_state().unwrap().workspace.id;
         let configured_root=configure_active_files(
             &mut manager,&directory,"working-attachments"
@@ -2940,7 +4171,7 @@ mod tests {
         assert!(archived_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("Archive")));
         let state=manager.restore_attachment(&first_id,state.workspace.revision).unwrap();
         let restored_path=manager.attachment_file_path(&first_id).unwrap();
-        assert!(restored_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("Templates")));
+        assert!(restored_path.components().any(|part|part.as_os_str()==std::ffi::OsStr::new("Attachments")));
         let state=manager.archive_attachment(&second_id,state.workspace.revision).unwrap();
         let staged_for_delete=manager.attachment_file_path(&second_id).unwrap();
         let state=manager.permanently_delete_attachment(&second_id,state.workspace.revision).unwrap();
@@ -2965,7 +4196,7 @@ mod tests {
         let directory = temporary_app_data("catalog-v2-migration");
         let workspace_id;
         {
-            let manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let manager = open_blank_manager(directory.clone()).unwrap();
             workspace_id = manager.get_workspace_state().unwrap().workspace.id;
         }
         let catalog_path = directory.join(CATALOG_FILE);
@@ -2978,7 +4209,7 @@ mod tests {
             .remove("workspaceFileRoots");
         fs::write(&catalog_path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
 
-        let manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let manager = open_blank_manager(directory.clone()).unwrap();
         let descriptor = manager
             .list_workspaces()
             .unwrap()
@@ -2997,14 +4228,14 @@ mod tests {
     #[test]
     fn unconfigured_workspaces_reject_every_new_file_import_without_mutation() {
         let directory = temporary_app_data("unconfigured-import-block");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
         let template_id = create_template(&mut manager, "Unconfigured Owner");
         let revision = manager.get_workspace_state().unwrap().workspace.revision;
         let result = manager
             .commit_operation(
                 Operation::CreateInstance {
-                    template_id,
+                    template_id: template_id.clone(),
                     name: "No Files Yet".to_string(),
                     notes: String::new(),
                 },
@@ -3044,7 +4275,7 @@ mod tests {
         let second_root = temporary_app_data("readable-files-second-root");
         fs::create_dir_all(&first_root).unwrap();
         fs::create_dir_all(&second_root).unwrap();
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
         manager
             .configure_workspace_files_directory(&workspace_id, first_root.clone())
@@ -3094,10 +4325,22 @@ mod tests {
         let attachment_id = state.attachments[0].id.clone();
         let first_path = manager.attachment_file_path(&attachment_id).unwrap();
         let first_display = first_path.to_string_lossy();
-        assert!(first_display.contains(&format!("Media Root [{media_id}]")));
-        assert!(first_display.contains(&format!("Video Game [{game_id}]")));
-        assert!(first_display.contains(&format!("Elden Ring [{instance_id}]")));
-        assert!(first_display.contains(&format!("Cover Art [{attachment_id}].png")));
+        assert!(first_display.contains(&format!(
+            "Media Root [{}]",
+            crate::attachment_storage::stable_identity_suffix(&media_id)
+        )));
+        assert!(first_display.contains(&format!(
+            "Video Game [{}]",
+            crate::attachment_storage::stable_identity_suffix(&game_id)
+        )));
+        assert!(first_display.contains(&format!(
+            "Elden Ring [{}]",
+            crate::attachment_storage::stable_identity_suffix(&instance_id)
+        )));
+        assert!(first_display.contains(&format!(
+            "Cover Art [{}].png",
+            crate::attachment_storage::stable_identity_suffix(&attachment_id)
+        )));
 
         let result = manager
             .commit_operation(
@@ -3126,10 +4369,16 @@ mod tests {
         let reorganised = manager.attachment_file_path(&attachment_id).unwrap();
         assert!(reorganised
             .to_string_lossy()
-            .contains(&format!("Library [{media_id}]")));
+            .contains(&format!(
+                "Library [{}]",
+                crate::attachment_storage::stable_identity_suffix(&media_id)
+            )));
         assert!(reorganised
             .to_string_lossy()
-            .contains(&format!("Elden Ring Remastered [{instance_id}]")));
+            .contains(&format!(
+                "Elden Ring Remastered [{}]",
+                crate::attachment_storage::stable_identity_suffix(&instance_id)
+            )));
         assert!(!first_path.exists());
 
         let unknown = first_root.join("user-note.txt");
@@ -3163,7 +4412,7 @@ mod tests {
     #[test]
     fn external_reconciliation_finishes_a_committed_permanent_deletion() {
         let directory = temporary_app_data("external-delete-reconciliation");
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
         let files_root = configure_active_files(
             &mut manager,
@@ -3233,7 +4482,7 @@ mod tests {
         let original_root = temporary_app_data("moved-offline-root-original");
         let moved_root = temporary_app_data("moved-offline-root-selected");
         fs::create_dir_all(&original_root).unwrap();
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
         manager
             .configure_workspace_files_directory(&workspace_id, original_root.clone())
@@ -3317,7 +4566,7 @@ mod tests {
         let directory = temporary_app_data("working-root-overlap");
         let first_root = temporary_app_data("working-root-overlap-first");
         fs::create_dir_all(&first_root).unwrap();
-        let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
         let first_id = manager.get_workspace_state().unwrap().workspace.id;
         assert!(manager
             .configure_workspace_files_directory(&first_id, directory.clone())
@@ -3341,14 +4590,14 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let workspace_id;
         {
-            let mut manager = WorkspaceManager::open(directory.clone()).unwrap();
+            let mut manager = open_blank_manager(directory.clone()).unwrap();
             workspace_id = manager.get_workspace_state().unwrap().workspace.id;
             manager
                 .configure_workspace_files_directory(&workspace_id, root.clone())
                 .unwrap();
         }
         fs::rename(&root, &offline).unwrap();
-        let manager = WorkspaceManager::open(directory.clone()).unwrap();
+        let manager = open_blank_manager(directory.clone()).unwrap();
         assert_eq!(manager.get_workspace_state().unwrap().workspace.id, workspace_id);
         assert!(manager.workspace_files_path(&workspace_id).is_err());
         assert!(manager
@@ -3356,10 +4605,463 @@ mod tests {
             .unwrap()
             .workspaces
             .iter()
-            .any(|workspace| workspace.id == workspace_id && workspace.files_directory.is_some()));
+            .any(|workspace| {
+                workspace.id == workspace_id
+                    && workspace.files_directory.is_some()
+                    && workspace.vault_warning.is_some()
+            }));
         drop(manager);
         fs::rename(&offline, &root).unwrap();
         let _ = fs::remove_dir_all(directory);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn populated_attachment_only_vault_migrates_copy_verify_activate_with_backups() {
+        let directory = temporary_app_data("portable-v1-migration");
+        let vault = temporary_app_data("portable-v1-migration-vault");
+        fs::create_dir_all(&vault).unwrap();
+        let source = temporary_app_data("portable-v1-source.bin");
+        fs::write(&source, b"important legacy attachment bytes").unwrap();
+
+        let workspace_id;
+        let before;
+        let legacy_visible;
+        {
+            let mut manager = open_blank_manager(directory.clone()).unwrap();
+            workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+            let template_id = create_template(&mut manager, "Migration Owner");
+            let revision = manager.get_workspace_state().unwrap().workspace.revision;
+            let created = manager.commit_operation(
+                Operation::CreateInstance {
+                    template_id,
+                    name: "Preserved Record".to_string(),
+                    notes: "must survive".to_string(),
+                },
+                revision,
+            ).unwrap();
+            let instance_id = created.state.instances[0].id.clone();
+            let mut prepared = manager.attachment_storage
+                .prepare_instance_import(&workspace_id, &instance_id, std::slice::from_ref(&source))
+                .unwrap();
+            let inserts = prepared.records.iter().map(|record| AttachmentInsert {
+                id: record.id.clone(),
+                original_name: record.original_name.clone(),
+                stored_name: record.stored_name.clone(),
+                mime_type: record.mime_type.clone(),
+                size_bytes: record.size_bytes,
+                checksum_sha256: record.checksum_sha256.clone(),
+            }).collect::<Vec<_>>();
+            manager.attachment_storage.publish_import(&mut prepared).unwrap();
+            before = manager.repository.insert_attachments(
+                &instance_id,
+                &inserts,
+                created.state.workspace.revision,
+            ).unwrap();
+            manager.attachment_storage.finish_import(&mut prepared).unwrap();
+            manager.attachment_storage
+                .prepare_workspace_root(&workspace_id, &vault, &before)
+                .unwrap();
+            let newly_arranged = files_with_identity(&vault, &before.attachments[0].id)
+                .into_iter().next().unwrap();
+            let attachment = &before.attachments[0];
+            let original_stem = Path::new(&attachment.original_name)
+                .file_stem().and_then(|value| value.to_str()).unwrap();
+            let extension = &attachment.stored_name[attachment.id.len()..];
+            legacy_visible = vault
+                .join("Templates")
+                .join(format!("Migration Owner [{template_id}]"))
+                .join("Instances")
+                .join(format!("Preserved Record [{instance_id}]"))
+                .join(format!("{original_stem} [{}]{extension}", attachment.id));
+            fs::create_dir_all(legacy_visible.parent().unwrap()).unwrap();
+            fs::rename(&newly_arranged, &legacy_visible).unwrap();
+            assert_eq!(fs::read(&legacy_visible).unwrap(), b"important legacy attachment bytes");
+            let marker: serde_json::Value = serde_json::from_slice(
+                &fs::read(vault.join(".clade").join("workspace.json")).unwrap(),
+            ).unwrap();
+            assert_eq!(marker["version"], 1);
+
+            let mut catalog = manager.catalog.clone();
+            catalog.workspace_file_roots.insert(
+                workspace_id.clone(),
+                fs::canonicalize(&vault).unwrap(),
+            );
+            persist_catalog(&manager.catalog_path, &catalog).unwrap();
+        }
+
+        let reopened = open_blank_manager(directory.clone()).unwrap();
+        let after = reopened.get_workspace_state().unwrap();
+        assert_eq!(after.workspace.id, before.workspace.id);
+        assert_eq!(after.workspace.revision, before.workspace.revision);
+        assert_eq!(after.summary.templates, before.summary.templates);
+        assert_eq!(after.summary.instances, before.summary.instances);
+        assert_eq!(after.summary.attachments, 1);
+        assert_eq!(fs::read(&legacy_visible).unwrap(), b"important legacy attachment bytes");
+        let migrated_visible = reopened
+            .attachment_file_path(&after.attachments[0].id).unwrap();
+        assert_ne!(migrated_visible, legacy_visible);
+        assert_eq!(fs::read(migrated_visible).unwrap(), b"important legacy attachment bytes");
+        let marker: serde_json::Value = serde_json::from_slice(
+            &fs::read(vault.join(".clade").join("workspace.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(marker["version"], 2);
+        assert!(marker["head"].is_object());
+        let backup = reopened.workspaces_directory.join(format!(
+            "{workspace_id}.pre-portable-v1-backup.sqlite3"
+        ));
+        assert!(backup.is_file());
+        let backup_state = Repository::inspect_portable_image(&backup).unwrap();
+        assert_eq!(backup_state.workspace.revision, before.workspace.revision);
+        assert_eq!(backup_state.attachments[0].checksum_sha256, before.attachments[0].checksum_sha256);
+
+        let _ = fs::remove_file(source);
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn portable_vault_round_trips_between_installations_and_stale_writer_refreshes() {
+        let first_app = temporary_app_data("portable-first-installation");
+        let second_app = temporary_app_data("portable-second-installation");
+        let vault = temporary_app_data("portable-shared-vault");
+        fs::create_dir_all(&vault).unwrap();
+
+        let mut first = open_blank_manager(first_app.clone()).unwrap();
+        let workspace_id = first.get_workspace_state().unwrap().workspace.id;
+        first
+            .configure_workspace_files_directory(&workspace_id, vault.clone())
+            .unwrap();
+        create_template(&mut first, "Shared Template");
+        let first_state = first.get_workspace_state().unwrap();
+
+        let mut second = WorkspaceManager::open(second_app.clone()).unwrap();
+        let opened = second.open_workspace_vault(vault.clone()).unwrap();
+        assert_eq!(opened.state.workspace.id, first_state.workspace.id);
+        assert_eq!(opened.state.workspace.revision, first_state.workspace.revision);
+        assert!(opened.state.templates.iter().any(|item| item.name == "Shared Template"));
+
+        create_template(&mut first, "Published Elsewhere");
+        let stale_revision = second.get_workspace_state().unwrap().workspace.revision;
+        let stale = second.commit_operation(
+            Operation::CreateTemplate {
+                name: "Stale Local Edit".to_string(),
+                definition: String::new(),
+                parent_template_id: None,
+                naming_convention: "unique".to_string(),
+            },
+            stale_revision,
+        );
+        assert!(stale.unwrap_err().to_string().contains("changed on another installation"));
+        let refreshed = second.refresh_workspace_vault(&workspace_id).unwrap();
+        assert!(refreshed.state.templates.iter().any(|item| item.name == "Published Elsewhere"));
+
+        let _ = fs::remove_dir_all(first_app);
+        let _ = fs::remove_dir_all(second_app);
+        let _ = fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn startup_resumes_child_synced_before_marker_advance() {
+        let directory = temporary_app_data("portable-interrupted-head");
+        let vault = temporary_app_data("portable-interrupted-head-vault");
+        fs::create_dir_all(&vault).unwrap();
+        let workspace_id;
+        let published_revision;
+        {
+            let mut manager = open_blank_manager(directory.clone()).unwrap();
+            workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+            manager
+                .configure_workspace_files_directory(&workspace_id, vault.clone())
+                .unwrap();
+            let marker_path = vault.join(".clade").join("workspace.json");
+            let prior_marker = fs::read(&marker_path).unwrap();
+            create_template(&mut manager, "Interrupted Publication Survives");
+            published_revision = manager.get_workspace_state().unwrap().workspace.revision;
+            // Preserve the immutable child and sidecar, but model a crash before
+            // the final marker replacement became visible to cloud storage.
+            fs::write(marker_path, prior_marker).unwrap();
+        }
+
+        let reopened = open_blank_manager(directory.clone()).unwrap();
+        let state = reopened.get_workspace_state().unwrap();
+        assert_eq!(state.workspace.id, workspace_id);
+        assert_eq!(state.workspace.revision, published_revision);
+        assert!(state
+            .templates
+            .iter()
+            .any(|template| template.name == "Interrupted Publication Survives"));
+        assert_eq!(
+            reopened
+                .attachment_storage
+                .current_vault_head(&workspace_id)
+                .unwrap()
+                .workspace_revision,
+            published_revision
+        );
+
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn publication_failure_rolls_back_database_and_imported_bytes() {
+        let directory = temporary_app_data("portable-publication-rollback");
+        let vault = temporary_app_data("portable-publication-rollback-vault");
+        fs::create_dir_all(&vault).unwrap();
+        let source = temporary_app_data("portable-publication-rollback-source.txt");
+        fs::write(&source, b"must not become half committed").unwrap();
+
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        manager
+            .configure_workspace_files_directory(&workspace_id, vault.clone())
+            .unwrap();
+        let before = manager.get_workspace_state().unwrap();
+        let head_before = manager.attachment_storage.current_vault_head(&workspace_id).unwrap();
+        manager.fail_next_vault_publication = true;
+        let error = manager.commit_operation(
+            Operation::CreateTemplate {
+                name: "Must Roll Back".to_string(),
+                definition: String::new(),
+                parent_template_id: None,
+                naming_convention: "unique".to_string(),
+            },
+            before.workspace.revision,
+        ).unwrap_err().to_string();
+        assert!(error.contains("local change was rolled back"));
+        let after = manager.get_workspace_state().unwrap();
+        assert_eq!(after.workspace.revision, before.workspace.revision);
+        assert!(after.templates.iter().all(|item| item.name != "Must Roll Back"));
+        assert_eq!(
+            manager.attachment_storage.current_vault_head(&workspace_id).unwrap().snapshot_sha256,
+            head_before.snapshot_sha256
+        );
+
+        manager.fail_next_vault_publication = true;
+        let import_error = manager.import_inbox_files_from_paths(
+            vec![source.clone()],
+            &workspace_id,
+            after.workspace.revision,
+        ).unwrap_err().to_string();
+        assert!(import_error.contains("local change was rolled back"));
+        assert!(manager.get_workspace_state().unwrap().inbox_files.is_empty());
+        assert_eq!(fs::read(&source).unwrap(), b"must not become half committed");
+
+        drop(manager);
+        let reopened = WorkspaceManager::open(directory.clone()).unwrap();
+        assert_eq!(reopened.get_workspace_state().unwrap().workspace.revision, before.workspace.revision);
+        assert!(reopened.get_workspace_state().unwrap().inbox_files.is_empty());
+        let _ = fs::remove_file(source);
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn publication_failure_restores_staged_permanent_delete_bytes() {
+        let directory = temporary_app_data("portable-delete-publication-rollback");
+        let vault = temporary_app_data("portable-delete-publication-rollback-vault");
+        fs::create_dir_all(&directory).unwrap();
+        fs::create_dir_all(&vault).unwrap();
+        let attachment_source = directory.join("keep-attachment.pdf");
+        let inbox_source = directory.join("keep-inbox.pdf");
+        fs::write(&attachment_source, b"attachment bytes must survive").unwrap();
+        fs::write(&inbox_source, b"inbox bytes must survive").unwrap();
+
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        manager
+            .configure_workspace_files_directory(&workspace_id, vault.clone())
+            .unwrap();
+        let template_id = create_template(&mut manager, "Delete Rollback Owner");
+        let revision = manager.get_workspace_state().unwrap().workspace.revision;
+        let state = manager
+            .commit_operation(
+                Operation::CreateInstance {
+                    template_id,
+                    name: "Delete Rollback Instance".to_string(),
+                    notes: String::new(),
+                },
+                revision,
+            )
+            .unwrap()
+            .state;
+        let instance_id = state.instances[0].id.clone();
+        let state = manager
+            .import_attachments_from_paths(
+                &instance_id,
+                vec![attachment_source],
+                state.workspace.revision,
+            )
+            .unwrap();
+        let attachment_id = state.attachments[0].id.clone();
+        let state = manager
+            .import_inbox_files_from_paths(
+                vec![inbox_source],
+                &workspace_id,
+                state.workspace.revision,
+            )
+            .unwrap();
+        let inbox_id = state.inbox_files[0].id.clone();
+        let state = manager
+            .archive_attachment(&attachment_id, state.workspace.revision)
+            .unwrap();
+        let state = manager
+            .archive_inbox_file(&inbox_id, &workspace_id, state.workspace.revision)
+            .unwrap();
+        let stable_revision = state.workspace.revision;
+
+        manager.fail_next_vault_publication = true;
+        let attachment_error = manager
+            .permanently_delete_attachment(&attachment_id, stable_revision)
+            .unwrap_err()
+            .to_string();
+        assert!(attachment_error.contains("local change was rolled back"));
+        assert_eq!(manager.get_workspace_state().unwrap().workspace.revision, stable_revision);
+        let attachment_path = manager.attachment_file_path(&attachment_id).unwrap();
+        assert_eq!(fs::read(attachment_path).unwrap(), b"attachment bytes must survive");
+
+        manager.fail_next_vault_publication = true;
+        let inbox_error = manager
+            .permanently_delete_inbox_file(&inbox_id, &workspace_id, stable_revision)
+            .unwrap_err()
+            .to_string();
+        assert!(inbox_error.contains("local change was rolled back"));
+        assert_eq!(manager.get_workspace_state().unwrap().workspace.revision, stable_revision);
+        let inbox_path = manager.inbox_file_path(&inbox_id, &workspace_id).unwrap();
+        assert_eq!(fs::read(inbox_path).unwrap(), b"inbox bytes must survive");
+
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn existing_vault_open_rolls_back_local_cache_when_catalog_publication_fails() {
+        let directory = temporary_app_data("vault-open-catalog-rollback");
+        let vault = temporary_app_data("vault-open-catalog-rollback-root");
+        fs::create_dir_all(&vault).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
+        let workspace_id = manager.get_workspace_state().unwrap().workspace.id;
+        manager
+            .configure_workspace_files_directory(&workspace_id, vault.clone())
+            .unwrap();
+
+        // Simulate an intact local recovery cache whose bytes differ from the
+        // synchronized image without advancing the governed revision.
+        let database = manager.active_database_path().unwrap();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection.execute(
+            "UPDATE workspace_meta SET name='Local Recovery Name' WHERE singleton=1",
+            [],
+        ).unwrap();
+        drop(connection);
+        assert_eq!(manager.get_workspace_state().unwrap().workspace.name, "Local Recovery Name");
+        let catalog_before = fs::read(&manager.catalog_path).unwrap();
+
+        manager.fail_next_files_root_catalog_persist = true;
+        let error = manager.open_workspace_vault(vault.clone()).unwrap_err().to_string();
+        assert!(error.contains("Injected vault-open catalog publication failure"));
+        assert_eq!(manager.get_workspace_state().unwrap().workspace.name, "Local Recovery Name");
+        assert_eq!(fs::read(&manager.catalog_path).unwrap(), catalog_before);
+        assert!(!fs::read_dir(&manager.workspaces_directory).unwrap().any(|entry| {
+            entry.unwrap().file_name().to_string_lossy().contains("vault-open-rollback")
+        }));
+
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn inactive_connected_rename_rolls_back_when_vault_publication_fails() {
+        let directory = temporary_app_data("inactive-rename-rollback");
+        let vault = temporary_app_data("inactive-rename-rollback-vault");
+        fs::create_dir_all(&vault).unwrap();
+        let mut manager = open_blank_manager(directory.clone()).unwrap();
+        let connected_id = manager.get_workspace_state().unwrap().workspace.id;
+        manager
+            .configure_workspace_files_directory(&connected_id, vault.clone())
+            .unwrap();
+        let before = manager
+            .list_workspaces().unwrap().workspaces.into_iter()
+            .find(|workspace| workspace.id == connected_id).unwrap();
+        let head_before = manager.attachment_storage.current_vault_head(&connected_id).unwrap();
+        manager.create_workspace("Active Keeper").unwrap();
+
+        manager.fail_next_vault_publication = true;
+        let error = manager.rename_workspace(
+            &connected_id,
+            "Must Not Persist",
+            before.revision,
+        ).unwrap_err().to_string();
+        assert!(error.contains("inactive workspace rename was rolled back"));
+        let after = manager
+            .list_workspaces().unwrap().workspaces.into_iter()
+            .find(|workspace| workspace.id == connected_id).unwrap();
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(
+            manager.attachment_storage.current_vault_head(&connected_id).unwrap().snapshot_sha256,
+            head_before.snapshot_sha256
+        );
+        assert!(!fs::read_dir(&manager.workspaces_directory).unwrap().any(|entry| {
+            entry.unwrap().file_name().to_string_lossy().contains("inactive-rename-rollback")
+        }));
+
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn catalog_failure_never_removes_payload_after_remote_head_advance() {
+        let directory = temporary_app_data("catalog-rollback-remote-advance");
+        let vault = temporary_app_data("catalog-rollback-remote-advance-vault");
+        fs::create_dir_all(&vault).unwrap();
+        let manager = open_blank_manager(directory.clone()).unwrap();
+        let state = manager.get_workspace_state().unwrap();
+        let prepared = manager
+            .attachment_storage
+            .prepare_workspace_root(&state.workspace.id, &vault, &state)
+            .unwrap();
+        let publication = manager
+            .attachment_storage
+            .publish_vault_snapshot_at(
+                &prepared.canonical_root,
+                &state.workspace.id,
+                &state.workspace.name,
+                state.workspace.revision,
+                &manager.writer_id,
+                None,
+                |path| manager.repository.snapshot_to(path).map_err(|error| error.to_string()),
+            )
+            .unwrap();
+
+        // Simulate the exact concurrency boundary: the catalog write fails
+        // after another installation has already advanced the shared marker.
+        let marker_path = prepared.canonical_root.join(".clade").join("workspace.json");
+        let mut marker: serde_json::Value =
+            serde_json::from_slice(&fs::read(&marker_path).unwrap()).unwrap();
+        marker["head"]["writerId"] = serde_json::Value::String(
+            "writer_remote_22222222222222222222222222222222".to_string(),
+        );
+        fs::write(&marker_path, serde_json::to_vec_pretty(&marker).unwrap()).unwrap();
+
+        let error = rollback_unpublished_catalog_vault(
+            &manager.attachment_storage,
+            &publication,
+            &prepared,
+        )
+        .unwrap_err();
+        assert!(error.contains("advanced on another installation"));
+        assert!(prepared.canonical_root.is_dir());
+        assert!(marker_path.is_file());
+        assert!(prepared
+            .canonical_root
+            .join(".clade")
+            .join("revisions")
+            .join(&publication.head.snapshot_file)
+            .is_file());
+
+        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(vault);
     }
 }

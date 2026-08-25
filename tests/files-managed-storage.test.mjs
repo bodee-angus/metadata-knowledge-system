@@ -6,12 +6,12 @@ const application = fs.readFileSync(new URL("../src/app.js", import.meta.url), "
 const desktop = fs.readFileSync(new URL("../src/desktop.js", import.meta.url), "utf8");
 const styles = fs.readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
-test("Files makes its workspace-scoped managed directory visible and accessible", () => {
+test("Files makes its complete portable Workspace Folder visible and accessible", () => {
   assert.match(desktop, /export function workspaceFilesPath\(expectedWorkspaceId\)[\s\S]*invoke\("workspace_files_path", \{ expectedWorkspaceId \}\)/);
   assert.match(desktop, /export function openWorkspaceFiles\(expectedWorkspaceId\)[\s\S]*invoke\("open_workspace_files", \{ expectedWorkspaceId \}\)/);
   assert.match(application, /function managedStoragePanel\(\)/);
-  assert.match(application, />Workspace Files</);
-  assert.match(application, /Imported files enter this workspace’s Inbox\.[\s\S]*Template and Instance folders\.[\s\S]*copy the managed files\./);
+  assert.match(application, />Workspace Folder</);
+  assert.match(application, /complete portable workspace: Templates, Fields, Instances, history, and attachments/);
   assert.match(application, /data-workspace-files-path/);
   assert.match(application, /button\("Open Folder", "open-workspace-files"/);
   assert.match(application, /await openWorkspaceFiles\(state\.workspace\.id\)/);

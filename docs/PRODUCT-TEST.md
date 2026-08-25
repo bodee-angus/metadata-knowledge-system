@@ -1,10 +1,10 @@
-# Clade 0.7.0 Windows product test
+# Clade 0.8.0 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Clade-Windows-Product-Test-0.7.0` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.8.0` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Clade_0.7.0_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.8.0_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,19 +23,20 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - product `Clade` and version `0.7.0`;
+   - product `Clade` and version `0.8.0`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
-   - one user-selected Workspace Files root per workspace, with imports blocked until it is configured;
-   - the readable `Inbox`, `Templates/<lineage>/Instances/<instance>`, and `Archive` hierarchy with stable-ID suffixes;
-   - workspace deletion does not remove the selected external Workspace Files root;
+   - one user-selected portable Workspace Folder per workspace, containing verified database revisions, history, and attachments;
+   - the readable `Inbox`, `Attachments/<Template lineage>/<Instance>`, and `Archive` hierarchy plus private `.clade/revisions` history;
+   - removing or disconnecting a workspace does not remove its portable Workspace Folder;
    - cohesive 14px rounded collection shells;
    - guided Function Fields and saved Analytics with charts and exact-value tables;
-   - fresh and newly created workspace counts `0 / 0 / 0`;
+   - a removable generic Example Workspace plus a separate blank workspace only on genuinely fresh installation;
+   - every user-created workspace begins with counts `0 / 0 / 0`;
    - no data shared between workspaces;
-   - no Snapshot or demonstration data bundled;
+   - no Snapshot or user data bundled; example records are generic and authored for Clade;
    - attachment ownership is not shared between Instances;
-   - an existing 0.3 workspace is copied into one isolated catalog workspace and the original `metadata-knowledge-system-v3.sqlite3` is retained.
+   - an existing populated 0.7 workspace is published into its already selected folder without replacing local data, and an existing 0.3 workspace is copied into one isolated catalog workspace with the original `metadata-knowledge-system-v3.sqlite3` retained.
 6. Review the source commit, workflow URL, Node and Rust versions, architecture, and both lockfile hashes.
 
 The installer is unsigned. Windows may show SmartScreen; continue only when the checksum and provenance match the trusted workflow artifact.
@@ -55,7 +56,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.7.0, note which of these files exist:
+Before installing 0.8.0, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -77,38 +78,39 @@ Also prepare a small set of same-named files in different source directories, pl
 
 ## 3. Prove migration and preservation
 
-### Existing 0.4 catalog
+### Existing populated 0.7 catalog and chosen folder
 
 If `workspace-catalog.json` exists:
 
-1. Before installation, record recognizable objects, values, Links, workspace names, revisions, Inbox files, attachments, and the hashes of managed bytes in two workspaces. Record any existing `workspace_<id>.attachments` directories.
-2. Install and launch Clade 0.7.0.
-3. If the active workspace has no configured Workspace Files root, confirm Clade explains the hierarchy before any native folder picker appears. Choose **Not Now** first. Confirm metadata remains intact and import actions stay disabled.
-4. Open Files setup again, choose `Clade Upgrade Files A`, and confirm every recorded Inbox file and attachment is copied into the readable hierarchy with matching size and SHA-256 before the configured path changes.
-5. Confirm the prior internal `.attachments` directory still exists as a retained backup. Clade must not delete it after migration.
-6. Confirm both workspaces and all recorded metadata remain intact and isolated. Configure the other workspace with `Clade Upgrade Files B` through the same flow if it contains legacy files.
-7. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
-8. Close and relaunch. Confirm the metadata migration is not repeated and no duplicate records or history entries appear.
+1. Before installation, record recognizable Templates, Fields, Functions, Analyses, Instances, values, Links, workspace names, revisions, Inbox files, attachments, and the hashes of managed bytes in two workspaces. Record the configured chosen folder and any existing `workspace_<id>.attachments` directories. Copy the complete application-data directory and chosen folder as test backups.
+2. Install and launch Clade 0.8.0.
+3. Confirm the already populated local database remains authoritative during the one-time upgrade. The active workspace must not become blank and must not receive Example Workspace records.
+4. Inspect the already chosen folder. Confirm it now contains `About This Clade Vault.txt`, `Inbox`, `Attachments`, `Archive`, `.clade/workspace.json`, and at least one verified immutable snapshot plus revision record under `.clade/revisions`.
+5. Confirm every recorded object, value, Link, Analysis, audit entry, Inbox file, and attachment remains intact. Verify managed file hashes. Confirm the old local database family and prior attachment hierarchy still exist as recovery material and were not destructively moved.
+6. Close and relaunch. Confirm the vault migration is not repeated, no duplicate records or history entries appear, and the observed portable head remains stable until the next real edit.
+7. Make one disposable metadata edit. Confirm the workspace revision advances and a new immutable child revision is published. Relaunch and confirm the edit remains.
+8. If another workspace had no configured folder, connect `Clade Upgrade Files B` and confirm the copy/checkpoint/verify process completes before the catalog path changes.
 
-This proves migration through schema v5 preserves existing metadata while adding Function Fields and saved Analytics on top of the existing Link, Inbox, and attachment model.
+Stop immediately on an empty replacement, missing object, changed attachment hash, deleted backup, rewritten older vault snapshot, or a marker published before its referenced snapshot verifies.
 
 ### Uncataloged 0.3 database
 
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch Clade 0.7.0.
+2. Install and launch Clade 0.8.0.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
-4. If prompted for Workspace Files, choose **Not Now** and confirm the recognizable metadata remains usable. Then configure `Clade Upgrade Files A` from Files.
-5. Confirm any legacy managed files are copied and verified in the selected root while the private internal `.attachments` directory remains as a backup.
+4. If prompted for a Workspace Folder, choose **Not Now** and confirm the recognizable metadata remains usable. Then connect `Clade Upgrade Files A` from Files.
+5. Confirm legacy managed files and a complete verified database revision are published while the original root database and any private internal `.attachments` directory remain as backups.
 6. Close the application and confirm these now exist:
 
    ```text
    workspace-catalog.json
    workspaces\workspace_<32-hex-character-id>.sqlite3
-   <selected Workspace Files root>\Inbox\
-   <selected Workspace Files root>\Templates\
-   <selected Workspace Files root>\Archive\
+   <selected Workspace Folder>\Inbox\
+   <selected Workspace Folder>\Attachments\
+   <selected Workspace Folder>\Archive\
+   <selected Workspace Folder>\.clade\revisions\
    metadata-knowledge-system-v3.sqlite3
    ```
 
@@ -118,14 +120,16 @@ If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` do
 
 Stop on any missing backup, merged record set, duplicate record, broken Link, or unexpected empty replacement.
 
-## 4. Prove first-run setup and the blank-workspace contract
+## 4. Prove fresh-install example and blank-workspace contracts
 
-1. Activate any unconfigured blank workspace. Confirm an explanatory Workspace Files setup prompt appears before any native folder picker, with **Choose Folder** and **Not Now**.
-2. Choose **Not Now**. Confirm no native picker opens, metadata navigation remains usable, Files shows an unconfigured setup panel, and every **Import to Inbox** or **Import from Computer** entry point is disabled or returns to that explanation.
-3. Start **New Workspace**, enter `Cancelled Root Test`, continue through the explanation, then cancel the native folder picker. Confirm no partial workspace, database, catalog entry, or selected root is created and the previous workspace remains active.
-4. Start **New Workspace** again with name `0.6 Blank Acceptance`, choose the prepared empty `Clade Acceptance Files` root, and confirm the new workspace becomes active only after selection succeeds. On a fresh install, keep the original blank workspace as a separate unconfigured case.
-5. Confirm Files displays the selected root and enables its import actions.
-6. Confirm visible totals are exactly:
+1. In a disposable environment with no catalog, managed workspace database, or legacy v3 database, launch Clade. Confirm **Example Workspace** is active and a separate blank **My Workspace** exists.
+2. Explore the example. Confirm it demonstrates Person and Activity Templates, Meeting and Focus Session inheritance, reusable Fields, links between people and activities, a calculated Duration, populated Bases, Graph relationships, Notes, History, and a saved **Time by Activity Type** Analytics bar chart. Confirm all Date and Date & time values are human-readable.
+3. Confirm the example contains no Snapshot-derived, personal, trucking, or tester data and no bundled attachment. Restart and confirm the example is not duplicated.
+4. Switch to **My Workspace**, preview removal of Example Workspace, type its exact ID, and remove it. Confirm removal succeeds and My Workspace remains. Restart and confirm the example does not reappear.
+5. Confirm an unconfigured workspace explains the difference between creating/migrating into a folder and **Open Existing Folder** before any native picker. Choose **Not Now** and confirm imports remain blocked while metadata navigation works.
+6. Start **New Workspace**, enter `Cancelled Root Test`, then cancel the native folder picker. Confirm no partial workspace, database, catalog entry, or folder is created.
+7. Start **New Workspace** again with name `0.8 Blank Acceptance`, choose `Clade Acceptance Files`, and confirm it activates only after a complete portable vault is published and verified.
+8. Confirm Files displays the selected folder and enables imports. Confirm the new workspace totals are exactly:
 
    | Object | Expected |
    |---|---:|
@@ -135,10 +139,10 @@ Stop on any missing backup, merged record set, duplicate record, broken Link, or
    | Inbox files | 0 |
    | Attachments | 0 |
 
-7. Open Templates, Bases, Fields, Instances, Graph, Files, History, and `Ctrl+K` search. Confirm every collection is genuinely empty.
-8. Confirm no Snapshot-derived name, demonstration record, default Template, implicit universal Field, imported file, or preclassified object appears.
-9. Confirm the application does not claim the workspace is audited, healthy, synchronized, or passed before an integrity audit is run.
-10. Close and relaunch. Confirm the blank workspace remains active, configured, empty, and persistent rather than being seeded. Confirm the one-time setup prompt does not reappear for it.
+9. Open Templates, Bases, Fields, Instances, Analytics, Graph, Files, History, and `Ctrl+K` search. Confirm every collection is genuinely empty.
+10. Confirm no Example or Snapshot record appears in this user-created workspace and no implicit universal Field exists.
+11. Confirm the application does not claim the workspace passed an integrity audit before one is run.
+12. Close and relaunch. Confirm the blank workspace remains configured, empty, and persistent rather than being seeded.
 
 ## 5. Review appearance, readability, and the connector tree
 
@@ -212,6 +216,7 @@ Use impact review and confirmation for structural operations.
 11. Under Document, create `Project Document Test Template`; under it create `Freight Document Test Template` and direct Text Field `Permit Number Test`.
 12. Create root `Equipment Test Template`, direct Text Field `Unit Number Test`, child `Tractor Test Template`, and direct child Text Field `Movable Detail Test`.
 13. Confirm every inherited/direct contract label, parent, child, and Base reference is clickable and reaches the correct stable-ID page.
+14. On a Template with several direct Fields, drag the six-dot handle on one row to a new position and release. Confirm the order saves immediately without arrow buttons or a confirmation dialog. Relaunch and confirm persistence. Repeat with the handle's Arrow Up, Arrow Down, Home, and End keyboard controls.
 
 ## 8. Prove live Field identity and safe introduction movement
 
@@ -312,7 +317,7 @@ The outbound Link values are authoritative. There must be no separately editable
 4. Drag empty space to orbit, use Shift-drag or middle-drag to pan, and scroll to zoom. Confirm interaction remains fluid and the force-directed layout keeps rendering independently from the camera.
 5. Drag a node directly. Confirm it follows the pointer while linked and nearby nodes visibly respond, then continues participating in the simulation after release.
 6. Pause the simulation. Confirm node motion and continuous rendering stop while selection and camera controls remain coherent. Resume and then reset the layout.
-7. Click a node that is visibly away from the centre. Confirm the view reorients so the selected node becomes the centre of the 3D viewport. Click a second distant node and confirm it becomes the new centre without pinning either node or resetting the force layout.
+7. Click a node that is visibly away from the centre. Confirm the view reorients so the selected node becomes the centre of the 3D viewport. Scroll immediately to zoom in and out around that centered selection. Click a second distant node and confirm it becomes the new centre without pinning either node or resetting the force layout.
 8. Search for a Template and an Instance, focus each result, select the node, and navigate directly to its canonical detail page.
 9. Select overlapping or nearby nodes and confirm hit testing chooses a visible node rather than navigating arbitrarily.
 10. Run Clade with GPU/WebGL2 disabled if practical. Confirm the Graph shows a clear hardware-support fallback and every non-Graph feature remains functional.
@@ -324,26 +329,26 @@ Treat a 2D canvas masquerading as 3D, CPU-only DOM-node animation, fixture data,
 
 Prepare disposable files outside Clade and record their hashes. Include two different files with the same original filename and one filename containing spaces and Windows-sensitive punctuation.
 
-1. Open **Files**. Confirm **Workspace Files** displays the exact user-selected root for the active workspace, not a private `.attachments` directory under application data.
+1. Open **Files**. Confirm **Workspace Folder** displays the exact user-selected portable folder for the active workspace, not a private `.attachments` directory under application data.
 2. Choose **Copy Path**, paste it into a disposable text field, and confirm it matches the displayed path. Choose **Open Folder** and confirm Explorer opens that exact root.
 3. Choose **Import to Inbox**. Confirm the ordinary native Windows file picker appears promptly and no PowerShell or command window flashes.
 4. Select the prepared files. Confirm Clade copies them into `Inbox` while the originals remain byte-for-byte unchanged.
-5. Inspect the physical names. Confirm each uses a sanitised readable stem, its full stable file ID in brackets, and the original extension. Confirm the two equal original names remain distinct because their ID suffixes differ.
+5. Inspect the physical names. Confirm each uses a sanitized readable stem and original extension. Confirm equal names remain distinct through a bounded stable suffix without exposing full IDs throughout every path segment. Test `CON`, `AUX`, `NUL`, `COM1`, `LPT1`, case-only duplicates, long names, and deep Template lineage; no path may escape, collide, or exceed the supported Windows budget.
 6. Open and reveal one Inbox file. Confirm File Explorer highlights the managed copy under `<root>\Inbox`, including when the selected root or filename contains spaces.
 7. Attach that file to an existing Instance. Confirm it disappears from Inbox, appears once on that Instance, retains its stable file identity, and is not offered to another Instance.
-8. In Explorer, confirm the claimed file now lives at `Templates\<root Template [id]>\<child Template [id]>\Instances\<Instance [id]>\<File [id].ext>` for the owner's actual lineage. Every visible segment must remain readable while its bracketed full ID prevents collisions.
+8. In Explorer, confirm the claimed file now lives at `Attachments\<root Template>\<child Template>\<Instance>\<file>.ext` for the owner's actual lineage. Every segment must remain understandable while collision suffixes appear only where required.
 9. For a second Inbox file, choose **Create Instance**, select a Template, and complete creation. Confirm the new Instance exclusively owns the file and receives its own readable Instance directory.
 10. Import another disposable file, archive it while unassigned, and confirm it moves to `Archive\Inbox`. Restore it to Inbox, archive it again, cancel permanent deletion, then confirm deliberate permanent deletion removes only the managed copy.
 11. Place an unrelated `user-note.txt` and an unrelated folder directly in the selected root using Explorer. Refresh and relaunch. Confirm Clade does not import, adopt, move, rename, archive, or delete either entry.
 12. Copy one Clade-managed file to a disposable folder with Explorer. Confirm the managed original continues to open and the copied-out file is ordinary independent data.
 13. For one fully disposable managed file, rename it in place with Explorer. Confirm Clade reports the expected managed file as missing and does not adopt the renamed path as a new record. Restore its exact Clade-managed name before continuing. This verifies why users should copy files freely but should not rename, move, or delete managed entries in place.
-14. Record every managed file's size and SHA-256 in the current root. Choose **Change Folder** and select `Clade Acceptance Files Changed`. Confirm Clade copies every recorded Inbox file and attachment into the same readable hierarchy, verifies them, and displays the new path only after the complete operation succeeds.
-15. Confirm the prior Workspace Files root still exists with its prior bytes unchanged. Root changes are copy-first and do not delete the previous folder.
-16. Close Clade, temporarily rename the newly configured root so its catalog path is unavailable, and relaunch. Confirm the workspace metadata, Templates, Fields, Instances, Links, and History still open. Confirm file commands report that the root is unavailable rather than replacing the workspace with an empty or fatal startup state. Close Clade, restore the exact folder path, relaunch, and confirm file operations recover.
-17. If an iCloud Drive for Windows or other test cloud-synchronised directory is available, create a disposable workspace using an empty folder there. Import a small file and confirm the ordinary readable hierarchy appears to the provider. Clade must make no claim that it provides sync, multi-writer coordination, or conflict resolution.
+14. Record every managed file's size and SHA-256 in the current folder. Choose **Move Folder** and select `Clade Acceptance Files Changed`. Confirm Clade copies every file, publishes a verified database revision, and displays the new path only after the complete vault succeeds.
+15. Confirm the prior Workspace Folder still exists with its prior bytes unchanged. Folder moves are copy-first and do not delete the previous folder.
+16. Close Clade, temporarily rename the newly configured folder so its catalog path is unavailable, and relaunch. Confirm the local recovery metadata remains readable and edits or file commands clearly report that synchronization is unavailable. Restore the exact folder path, refresh, and confirm normal operation recovers without a blank replacement.
+17. If an iCloud Drive for Windows or other test cloud-synchronized directory is available, create a disposable workspace there. Import a small file, make a metadata edit, and confirm both the readable hierarchy and a new immutable `.clade/revisions` child appear after the provider syncs.
 18. Switch workspaces and confirm the displayed root changes and neither Inbox names nor managed bytes appear in the other workspace.
 
-Stop on a console flash, delayed intermediary picker, modified external original, omitted stable-ID suffix, duplicate ownership, silent adoption of unknown files, deletion of a prior root, metadata startup failure caused only by a missing external root, cross-workspace visibility, or permanent deletion without confirmation.
+Stop on a console flash, delayed intermediary picker, modified external original, path collision, duplicate ownership, silent adoption of unknown files, deletion of a prior folder, an empty replacement caused by an unavailable folder, cross-workspace visibility, or permanent deletion without confirmation.
 
 ## 15. Prove managed multi-attachments
 
@@ -355,15 +360,15 @@ Prepare disposable valid files outside the application: one PNG or JPEG, one PDF
 4. Confirm the external originals still exist with unchanged bytes and timestamps.
 5. Confirm image, PDF, audio, and video receive inline viewers or players; confirm the unsupported file receives a usable fallback card.
 6. Select **Open** for two types. Confirm Windows opens each managed copy in its default application.
-7. Select **Show in Explorer**. Confirm File Explorer highlights the exact managed file under the owning Instance's readable Template lineage in the selected Workspace Files root, not the original source path. Repeat with a duplicate original filename and a path containing spaces.
-8. Use **Move up** and **Move down**. Relaunch and confirm the new order persists.
+7. Select **Show in Explorer**. Confirm File Explorer highlights the exact managed file under the owning Instance's readable Template lineage in the selected Workspace Folder, not the original source path. Repeat with a duplicate original filename, spaces, Unicode, and a long canonical path.
+8. Reorder attachments with the available ordering controls. Relaunch and confirm the new order persists.
 9. Confirm there is no “attach existing” or owner-reassignment picker. A managed attachment object must never appear as attachable to another Instance.
 10. Switch workspace. Confirm no attachment names, previews, archive rows, or target paths leak into the other workspace.
 
 ## 16. Prove Archive, restore, and permanent deletion
 
 1. Archive the disposable PDF from its Instance. Confirm it disappears from active attachments and appears in the **Archive** section of Files.
-2. From Files → Archive, confirm it can still be opened and shown in Explorer under `Archive\Templates\<lineage>\Instances\<owner>`.
+2. From Files → Archive, confirm it can still be opened and shown in Explorer under `Archive\Attachments\<lineage>\<owner>`.
 3. Restore it. Confirm it returns to its original owning Instance and is not offered to another owner.
 4. Archive it again. Choose **Delete permanently** but cancel the confirmation. Confirm metadata and bytes remain recoverable.
 5. Confirm permanent deletion. Verify it disappears from Archive and its managed file no longer exists.
@@ -395,10 +400,10 @@ Any shared domain object, value, Link, attachment, History entry, revision, or s
 
 1. While `Operations / West .. 2026` is active, confirm its Delete action is blocked.
 2. Create `Deletion Test` with its own disposable empty external root, attach a disposable file to one of its disposable Instances, then switch away.
-3. Record the exact selected external Workspace Files root and attachment hash. Preview deletion. Confirm the measured counts include attachments and total attachment bytes and the warning clearly states that the external root will be retained.
+3. Record the exact portable Workspace Folder and attachment hash. Preview removal. Confirm the measured counts include attachments and total attachment bytes and the warning clearly states that the portable folder will be retained.
 4. Enter an incorrect workspace ID. Confirm deletion fails without changing the catalog or files.
 5. Enter the exact ID and confirm. Confirm that workspace's local metadata database and catalog entry disappear while all other workspaces remain unchanged.
-6. Confirm the selected external Workspace Files root, readable hierarchy, and attachment bytes still exist with the recorded hash. Workspace deletion must never delete the external root.
+6. Confirm the portable Workspace Folder, readable hierarchy, database revisions, and attachment bytes still exist with the recorded hash. Local workspace removal must never delete the portable folder.
 7. Confirm deletion of the final workspace is blocked.
 8. Relaunch. Confirm the deleted workspace does not reappear and the active workspace remains valid.
 
@@ -416,7 +421,7 @@ Do not delete the preserved 0.3 workspace during product testing.
 8. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
 9. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.7.0 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.8.0 does not provide end-user undo for an operation that already committed successfully.
 
 ## 20. Prove navigation, accessibility, and honest status
 
@@ -429,9 +434,9 @@ This proves transaction rollback. Version 0.7.0 does not provide end-user undo f
 
 ## 21. Prove Function Fields and Analytics
 
-1. On a disposable Template, create `Start Time` and `End Time` Date and time Fields and populate both on at least three Instances.
+1. On a disposable Template, create `Start Time` and `End Time` Date and time Fields and populate both on at least three Instances. Confirm Instance rows, full Bases, embedded Bases, and Analytics surfaces show localized human-readable dates and times rather than raw strings such as `2026-08-01T00:02`. Confirm date-only values never shift by a day because of timezone conversion.
 2. Define a Function Field named `Duration`. Choose **Duration between**, then select `Start Time` and `End Time` in the guided Field pickers. Confirm the inferred result is Duration and the formula preview uses the canonical Field names.
-3. Commit. Confirm every matching Instance and Base shows a read-only **Calculated** value, changing an input recalculates immediately, and no ordinary value editor is offered for `Duration`.
+3. Commit. Confirm every matching Instance and Base shows a read-only **Calculated** value, changing an input recalculates immediately, and no ordinary value editor is offered for `Duration`. Resize to the supported minimum width and confirm the value, error text, and Calculated badge wrap inside the rounded row without clipping. Confirm the Instance header exposes a clear **Open Base** button.
 4. Clear one input. Confirm the Function Field honestly reports that it is waiting for inputs and the Instance becomes incomplete. Restore the input and confirm completion returns automatically.
 5. Attempt to make a Function depend on itself, create a dependency cycle, or reference a Field outside one of its Template contracts. Confirm preview or commit rejects the entire change without partial formula or derived-value writes.
 6. Open **Analytics** and create `Average Duration by Exact Template` using the disposable root Template, Exact Template grouping, Average of `Duration`, and a bar chart.
@@ -439,9 +444,24 @@ This proves transaction rollback. Version 0.7.0 does not provide end-user undo f
 8. Edit the Analysis to use a line chart, rename it inline, navigate away and back, and relaunch Clade. Confirm the saved definition and chart preference persist by stable ID.
 9. Delete the disposable Analysis. Confirm impact review names the Analysis and no Instance value or Function definition changes.
 
-## 22. Cleanup and recovery
+## 22. Prove cross-install portable synchronization and conflict refusal
 
-Archive and permanently delete only disposable attachment copies. Use the workspace manager to switch away from and delete only disposable workspaces created for this test. Confirm their external Workspace Files roots remain, then remove those disposable roots manually only after verifying that they contain no needed files. Preserve the original application-data backup, every legacy internal migration backup, and the root-level 0.3 rollback database.
+Use two disposable Windows installations or two disposable user profiles, called A and B, and one provider-synchronized test folder. Do not use production data.
+
+1. On A, create a portable workspace in the synchronized folder. Add a recognizable Template, Field, Instance value, Note, Analysis, Inbox file, and attachment. Close Clade and wait until the provider reports the complete folder synchronized.
+2. On B, choose **Open Existing Folder** and select the same folder. Confirm the imported workspace has the identical workspace ID, revision, objects, history, file hashes, and Analytics result. Open an attachment in its default application and reveal the managed copy in Explorer.
+3. On B, make one disposable metadata edit, close Clade, and wait for synchronization. Confirm a new immutable revision whose parent is A's former head exists.
+4. On A, choose **Refresh**. Confirm B's edit appears and A's local cache advances to the same revision without duplicate records or history entries.
+5. Keep A open at the current head. On B, make and synchronize another edit. Before refreshing A, attempt a different edit on A. Confirm Clade refuses the stale write, preserves A's attempted input for retry where practical, and does not replace B's newer vault head. Refresh A and confirm B's edit, then retry A's edit successfully.
+6. Temporarily take the synchronized folder offline on A. Confirm local recovery data is not erased and Clade does not publish a parallel head. Restore the folder and refresh.
+7. If practical in a disposable copy, create two valid child revision records from the same parent and then let the provider combine them. Confirm Clade reports divergent synchronized revisions, preserves both immutable branches, and refuses automatic overwrite or merge.
+8. Disconnect the folder on B. Confirm the portable folder remains intact and A can continue to refresh it. Reopen it on B and confirm the same workspace identity returns.
+
+Stop on a checksum that is not verified, a live SQLite WAL copied into the vault, a stale writer that overwrites a newer head, silent divergent-branch selection, a missing attachment, or any change to the portable folder during local removal/disconnect.
+
+## 23. Cleanup and recovery
+
+Archive and permanently delete only disposable attachment copies. Use the workspace manager to switch away from and remove only disposable workspaces created for this test. Confirm their portable Workspace Folders remain, then remove those disposable folders manually only after verifying that they contain no needed files. Preserve the original application-data backup, every legacy migration backup, and the root-level 0.3 rollback database.
 
 Uninstalling the application is not a data-deletion or backup operation. Restore filesystem backups only while every application window is closed.
 
@@ -451,7 +471,7 @@ Uninstalling the application is not a data-deletion or backup operation. Restore
 - Backend JSON export has no interface.
 - Bases do not support saved custom filters, user-defined grouping, or custom layouts beyond the canonical recursive hierarchy.
 - No end-user undo for successful committed operations.
-- No Clade-provided cloud sync or conflict resolution, multi-user editing, or multi-window live subscription. A Workspace Files root may still be placed in a user-managed cloud or iCloud Drive folder.
+- No simultaneous multi-user editing, semantic merge of divergent vault branches, or multi-window live subscription. Transport is performed by the user's filesystem or cloud provider; Clade verifies portable revisions and refuses unsafe overwrite.
 - No workspace duplicate, archive, export, or restore interface.
 - No automatic backup scheduler or recovery-verification UI.
 - No automatic updater or code signing.

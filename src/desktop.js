@@ -20,14 +20,29 @@ export function listWorkspaces() {
   return invoke("list_workspaces");
 }
 
-/** Creates and activates an exactly blank, independently persisted workspace. */
+/** Creates and activates an exactly blank portable workspace in a user-selected folder. */
 export function createWorkspace(name) {
   return invoke("create_workspace", { name });
 }
 
-/** Lets the user choose or replace the active workspace's visible Files directory. */
+/** Moves the complete active workspace, including its database and attachments, to a selected folder. */
 export function chooseWorkspaceFilesDirectory(expectedWorkspaceId) {
   return invoke("choose_workspace_files_directory", { expectedWorkspaceId });
+}
+
+/** Connects an existing portable workspace folder and makes it active. */
+export function openWorkspaceVault() {
+  return invoke("open_workspace_vault");
+}
+
+/** Reloads the active workspace from its portable folder after cloud synchronization. */
+export function refreshWorkspaceVault(expectedWorkspaceId) {
+  return invoke("refresh_workspace_vault", { expectedWorkspaceId });
+}
+
+/** Removes this installation's folder association without deleting either copy of the workspace. */
+export function disconnectWorkspaceVault(expectedWorkspaceId, expectedRevision) {
+  return invoke("disconnect_workspace_vault", { expectedWorkspaceId, expectedRevision });
 }
 
 /** Opens a workspace by stable ID and persists it as the active workspace. */
