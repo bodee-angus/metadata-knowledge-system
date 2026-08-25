@@ -502,13 +502,13 @@ impl AttachmentStorage {
                 )? {
                     continue;
                 }
-                if copy_existing_target_file(
+                if relocate_existing_target_file(
                     &canonical_root,
                     &destination,
                     &record.id,
                     record.size_bytes,
                     &record.checksum_sha256,
-                    &mut created_files,
+                    &mut relocated_files,
                 )? {
                     continue;
                 }
@@ -524,13 +524,13 @@ impl AttachmentStorage {
                 )? {
                     continue;
                 }
-                if copy_existing_target_file(
+                if relocate_existing_target_file(
                     &canonical_root,
                     &destination,
                     &record.id,
                     record.size_bytes,
                     &record.checksum_sha256,
-                    &mut created_files,
+                    &mut relocated_files,
                 )? {
                     continue;
                 }
@@ -2238,13 +2238,13 @@ fn verify_existing_destination(
     Ok(true)
 }
 
-fn copy_existing_target_file(
+fn relocate_existing_target_file(
     root: &Path,
     destination: &Path,
     id: &str,
     expected_size: i64,
     expected_checksum: &str,
-    created_files: &mut Vec<PathBuf>,
+    relocated_files: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<bool, String> {
     let candidates = external_candidates(root, id)?;
     let source = match candidates.as_slice() {
@@ -2266,12 +2266,8 @@ fn copy_existing_target_file(
     if destination.exists() {
         return Err("Managed file destination is already occupied.".to_string());
     }
-    let (size, checksum) = copy_and_checksum(source, destination)?;
-    if size != expected_size || checksum != expected_checksum {
-        let _ = fs::remove_file(destination);
-        return Err("Copied managed bytes failed checksum verification.".to_string());
-    }
-    created_files.push(destination.to_path_buf());
+    fs::rename(source, destination).map_err(storage_error)?;
+    relocated_files.push((source.to_path_buf(), destination.to_path_buf()));
     Ok(true)
 }
 
