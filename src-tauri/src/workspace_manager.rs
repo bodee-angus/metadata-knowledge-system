@@ -4634,7 +4634,7 @@ mod tests {
             let revision = manager.get_workspace_state().unwrap().workspace.revision;
             let created = manager.commit_operation(
                 Operation::CreateInstance {
-                    template_id,
+                    template_id: template_id.clone(),
                     name: "Preserved Record".to_string(),
                     notes: "must survive".to_string(),
                 },
