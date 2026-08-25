@@ -4,10 +4,11 @@ export const OBJECT_KINDS = Object.freeze({
   BASE: "base",
   FIELD: "field",
   INSTANCE: "instance",
+  ANALYSIS: "analysis",
   CONCEPT: "concept",
 });
 
-const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "graph", "files", "history"]);
+const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "analytics", "graph", "files", "history"]);
 
 export function routeHash(kind, id = "") {
   if (kind === OBJECT_KINDS.WORKSPACE) return `#/${workspaceViews.has(id) ? id : "home"}`;
@@ -27,6 +28,7 @@ export function owningWorkspace(kind) {
     [OBJECT_KINDS.BASE]: "bases",
     [OBJECT_KINDS.FIELD]: "fields",
     [OBJECT_KINDS.INSTANCE]: "instances",
+    [OBJECT_KINDS.ANALYSIS]: "analytics",
     [OBJECT_KINDS.CONCEPT]: "fields",
   }[kind] ?? "home";
 }
@@ -38,6 +40,7 @@ export function titleForRoute(state, route) {
     bases: "Bases",
     fields: "Field Registry",
     instances: "Instances",
+    analytics: "Analytics",
     graph: "Graph",
     files: "Files",
     history: "History",
@@ -48,7 +51,7 @@ export function titleForRoute(state, route) {
     .replace(/^field-role:/, "")
     .replace(/^naming:/, "")
     .replace(/([a-z])([A-Z])/g, "$1 $2");
-  const collection = { template: state.templates, field: state.fields, instance: state.instances }[route.kind] ?? [];
+  const collection = { template: state.templates, field: state.fields, instance: state.instances, analysis: state.analyses }[route.kind] ?? [];
   return collection.find((entry) => entry.id === route.id)?.name ?? "Not found";
 }
 
@@ -56,5 +59,5 @@ export function routeExists(state, route) {
   if (route.kind === OBJECT_KINDS.WORKSPACE) return workspaceViews.has(route.id);
   if (route.kind === OBJECT_KINDS.BASE || route.kind === OBJECT_KINDS.TEMPLATE) return state.templates.some((entry) => entry.id === route.id);
   if (route.kind === OBJECT_KINDS.CONCEPT) return /^(field-type|field-role|naming):[^:]+$/.test(route.id);
-  return ({ field: state.fields, instance: state.instances }[route.kind] ?? []).some((entry) => entry.id === route.id);
+  return ({ field: state.fields, instance: state.instances, analysis: state.analyses }[route.kind] ?? []).some((entry) => entry.id === route.id);
 }

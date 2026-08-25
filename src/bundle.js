@@ -1,7 +1,758 @@
 /*
  * Generated browser bundle for Clade.
- * Edit src/model.js, src/navigation.js, src/desktop.js, src/graph.js, or src/app.js, then run npm run build:preview.
+ * Edit src/calculations.js, src/model.js, src/navigation.js, src/desktop.js, src/graph.js, or src/app.js, then run npm run build:preview.
  */
+const cloneCalculationValue = (value) => structuredClone(value);
+const list = (value) => Array.isArray(value) ? value : [];
+const string = (value, fallback = "") => typeof value === "string" ? value : fallback;
+
+const FORMULA_VERSION = 1;
+
+const FUNCTION_RESULT_TYPES = Object.freeze([
+  { value: "text", label: "Text" },
+  { value: "number", label: "Number" },
+  { value: "duration", label: "Duration" },
+  { value: "checkbox", label: "Checkbox" },
+  { value: "date", label: "Date" },
+  { value: "datetime", label: "Date and time" },
+]);
+
+const FUNCTION_RESULT_TYPE_METADATA = Object.freeze({
+  text: Object.freeze({ label: "Text", storageType: "text", displayFormat: "text", unit: "" }),
+  number: Object.freeze({ label: "Number", storageType: "number", displayFormat: "number", unit: "" }),
+  duration: Object.freeze({ label: "Duration", storageType: "number", displayFormat: "duration", unit: "milliseconds" }),
+  checkbox: Object.freeze({ label: "Checkbox", storageType: "checkbox", displayFormat: "checkbox", unit: "" }),
+  date: Object.freeze({ label: "Date", storageType: "date", displayFormat: "date", unit: "" }),
+  datetime: Object.freeze({ label: "Date and time", storageType: "datetime", displayFormat: "datetime", unit: "" }),
+});
+
+const ANALYSIS_MEASURE_OPERATIONS = Object.freeze([
+  { value: "count", label: "Count" },
+  { value: "distinct_count", label: "Distinct count" },
+  { value: "sum", label: "Sum" },
+  { value: "average", label: "Average" },
+  { value: "min", label: "Minimum" },
+  { value: "max", label: "Maximum" },
+  { value: "earliest", label: "Earliest" },
+  { value: "latest", label: "Latest" },
+]);
+
+class CalculationError extends Error {
+  constructor(message, code = "calculation_error") {
+    super(message);
+    this.name = "CalculationError";
+    this.code = code;
+  }
+}
+
+function isBlankCalculationValue(value) {
+  return value === null
+    || value === undefined
+    || (typeof value === "string" && value.trim() === "")
+    || (Array.isArray(value) && value.length === 0);
+}
+
+function normalizeFunctionResultType(value, fallback = "number") {
+  const normalized = string(value, fallback).replaceAll("_", "").replaceAll("-", "").replaceAll(" ", "").toLowerCase();
+  return {
+    boolean: "checkbox",
+    bool: "checkbox",
+    checkbox: "checkbox",
+    date: "date",
+    datetime: "datetime",
+    duration: "duration",
+    number: "number",
+    text: "text",
+  }[normalized] ?? fallback;
+}
+
+function formatFunctionValue(value, resultType) {
+  const type = normalizeFunctionResultType(resultType, "number");
+  if (isBlankCalculationValue(value)) return "";
+  if (type !== "duration") return type === "checkbox" ? (value ? "Yes" : "No") : String(value);
+  const number = finiteNumber(value, "duration");
+  const sign = number < 0 ? "−" : "";
+  let remaining = Math.abs(Math.round(number));
+  const units = [
+    [86_400_000, "d"],
+    [3_600_000, "h"],
+    [60_000, "m"],
+    [1_000, "s"],
+  ];
+  const parts = [];
+  for (const [size, label] of units) {
+    const amount = Math.floor(remaining / size);
+    if (amount) parts.push(`${amount}${label}`);
+    remaining %= size;
+  }
+  if (remaining || !parts.length) parts.push(`${remaining}ms`);
+  return `${sign}${parts.slice(0, 3).join(" ")}`;
+}
+
+function canonicalCallName(value) {
+  const normalized = string(value).trim().replace(/([a-z])([A-Z])/g, "$1_$2").replace(/[\s-]+/g, "_").toLowerCase();
+  return {
+    avg: "average",
+    durationbetween: "duration_between",
+    dateadd: "date_add",
+    eq: "equals",
+    equal: "equals",
+    greaterthan: "greater_than",
+    gt: "greater_than",
+    lessthan: "less_than",
+    lt: "less_than",
+  }[normalized.replaceAll("_", "")] ?? normalized;
+}
+
+function normalizeExpression(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const rawKind = string(input.kind ?? input.type).trim().toLowerCase();
+  if (rawKind === "field" || input.fieldId !== undefined || input.field_id !== undefined) {
+    const fieldId = string(input.fieldId ?? input.field_id ?? input.id).trim();
+    return fieldId ? { kind: "field", fieldId } : null;
+  }
+  if (rawKind === "literal" || Object.hasOwn(input, "value")) {
+    return { kind: "literal", value: cloneCalculationValue(input.value ?? null) };
+  }
+  if (rawKind === "call" || input.name !== undefined || input.function !== undefined || input.operator !== undefined) {
+    const name = canonicalCallName(input.name ?? input.function ?? input.operator);
+    if (!name) return null;
+    const rawArguments = input.args ?? input.arguments ?? input.operands ?? [];
+    const args = list(rawArguments).map(normalizeExpression);
+    if (args.some((entry) => !entry)) return null;
+    return { kind: "call", name, args };
+  }
+  return null;
+}
+
+function normalizeFormula(input) {
+  if (!input || typeof input !== "object") return null;
+  const expression = normalizeExpression(input.expression ?? input.root ?? input.ast ?? input);
+  if (!expression) return null;
+  return { version: Number(input.version ?? FORMULA_VERSION), expression };
+}
+
+function formulaDependencies(input) {
+  const formula = normalizeFormula(input);
+  if (!formula) return [];
+  const dependencies = [];
+  const seen = new Set();
+  const visit = (node) => {
+    if (node.kind === "field") {
+      if (!seen.has(node.fieldId)) dependencies.push(node.fieldId);
+      seen.add(node.fieldId);
+    }
+    if (node.kind === "call") node.args.forEach(visit);
+  };
+  visit(formula.expression);
+  return dependencies;
+}
+
+function fieldValueType(field) {
+  return field?.type === "function"
+    ? normalizeFunctionResultType(field.resultType, "number")
+    : string(field?.type, "text");
+}
+
+function literalType(value) {
+  if (typeof value === "number") return "number";
+  if (typeof value === "boolean") return "checkbox";
+  if (typeof value === "string") return "text";
+  if (value === null || value === undefined) return "blank";
+  return Array.isArray(value) ? "list" : "unknown";
+}
+
+function numericType(type) {
+  return type === "number" || type === "duration";
+}
+
+const CALL_SIGNATURES = Object.freeze({
+  add: { min: 2, type: "number" },
+  subtract: { min: 2, max: 2, type: "number" },
+  multiply: { min: 2, type: "number" },
+  divide: { min: 2, max: 2, type: "number" },
+  average: { min: 2, type: "number" },
+  min: { min: 2, type: "number" },
+  max: { min: 2, type: "number" },
+  concat: { min: 2, type: "text" },
+  count: { min: 1, max: 1, type: "number" },
+  duration_between: { min: 2, max: 2, type: "duration" },
+  date_add: { min: 3, max: 3, type: "temporal" },
+  equals: { min: 2, max: 2, type: "checkbox" },
+  greater_than: { min: 2, max: 2, type: "checkbox" },
+  less_than: { min: 2, max: 2, type: "checkbox" },
+  if: { min: 3, max: 3, type: "conditional" },
+  round: { min: 1, max: 2, type: "number" },
+  and: { min: 2, type: "checkbox" },
+  or: { min: 2, type: "checkbox" },
+  not: { min: 1, max: 1, type: "checkbox" },
+});
+
+function inferExpressionType(node, fieldsById, errors) {
+  if (node.kind === "literal") return literalType(node.value);
+  if (node.kind === "field") {
+    const field = fieldsById.get(node.fieldId);
+    if (!field) {
+      errors.push(`Formula dependency ${node.fieldId} does not exist.`);
+      return "unknown";
+    }
+    return fieldValueType(field);
+  }
+  const signature = CALL_SIGNATURES[node.name];
+  if (!signature) {
+    errors.push(`Formula function ${node.name} is not supported.`);
+    return "unknown";
+  }
+  if (node.args.length < signature.min || (signature.max !== undefined && node.args.length > signature.max)) {
+    errors.push(`Formula function ${node.name} has the wrong number of arguments.`);
+  }
+  const argumentTypes = node.args.map((argument) => inferExpressionType(argument, fieldsById, errors));
+  if (["add", "subtract", "multiply", "divide", "average", "min", "max", "round"].includes(node.name)) {
+    if (argumentTypes.some((type) => type !== "number" && type !== "blank")) {
+      errors.push(`Formula function ${node.name} accepts only Number values.`);
+    }
+  }
+  if (node.name === "count" && !["list", "linkList", "textList", "numberList"].includes(argumentTypes[0])) {
+    errors.push("count requires a List Field.");
+  }
+  if (node.name === "duration_between" && argumentTypes.some((type) => !["date", "datetime"].includes(type))) {
+    errors.push("duration_between requires Date or Date and time Fields.");
+  }
+  if (node.name === "date_add") {
+    if (!["date", "datetime"].includes(argumentTypes[0])) errors.push("date_add requires a Date or Date and time first argument.");
+    if (argumentTypes[1] !== "number") errors.push("date_add requires a Number amount second argument.");
+    if (argumentTypes[2] !== "text") errors.push("date_add requires a text time unit third argument.");
+    return "datetime";
+  }
+  if (["equals", "greater_than", "less_than"].includes(node.name) && argumentTypes.length === 2 && argumentTypes[0] !== argumentTypes[1]) {
+    errors.push(`${node.name} requires two values of the same type.`);
+  }
+  if (node.name === "if") {
+    if (argumentTypes[0] !== "checkbox") errors.push("if requires a Checkbox condition.");
+    return argumentTypes[1] === argumentTypes[2] ? argumentTypes[1] : "unknown";
+  }
+  if (["and", "or", "not"].includes(node.name) && argumentTypes.some((type) => type !== "checkbox")) {
+    errors.push(`${node.name} requires Checkbox values.`);
+  }
+  return signature.type;
+}
+
+function validateFormula(input, fields = [], resultType = "number", functionFieldId = "") {
+  const formula = normalizeFormula(input);
+  const errors = [];
+  if (!formula) return { valid: false, errors: ["A valid formula is required."], dependencies: [], inferredType: "unknown", formula: null };
+  if (formula.version !== FORMULA_VERSION) errors.push(`Formula version ${formula.version} is not supported.`);
+  const dependencies = formulaDependencies(formula);
+  if (functionFieldId && dependencies.includes(functionFieldId)) errors.push("A Function Field cannot directly reference itself.");
+  const inferredType = inferExpressionType(formula.expression, new Map(fields.map((field) => [field.id, field])), errors);
+  const expected = normalizeFunctionResultType(resultType, "number");
+  const compatible = inferredType === expected || (expected === "date" && inferredType === "datetime");
+  if (!compatible && !["unknown", "blank"].includes(inferredType)) {
+    errors.push(`The formula returns ${inferredType}, but this Function Field returns ${expected}.`);
+  }
+  return { valid: errors.length === 0, errors, dependencies, inferredType, formula };
+}
+
+function temporalMilliseconds(value) {
+  if (value instanceof Date && Number.isFinite(value.valueOf())) return value.valueOf();
+  const source = string(value).trim();
+  if (!source) throw new CalculationError("A date input is blank.", "blank_dependency");
+  let timestamp;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(source)) timestamp = Date.parse(`${source}T00:00:00.000Z`);
+  else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(source)) timestamp = Date.parse(`${source}Z`);
+  else timestamp = Date.parse(source);
+  if (!Number.isFinite(timestamp)) throw new CalculationError(`“${source}” is not a valid date or date and time.`, "invalid_date");
+  return timestamp;
+}
+
+function finiteNumber(value, label = "value") {
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number)) throw new CalculationError(`The ${label} is not a finite number.`, "invalid_number");
+  return number;
+}
+
+function flattenValues(values) {
+  return values.flatMap((value) => Array.isArray(value) ? value : [value]);
+}
+
+function formulaText(value) {
+  if (Array.isArray(value)) return value.map(formulaText).join(", ");
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (value && typeof value === "object") return JSON.stringify(value);
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function evaluateCall(name, args) {
+  if (name !== "count" && args.some(isBlankCalculationValue)) {
+    throw new CalculationError("A required formula input is blank.", "blank_dependency");
+  }
+  if (name === "add") return args.reduce((total, value) => total + finiteNumber(value), 0);
+  if (name === "subtract") return finiteNumber(args[0]) - finiteNumber(args[1]);
+  if (name === "multiply") return args.reduce((total, value) => total * finiteNumber(value), 1);
+  if (name === "divide") {
+    const divisor = finiteNumber(args[1], "divisor");
+    if (divisor === 0) throw new CalculationError("A formula cannot divide by zero.", "division_by_zero");
+    return finiteNumber(args[0]) / divisor;
+  }
+  if (["average", "min", "max"].includes(name)) {
+    const numbers = flattenValues(args).filter((value) => !isBlankCalculationValue(value)).map((value) => finiteNumber(value));
+    if (!numbers.length) throw new CalculationError(`The ${name} function has no populated values.`, "blank_dependency");
+    if (name === "average") return numbers.reduce((total, value) => total + value, 0) / numbers.length;
+    return name === "min" ? Math.min(...numbers) : Math.max(...numbers);
+  }
+  if (name === "concat") return args.map(formulaText).join("");
+  if (name === "count") return Array.isArray(args[0]) ? args[0].length : isBlankCalculationValue(args[0]) ? 0 : 1;
+  if (name === "duration_between") return temporalMilliseconds(args[1]) - temporalMilliseconds(args[0]);
+  if (name === "date_add") {
+    const source = string(args[0]);
+    const units = {
+      millisecond: 1, milliseconds: 1,
+      second: 1_000, seconds: 1_000,
+      minute: 60_000, minutes: 60_000,
+      hour: 3_600_000, hours: 3_600_000,
+      day: 86_400_000, days: 86_400_000,
+      week: 604_800_000, weeks: 604_800_000,
+    };
+    const unit = args.length < 3 ? 1 : units[string(args[2]).toLowerCase()];
+    if (!unit) throw new CalculationError("date_add requires milliseconds, seconds, minutes, hours, days, or weeks.", "invalid_date_unit");
+    const date = new Date(temporalMilliseconds(source) + finiteNumber(args[1], "amount") * unit);
+    return date.toISOString().replace(/\.000Z$/, "").replace(/Z$/, "");
+  }
+  if (name === "equals") return Object.is(args[0], args[1]) || String(args[0]) === String(args[1]);
+  if (name === "greater_than" || name === "less_than") {
+    const compare = (typeof args[0] === "number" || typeof args[1] === "number")
+      ? [finiteNumber(args[0]), finiteNumber(args[1])]
+      : [String(args[0]), String(args[1])];
+    return name === "greater_than" ? compare[0] > compare[1] : compare[0] < compare[1];
+  }
+  if (name === "if") return Boolean(args[0]) ? args[1] : args[2];
+  if (name === "round") {
+    const digits = Math.max(0, Math.min(12, Math.trunc(finiteNumber(args[1] ?? 0, "digits"))));
+    const factor = 10 ** digits;
+    return Math.round(finiteNumber(args[0]) * factor) / factor;
+  }
+  if (name === "and") return args.every(Boolean);
+  if (name === "or") return args.some(Boolean);
+  if (name === "not") return !Boolean(args[0]);
+  throw new CalculationError(`Formula function ${name} is not supported.`, "unsupported_function");
+}
+
+function validateResultValue(value, resultType) {
+  const type = normalizeFunctionResultType(resultType, "number");
+  if (isBlankCalculationValue(value)) throw new CalculationError("The formula returned a blank value.", "blank_result");
+  const valid = type === "text" ? typeof value === "string"
+    : type === "checkbox" ? typeof value === "boolean"
+      : ["number", "duration"].includes(type) ? typeof value === "number" && Number.isFinite(value)
+        : ["date", "datetime"].includes(type) ? typeof value === "string" && Number.isFinite(temporalMilliseconds(value))
+          : false;
+  if (!valid) throw new CalculationError(`The calculated value does not match result type ${type}.`, "result_type_mismatch");
+  return value;
+}
+
+function templateLineageIds(state, templateId) {
+  const templates = new Map(list(state.templates).map((template) => [template.id, template]));
+  const result = [];
+  const seen = new Set();
+  let current = templates.get(templateId);
+  while (current) {
+    if (seen.has(current.id)) throw new CalculationError("Template inheritance contains a cycle.", "template_cycle");
+    seen.add(current.id);
+    result.unshift(current.id);
+    current = current.parentId ? templates.get(current.parentId) : null;
+  }
+  return result;
+}
+
+function effectiveFieldIds(state, templateId) {
+  const ids = [];
+  const seen = new Set();
+  for (const lineageId of templateLineageIds(state, templateId)) {
+    const assignments = list(state.templateFields).filter((entry) => entry.templateId === lineageId)
+      .sort((left, right) => Number(left.position ?? 0) - Number(right.position ?? 0));
+    for (const assignment of assignments) {
+      if (!seen.has(assignment.fieldId)) ids.push(assignment.fieldId);
+      seen.add(assignment.fieldId);
+    }
+  }
+  return ids;
+}
+
+function validateFunctionFieldDefinitions(state) {
+  const fields = list(state.fields);
+  const functions = fields.filter((field) => field.type === "function");
+  const errors = [];
+  const dependencies = new Map();
+  for (const field of functions) {
+    const validation = validateFormula(field.formula, fields, field.resultType, field.id);
+    dependencies.set(field.id, validation.dependencies);
+    for (const error of validation.errors) errors.push({ fieldId: field.id, message: error });
+  }
+  const visiting = new Set();
+  const visited = new Set();
+  const visit = (fieldId, path = []) => {
+    if (visiting.has(fieldId)) {
+      errors.push({ fieldId, message: `Function Field dependency cycle: ${[...path, fieldId].join(" → ")}.` });
+      return;
+    }
+    if (visited.has(fieldId)) return;
+    visiting.add(fieldId);
+    for (const dependencyId of dependencies.get(fieldId) ?? []) {
+      if (dependencies.has(dependencyId)) visit(dependencyId, [...path, fieldId]);
+    }
+    visiting.delete(fieldId);
+    visited.add(fieldId);
+  };
+  functions.forEach((field) => visit(field.id));
+
+  for (const template of list(state.templates)) {
+    const effective = new Set(effectiveFieldIds(state, template.id));
+    for (const field of functions.filter((candidate) => effective.has(candidate.id))) {
+      const missing = (dependencies.get(field.id) ?? []).filter((dependencyId) => !effective.has(dependencyId));
+      if (missing.length) errors.push({ fieldId: field.id, templateId: template.id, message: `Function Field dependencies ${missing.join(", ")} are outside this Template contract.` });
+    }
+  }
+  return { valid: errors.length === 0, errors, dependencies };
+}
+
+function evaluateFunctionFields(state) {
+  const fieldsById = new Map(list(state.fields).map((field) => [field.id, field]));
+  const rawValues = new Map(list(state.values).filter((entry) => !entry.derived)
+    .map((entry) => [`${entry.instanceId}\u0000${entry.fieldId}`, entry.value]));
+  const values = [];
+  const errors = [];
+
+  for (const instance of list(state.instances)) {
+    const effective = new Set(effectiveFieldIds(state, instance.templateId));
+    const memo = new Map();
+    const visiting = new Set();
+    const resolveField = (fieldId) => {
+      if (!effective.has(fieldId)) throw new CalculationError(`Field ${fieldId} is outside this Instance contract.`, "missing_dependency");
+      if (memo.has(fieldId)) {
+        const result = memo.get(fieldId);
+        if (result.error) throw result.error;
+        return result.value;
+      }
+      const field = fieldsById.get(fieldId);
+      if (!field) throw new CalculationError(`Field ${fieldId} does not exist.`, "missing_dependency");
+      if (field.type !== "function") return rawValues.get(`${instance.id}\u0000${fieldId}`) ?? null;
+      if (visiting.has(fieldId)) throw new CalculationError("Function Field dependency cycle detected.", "formula_cycle");
+      visiting.add(fieldId);
+      try {
+        const formula = normalizeFormula(field.formula);
+        if (!formula) throw new CalculationError("This Function Field has no valid formula.", "invalid_formula");
+        const evaluateNode = (node) => {
+          if (node.kind === "literal") return cloneCalculationValue(node.value);
+          if (node.kind === "field") return resolveField(node.fieldId);
+          return evaluateCall(node.name, node.args.map(evaluateNode));
+        };
+        const value = validateResultValue(evaluateNode(formula.expression), field.resultType);
+        memo.set(fieldId, { value });
+        return value;
+      } catch (error) {
+        const calculationError = error instanceof CalculationError ? error : new CalculationError(error.message ?? String(error));
+        memo.set(fieldId, { error: calculationError });
+        throw calculationError;
+      } finally {
+        visiting.delete(fieldId);
+      }
+    };
+
+    for (const fieldId of effective) {
+      const field = fieldsById.get(fieldId);
+      if (field?.type !== "function") continue;
+      try {
+        const resultType = normalizeFunctionResultType(field.resultType);
+        const metadata = FUNCTION_RESULT_TYPE_METADATA[resultType];
+        values.push({ instanceId: instance.id, fieldId, value: resolveField(fieldId), derived: true, resultType, displayFormat: field.displayFormat || metadata.displayFormat, unit: metadata.unit });
+      } catch (error) {
+        const calculationError = error instanceof CalculationError ? error : new CalculationError(error.message ?? String(error));
+        const resultType = normalizeFunctionResultType(field.resultType);
+        const metadata = FUNCTION_RESULT_TYPE_METADATA[resultType];
+        const record = { instanceId: instance.id, fieldId, value: null, derived: true, resultType, displayFormat: field.displayFormat || metadata.displayFormat, unit: metadata.unit, error: calculationError.message, errorCode: calculationError.code };
+        values.push(record);
+        errors.push(record);
+      }
+    }
+  }
+  return { values, errors };
+}
+
+function formatFormula(input, fields = []) {
+  const formula = normalizeFormula(input);
+  if (!formula) return "";
+  const names = new Map(fields.map((field) => [field.id, field.name]));
+  const format = (node) => {
+    if (node.kind === "field") return `{${names.get(node.fieldId) ?? node.fieldId}}`;
+    if (node.kind === "literal") return typeof node.value === "string" ? JSON.stringify(node.value) : String(node.value);
+    return `${node.name}(${node.args.map(format).join(", ")})`;
+  };
+  return format(formula.expression);
+}
+
+function normalizeAnalysisFilter(filter, index) {
+  if (!filter || typeof filter !== "object") return null;
+  const fieldId = string(filter.fieldId ?? filter.field_id).trim();
+  const systemField = string(filter.systemField ?? filter.system_field).trim();
+  const operator = string(filter.operator, "equals").trim().replace(/[\s-]+/g, "_").toLowerCase();
+  if (!fieldId && !systemField) return null;
+  return { id: string(filter.id, `filter-${index + 1}`), fieldId, systemField, operator, value: cloneCalculationValue(filter.value ?? null), secondValue: cloneCalculationValue(filter.secondValue ?? filter.second_value ?? null) };
+}
+
+function normalizeAnalysisGroup(group) {
+  if (!group || typeof group !== "object") return null;
+  const kind = string(group.kind, group.fieldId || group.field_id ? "field" : "template").trim();
+  const fieldId = string(group.fieldId ?? group.field_id).trim();
+  const systemField = string(group.systemField ?? group.system_field).trim();
+  if (kind === "field" && !fieldId) return null;
+  return { kind, fieldId, systemField, dateBucket: string(group.dateBucket ?? group.date_bucket).trim().toLowerCase() };
+}
+
+function normalizeAnalysisMeasure(measure, index) {
+  if (!measure || typeof measure !== "object") return null;
+  const operation = string(measure.operation ?? measure.aggregate, "count").trim().replace(/[\s-]+/g, "_").toLowerCase();
+  const supported = new Set(ANALYSIS_MEASURE_OPERATIONS.map((entry) => entry.value));
+  if (!supported.has(operation)) return null;
+  const fieldId = string(measure.fieldId ?? measure.field_id).trim();
+  if (operation !== "count" && !fieldId) return null;
+  return { id: string(measure.id, `measure-${index + 1}`), label: string(measure.label, operation.replaceAll("_", " ")), operation, fieldId };
+}
+
+function normalizeAnalysisDefinition(input) {
+  const root = input && typeof input === "object" ? input : {};
+  const filters = list(root.filters).map(normalizeAnalysisFilter).filter(Boolean);
+  const measures = list(root.measures).map(normalizeAnalysisMeasure).filter(Boolean);
+  const visualizationRoot = root.visualization && typeof root.visualization === "object" ? root.visualization : {};
+  const chartType = string(visualizationRoot.type ?? root.chartType ?? root.chart_type, "auto").toLowerCase();
+  const normalizedMeasures = measures.length ? measures : [{ id: "measure-1", label: "Count", operation: "count", fieldId: "" }];
+  return {
+    version: Number(root.version ?? 1),
+    filters,
+    groupBy: normalizeAnalysisGroup(root.groupBy ?? root.group_by),
+    measures: normalizedMeasures,
+    visualization: {
+      type: ["auto", "bar", "line", "none"].includes(chartType) ? chartType : "auto",
+      measureId: string(visualizationRoot.measureId ?? visualizationRoot.measure_id ?? root.chartMeasureId ?? root.chart_measure_id) || normalizedMeasures[0].id,
+    },
+  };
+}
+
+function normalizeAnalysis(input) {
+  if (!input || typeof input !== "object") return null;
+  const id = string(input.id).trim();
+  const name = string(input.name).trim();
+  const sourceTemplateId = string(input.sourceTemplateId ?? input.source_template_id ?? input.templateId ?? input.template_id).trim();
+  if (!id || !name || !sourceTemplateId) return null;
+  return {
+    id,
+    name,
+    description: string(input.description ?? input.definition),
+    sourceTemplateId,
+    definition: normalizeAnalysisDefinition(input.configuration ?? input.definition ?? input.definitionJson ?? input.definition_json ?? input),
+    createdAt: string(input.createdAt ?? input.created_at),
+    updatedAt: string(input.updatedAt ?? input.updated_at),
+  };
+}
+
+function analysisFieldDependencies(input) {
+  const definition = normalizeAnalysisDefinition(input?.definition ?? input);
+  const ids = [];
+  const seen = new Set();
+  const add = (fieldId) => {
+    if (fieldId && !seen.has(fieldId)) ids.push(fieldId);
+    if (fieldId) seen.add(fieldId);
+  };
+  definition.filters.forEach((filter) => add(filter.fieldId));
+  add(definition.groupBy?.fieldId);
+  definition.measures.forEach((measure) => add(measure.fieldId));
+  return ids;
+}
+
+function descendantTemplateIds(state, templateId) {
+  const ids = new Set([templateId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const template of list(state.templates)) {
+      if (ids.has(template.parentId) && !ids.has(template.id)) {
+        ids.add(template.id);
+        changed = true;
+      }
+    }
+  }
+  return ids;
+}
+
+function validateAnalysis(state, input) {
+  const analysis = normalizeAnalysis(input);
+  const errors = [];
+  if (!analysis) return { valid: false, errors: ["A named Analysis with a source Template is required."], analysis: null };
+  if (analysis.definition.version !== 1) errors.push(`Analysis version ${analysis.definition.version} is not supported.`);
+  const source = list(state.templates).find((template) => template.id === analysis.sourceTemplateId);
+  if (!source) errors.push("The Analysis source Template does not exist.");
+  const fieldsById = new Map(list(state.fields).map((field) => [field.id, field]));
+  const effective = source ? new Set(effectiveFieldIds(state, source.id)) : new Set();
+  const filterOperators = new Set(["equals", "not_equals", "contains", "greater_than", "greater_or_equal", "less_than", "less_or_equal", "between", "is_blank", "is_not_blank"]);
+  for (const filter of analysis.definition.filters) if (!filterOperators.has(filter.operator)) errors.push(`Analysis filter ${filter.operator} is not supported.`);
+  for (const fieldId of analysisFieldDependencies(analysis)) {
+    if (!fieldsById.has(fieldId)) errors.push(`Analysis Field ${fieldId} does not exist.`);
+    else if (!effective.has(fieldId)) errors.push(`Analysis Field ${fieldId} is outside the source Template contract.`);
+  }
+  for (const measure of analysis.definition.measures) {
+    const field = fieldsById.get(measure.fieldId);
+    const type = fieldValueType(field);
+    if (["sum", "average"].includes(measure.operation) && !numericType(type)) {
+      errors.push(`${measure.operation} requires a Number or Duration Field.`);
+    }
+    if (["earliest", "latest"].includes(measure.operation) && !["date", "datetime"].includes(type)) {
+      errors.push(`${measure.operation} requires a Date or Date and time Field.`);
+    }
+  }
+  if (!analysis.definition.measures.some((measure) => measure.id === analysis.definition.visualization.measureId)) {
+    errors.push("The Analysis chart references a measure that does not exist.");
+  }
+  return { valid: errors.length === 0, errors, analysis };
+}
+
+function stableValueKey(value) {
+  if (Array.isArray(value)) return JSON.stringify(value.map(String));
+  if (value && typeof value === "object") return JSON.stringify(value);
+  return `${typeof value}:${String(value)}`;
+}
+
+function valueForInstance(state, instance, fieldId, systemField = "") {
+  if (systemField === "template") return instance.templateId;
+  if (systemField === "createdAt") return instance.createdAt;
+  if (systemField === "updatedAt") return instance.updatedAt;
+  return list(state.values).find((entry) => entry.instanceId === instance.id && entry.fieldId === fieldId)?.value ?? null;
+}
+
+function compareAnalysisValues(left, right) {
+  if (typeof left === "number" || typeof right === "number") return finiteNumber(left) - finiteNumber(right);
+  try {
+    const leftTime = temporalMilliseconds(left);
+    const rightTime = temporalMilliseconds(right);
+    return leftTime - rightTime;
+  } catch {
+    return String(left).localeCompare(String(right));
+  }
+}
+
+function filterMatches(value, filter) {
+  const operator = filter.operator;
+  if (operator === "is_blank") return isBlankCalculationValue(value);
+  if (operator === "is_not_blank") return !isBlankCalculationValue(value);
+  if (isBlankCalculationValue(value)) return false;
+  const expected = filter.value;
+  if (operator === "equals") return stableValueKey(value) === stableValueKey(expected) || String(value) === String(expected);
+  if (operator === "not_equals") return !filterMatches(value, { ...filter, operator: "equals" });
+  if (operator === "contains") return Array.isArray(value) ? value.map(String).includes(String(expected)) : String(value).toLocaleLowerCase().includes(String(expected).toLocaleLowerCase());
+  if (["greater_than", "greater_or_equal", "less_than", "less_or_equal"].includes(operator)) {
+    const comparison = compareAnalysisValues(value, expected);
+    return operator === "greater_than" ? comparison > 0 : operator === "greater_or_equal" ? comparison >= 0 : operator === "less_than" ? comparison < 0 : comparison <= 0;
+  }
+  if (operator === "between") return compareAnalysisValues(value, expected) >= 0 && compareAnalysisValues(value, filter.secondValue) <= 0;
+  return false;
+}
+
+function bucketDate(value, bucket) {
+  const date = new Date(temporalMilliseconds(value));
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  if (bucket === "year") return String(year);
+  if (bucket === "month") return `${year}-${month}`;
+  if (bucket === "week") {
+    const start = new Date(Date.UTC(year, date.getUTCMonth(), date.getUTCDate()));
+    const weekday = (start.getUTCDay() + 6) % 7;
+    start.setUTCDate(start.getUTCDate() - weekday);
+    return start.toISOString().slice(0, 10);
+  }
+  return `${year}-${month}-${day}`;
+}
+
+function displayAnalysisValue(state, value) {
+  if (Array.isArray(value)) return value.map((entry) => displayAnalysisValue(state, entry)).join(", ");
+  const instance = list(state.instances).find((entry) => entry.id === String(value));
+  if (instance) return instance.name;
+  const template = list(state.templates).find((entry) => entry.id === String(value));
+  return template?.name ?? String(value);
+}
+
+function groupForInstance(state, instance, groupBy) {
+  if (!groupBy) return { key: "all", label: "All Instances" };
+  const value = groupBy.kind === "template"
+    ? instance.templateId
+    : valueForInstance(state, instance, groupBy.fieldId, groupBy.systemField);
+  if (isBlankCalculationValue(value)) return { key: "blank", label: "Blank" };
+  if (groupBy.dateBucket) {
+    try {
+      const key = bucketDate(value, groupBy.dateBucket);
+      return { key, label: key };
+    } catch {
+      return { key: "invalid", label: "Invalid date" };
+    }
+  }
+  return { key: stableValueKey(value), label: displayAnalysisValue(state, value) };
+}
+
+function measureValue(state, instances, measure) {
+  const values = measure.fieldId
+    ? instances.map((instance) => valueForInstance(state, instance, measure.fieldId)).filter((value) => !isBlankCalculationValue(value))
+    : [];
+  if (measure.operation === "count") return measure.fieldId ? values.length : instances.length;
+  if (measure.operation === "distinct_count") return new Set(values.map(stableValueKey)).size;
+  if (["sum", "average"].includes(measure.operation)) {
+    const numbers = values.map((value) => finiteNumber(value));
+    if (!numbers.length) return null;
+    const sum = numbers.reduce((total, value) => total + value, 0);
+    return measure.operation === "sum" ? sum : sum / numbers.length;
+  }
+  if (["min", "max", "earliest", "latest"].includes(measure.operation)) {
+    if (!values.length) return null;
+    const temporal = ["earliest", "latest"].includes(measure.operation);
+    return values.reduce((selected, value) => {
+      const comparison = temporal ? temporalMilliseconds(value) - temporalMilliseconds(selected) : compareAnalysisValues(value, selected);
+      const choose = ["min", "earliest"].includes(measure.operation) ? comparison < 0 : comparison > 0;
+      return choose ? value : selected;
+    });
+  }
+  return null;
+}
+
+function evaluateAnalysis(state, input) {
+  const validation = validateAnalysis(state, input);
+  if (!validation.valid) throw new CalculationError(validation.errors.join(" "), "invalid_analysis");
+  const analysis = validation.analysis;
+  const allowedTemplates = descendantTemplateIds(state, analysis.sourceTemplateId);
+  const scoped = list(state.instances).filter((instance) => allowedTemplates.has(instance.templateId));
+  const filtered = scoped.filter((instance) => analysis.definition.filters.every((filter) => filterMatches(valueForInstance(state, instance, filter.fieldId, filter.systemField), filter)));
+  const grouped = new Map();
+  for (const instance of filtered) {
+    const group = groupForInstance(state, instance, analysis.definition.groupBy);
+    const entry = grouped.get(group.key) ?? { ...group, instances: [] };
+    entry.instances.push(instance);
+    grouped.set(group.key, entry);
+  }
+  if (!grouped.size && !analysis.definition.groupBy) grouped.set("all", { key: "all", label: "All Instances", instances: [] });
+  const groups = [...grouped.values()].sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key)).map((group) => ({
+    key: group.key,
+    label: group.label,
+    count: group.instances.length,
+    measures: Object.fromEntries(analysis.definition.measures.map((measure) => [measure.id, measureValue(state, group.instances, measure)])),
+    instanceIds: group.instances.map((instance) => instance.id),
+  }));
+  const calculationErrorCount = list(state.values).filter((record) => record.derived && record.error && filtered.some((instance) => instance.id === record.instanceId)).length;
+  return {
+    analysis,
+    sourceTemplate: list(state.templates).find((template) => template.id === analysis.sourceTemplateId),
+    scopedCount: scoped.length,
+    filteredCount: filtered.length,
+    groups,
+    totals: Object.fromEntries(analysis.definition.measures.map((measure) => [measure.id, measureValue(state, filtered, measure)])),
+    warnings: calculationErrorCount ? [`${calculationErrorCount} calculated value${calculationErrorCount === 1 ? "" : "s"} could not be evaluated and were treated as blank.`] : [],
+  };
+}
+
 const FIELD_TYPES = Object.freeze([
   { value: "text", label: "Text" },
   { value: "number", label: "Number" },
@@ -12,6 +763,7 @@ const FIELD_TYPES = Object.freeze([
   { value: "linkList", label: "List of links" },
   { value: "textList", label: "List of text" },
   { value: "numberList", label: "List of numbers" },
+  { value: "function", label: "Function" },
 ]);
 
 const FIELD_ROLES = Object.freeze([
@@ -88,6 +840,8 @@ function emptyWorkspaceState(overrides = {}) {
     attachments: [],
     inboxFiles: [],
     sources: [],
+    analyses: [],
+    calculationErrors: [],
     history: [],
     ...collectionOverrides,
     workspace: {
@@ -115,6 +869,7 @@ function normaliseFieldType(type) {
     checkbox: "checkbox",
     date: "date",
     datetime: "datetime",
+    function: "function",
     link: "link",
     linklist: "linkList",
     listoflinks: "linkList",
@@ -147,23 +902,37 @@ function normalizeWorkspaceState(input) {
     updatedAt: text(template.updatedAt ?? template.updated_at),
   })).filter((entry) => entry.id && entry.name);
 
-  const fields = array(root.fields).map((field) => ({
-    id: text(field.id),
-    name: text(field.name),
-    definition: text(field.definition ?? field.description),
-    type: normaliseFieldType(field.fieldType ?? field.type ?? field.field_type),
-    role: normaliseRole(field.role),
-    required: bool(field.required),
-    allowedTargetTemplateId: text(
-      field.allowedTargetTemplateId
-      ?? field.allowed_target_template_id
-      ?? field.targetTemplateId
-      ?? field.target_template_id,
-    ),
-    introducerTemplateId: text(field.introducerTemplateId ?? field.introducer_template_id ?? field.originTemplateId),
-    createdAt: text(field.createdAt ?? field.created_at),
-    updatedAt: text(field.updatedAt ?? field.updated_at),
-  })).filter((entry) => entry.id && entry.name);
+  const fields = array(root.fields).map((field) => {
+    const type = normaliseFieldType(field.fieldType ?? field.type ?? field.field_type);
+    const resultType = type === "function"
+      ? normalizeFunctionResultType(field.functionResultType ?? field.function_result_type ?? field.resultType ?? field.result_type, "number")
+      : type;
+    return {
+      id: text(field.id),
+      name: text(field.name),
+      definition: text(field.definition ?? field.description),
+      type,
+      resultType,
+      formula: type === "function"
+        ? normalizeFormula(field.formula ?? field.formulaJson ?? field.formula_json)
+        : null,
+      displayFormat: text(
+        field.displayFormat ?? field.display_format,
+        type === "function" && resultType === "duration" ? "duration" : "",
+      ),
+      role: normaliseRole(field.role),
+      required: bool(field.required),
+      allowedTargetTemplateId: text(
+        field.allowedTargetTemplateId
+        ?? field.allowed_target_template_id
+        ?? field.targetTemplateId
+        ?? field.target_template_id,
+      ),
+      introducerTemplateId: text(field.introducerTemplateId ?? field.introducer_template_id ?? field.originTemplateId),
+      createdAt: text(field.createdAt ?? field.created_at),
+      updatedAt: text(field.updatedAt ?? field.updated_at),
+    };
+  }).filter((entry) => entry.id && entry.name);
 
   const declaredAssignments = array(root.templateFields ?? root.template_fields).map((link, index) => ({
     templateId: text(link.templateId ?? link.template_id),
@@ -205,7 +974,12 @@ function normalizeWorkspaceState(input) {
       instanceId: text(entry.instanceId ?? entry.instance_id),
       fieldId: text(entry.fieldId ?? entry.field_id),
       value: clone(entry.value ?? entry.valueJson ?? entry.value_json ?? null),
+      derived: bool(entry.derived),
+      resultType: text(entry.resultType ?? entry.result_type),
+      error: text(entry.error),
+      errorCode: text(entry.errorCode ?? entry.error_code),
     }))
+    .filter((entry) => !entry.derived)
     .filter((entry, index, all) => entry.instanceId && entry.fieldId && all.findIndex((candidate) => candidate.instanceId === entry.instanceId && candidate.fieldId === entry.fieldId) === index);
 
   const sources = array(root.sources).map((source) => ({
@@ -252,7 +1026,11 @@ function normalizeWorkspaceState(input) {
     createdAt: text(entry.createdAt ?? entry.created_at),
   }));
 
-  return emptyWorkspaceState({
+  const analyses = array(root.analyses ?? root.analytics)
+    .map(normalizeAnalysis)
+    .filter(Boolean);
+
+  const normalized = emptyWorkspaceState({
     workspace: {
       id: text(rawWorkspace.id, "workspace-local"),
       name: text(rawWorkspace.name, "Clade"),
@@ -270,8 +1048,14 @@ function normalizeWorkspaceState(input) {
     attachments,
     inboxFiles,
     sources,
+    analyses,
     history,
   });
+  const calculated = evaluateFunctionFields(normalized);
+  normalized.values.push(...calculated.values);
+  normalized.calculationErrors = calculated.errors;
+  for (const instance of normalized.instances) instance.completed = instanceContractComplete(normalized, instance);
+  return normalized;
 }
 
 const fieldTypeLabel = (type) => FIELD_TYPES.find((entry) => entry.value === type)?.label ?? type;
@@ -285,6 +1069,7 @@ const indexWorkspace = (state) => ({
   attachments: new Map(state.attachments.map((entry) => [entry.id, entry])),
   inboxFiles: new Map(state.inboxFiles.map((entry) => [entry.id, entry])),
   sources: new Map(state.sources.map((entry) => [entry.id, entry])),
+  analyses: new Map(state.analyses.map((entry) => [entry.id, entry])),
 });
 
 function templateLineage(state, templateId) {
@@ -358,17 +1143,29 @@ function fieldUsage(state, fieldId) {
   const directIds = new Set(state.templateFields.filter((entry) => entry.fieldId === fieldId).map((entry) => entry.templateId));
   const inheritedIds = new Set();
   for (const templateId of directIds) for (const id of templateDescendantIds(state, templateId)) inheritedIds.add(id);
-  const populatedIds = new Set(state.values.filter((entry) => entry.fieldId === fieldId).map((entry) => entry.instanceId));
+  const populatedIds = new Set(state.values
+    .filter((entry) => entry.fieldId === fieldId && !entry.error && !isBlankFieldValue(entry.value))
+    .map((entry) => entry.instanceId));
   return {
     directTemplates: state.templates.filter((entry) => directIds.has(entry.id)),
     templates: state.templates.filter((entry) => inheritedIds.has(entry.id)),
     instances: state.instances.filter((entry) => inheritedIds.has(entry.templateId)),
     populatedInstances: state.instances.filter((entry) => populatedIds.has(entry.id)),
+    dependentFunctions: state.fields.filter((entry) => entry.type === "function" && formulaDependencies(entry.formula).includes(fieldId)),
+    analyses: state.analyses.filter((entry) => analysisFieldDependencies(entry).includes(fieldId)),
   };
 }
 
 function instanceValue(state, instanceId, fieldId) {
   return state.values.find((entry) => entry.instanceId === instanceId && entry.fieldId === fieldId)?.value ?? null;
+}
+
+function instanceValueRecord(state, instanceId, fieldId) {
+  return state.values.find((entry) => entry.instanceId === instanceId && entry.fieldId === fieldId) ?? null;
+}
+
+function instanceCalculationError(state, instanceId, fieldId) {
+  return instanceValueRecord(state, instanceId, fieldId)?.error ?? "";
 }
 
 function isBlankFieldValue(value) {
@@ -385,7 +1182,8 @@ function instanceContractComplete(state, instanceOrId) {
     : instanceOrId;
   if (!instance) return false;
   const fields = effectiveTemplateFields(state, instance.templateId);
-  return fields.every((field) => !isBlankFieldValue(instanceValue(state, instance.id, field.id)));
+  return fields.every((field) => !isBlankFieldValue(instanceValue(state, instance.id, field.id))
+    && !instanceCalculationError(state, instance.id, field.id));
 }
 
 function baseScope(state, templateId) {
@@ -552,12 +1350,13 @@ function searchWorkspace(state, query) {
     ...state.templates.map((entry) => ({ ...entry, kind: "template", score: rank(entry.name, entry.definition) })),
     ...state.fields.map((entry) => ({ ...entry, kind: "field", score: rank(entry.name, entry.definition) })),
     ...state.instances.map((entry) => ({ ...entry, kind: "instance", score: rank(entry.name, entry.notes) })),
+    ...state.analyses.map((entry) => ({ ...entry, kind: "analysis", score: rank(entry.name, entry.description) })),
   ].filter((entry) => entry.score < 99)
     .sort((left, right) => left.score - right.score || left.name.localeCompare(right.name)).slice(0, 60);
 }
 
 function objectByKind(state, kind, id) {
-  const collection = { template: state.templates, field: state.fields, instance: state.instances, attachment: state.attachments, source: state.sources }[kind];
+  const collection = { template: state.templates, field: state.fields, instance: state.instances, attachment: state.attachments, source: state.sources, analysis: state.analyses }[kind];
   return collection?.find((entry) => entry.id === id) ?? null;
 }
 
@@ -569,6 +1368,9 @@ function newId(prefix) {
 /** Browser preview only. The desktop always commits through the SQLite repository. */
 function applyLocalOperation(inputState, operation) {
   const next = clone(normalizeWorkspaceState(inputState));
+  const completionBefore = new Map(next.instances.map((instance) => [instance.id, instance.completed]));
+  next.values = next.values.filter((entry) => !entry.derived);
+  next.calculationErrors = [];
   const now = new Date().toISOString();
   const op = operation ?? {};
   const unique = (collection, name, exceptId = "") => {
@@ -613,31 +1415,61 @@ function applyLocalOperation(inputState, operation) {
     case "deleteTemplate": {
       const entry = next.templates.find((item) => item.id === op.templateId); if (!entry) throw new WorkspaceError("Template not found.");
       if (next.templates.some((item) => item.parentId === entry.id) || next.instances.some((item) => item.templateId === entry.id)) throw new WorkspaceError("This Template still has descendants or Instances.");
+      if (next.analyses.some((analysis) => analysis.sourceTemplateId === entry.id)) throw new WorkspaceError("This Template is still used as an Analysis source.");
       next.templates = next.templates.filter((item) => item.id !== entry.id); next.templateFields = next.templateFields.filter((item) => item.templateId !== entry.id);
       objectKind = "template"; objectId = entry.id; summary = `Deleted Template “${entry.name}”.`; break;
     }
+    case "createFunctionField":
     case "createField": {
       const value = name(); unique(next.fields, value); objectKind = "field"; objectId = op.id || newId("field");
       if (op.templateId && !next.templates.some((entry) => entry.id === op.templateId)) throw new WorkspaceError("Template not found.");
-      const type = normaliseFieldType(op.fieldType ?? op.type);
+      const type = op.kind === "createFunctionField" ? "function" : normaliseFieldType(op.fieldType ?? op.type);
       const allowedTargetTemplateId = ["link", "linkList"].includes(type)
         ? text(op.allowedTargetTemplateId ?? op.allowed_target_template_id)
         : "";
       if (["link", "linkList"].includes(type) && !next.templates.some((entry) => entry.id === allowedTargetTemplateId)) {
         throw new WorkspaceError("Link Fields require an allowed target Template.");
       }
-      next.fields.push({ id: objectId, name: value, definition: text(op.definition), type, role: normaliseRole(op.role), required: Boolean(op.required), allowedTargetTemplateId, createdAt: now, updatedAt: now });
+      const resultType = type === "function" ? normalizeFunctionResultType(op.functionResultType ?? op.function_result_type ?? op.resultType ?? op.result_type, "number") : type;
+      next.fields.push({
+        id: objectId,
+        name: value,
+        definition: text(op.definition),
+        type,
+        resultType,
+        formula: type === "function" ? normalizeFormula(op.formula ?? op.formulaJson ?? op.formula_json) : null,
+        displayFormat: text(op.displayFormat ?? op.display_format, type === "function" && resultType === "duration" ? "duration" : ""),
+        role: normaliseRole(op.role),
+        required: Boolean(op.required),
+        allowedTargetTemplateId,
+        createdAt: now,
+        updatedAt: now,
+      });
       if (op.templateId) next.templateFields.push({ templateId: op.templateId, fieldId: objectId, position: Number(op.position ?? next.templateFields.filter((entry) => entry.templateId === op.templateId).length), required: Boolean(op.required), originTemplateId: op.templateId });
       summary = `Created Field “${value}”.`; break;
     }
+    case "updateFunctionField":
     case "updateField": {
       const entry = next.fields.find((item) => item.id === op.fieldId); if (!entry) throw new WorkspaceError("Field not found.");
       if (op.name !== undefined) { const value = name(); unique(next.fields, value, entry.id); entry.name = value; }
       if (op.definition !== undefined) entry.definition = text(op.definition);
-      if (op.fieldType !== undefined || op.type !== undefined) entry.type = normaliseFieldType(op.fieldType ?? op.type);
+      if (op.kind === "updateFunctionField") entry.type = "function";
+      else if (op.fieldType !== undefined || op.type !== undefined) entry.type = normaliseFieldType(op.fieldType ?? op.type);
       if (op.role !== undefined) entry.role = normaliseRole(op.role);
       if (op.required !== undefined) entry.required = Boolean(op.required);
-      if (["link", "linkList"].includes(entry.type)) {
+      if (entry.type === "function") {
+        entry.resultType = normalizeFunctionResultType(op.functionResultType ?? op.function_result_type ?? op.resultType ?? op.result_type ?? entry.resultType, "number");
+        if (op.formula !== undefined || op.formulaJson !== undefined || op.formula_json !== undefined) {
+          entry.formula = normalizeFormula(op.formula ?? op.formulaJson ?? op.formula_json);
+        }
+        if (op.displayFormat !== undefined || op.display_format !== undefined) entry.displayFormat = text(op.displayFormat ?? op.display_format);
+        if (!entry.displayFormat && entry.resultType === "duration") entry.displayFormat = "duration";
+        entry.allowedTargetTemplateId = "";
+        next.values = next.values.filter((record) => record.fieldId !== entry.id);
+      } else if (["link", "linkList"].includes(entry.type)) {
+        entry.resultType = entry.type;
+        entry.formula = null;
+        entry.displayFormat = "";
         if (op.allowedTargetTemplateId !== undefined || op.allowed_target_template_id !== undefined) {
           entry.allowedTargetTemplateId = text(op.allowedTargetTemplateId ?? op.allowed_target_template_id);
         }
@@ -651,6 +1483,9 @@ function applyLocalOperation(inputState, operation) {
           }
         }
       } else {
+        entry.resultType = entry.type;
+        entry.formula = null;
+        entry.displayFormat = "";
         entry.allowedTargetTemplateId = "";
       }
       entry.updatedAt = now; objectKind = "field"; objectId = entry.id; summary = `Updated Field “${entry.name}” everywhere.`; break;
@@ -736,6 +1571,7 @@ function applyLocalOperation(inputState, operation) {
       const source = next.instances.find((entry) => entry.id === op.instanceId);
       const field = next.fields.find((entry) => entry.id === op.fieldId);
       if (!source || !field) throw new WorkspaceError("Instance or Field not found.");
+      if (field.type === "function") throw new WorkspaceError("Function Fields are calculated and cannot be edited directly.");
       if (!effectiveTemplateFields(next, source.templateId).some((entry) => entry.id === field.id)) {
         throw new WorkspaceError("This Field is not part of the Instance's effective Template contract.");
       }
@@ -750,6 +1586,8 @@ function applyLocalOperation(inputState, operation) {
       objectKind = "instance"; objectId = op.instanceId; summary = "Updated an Instance value."; break;
     }
     case "clearInstanceValue": {
+      const field = next.fields.find((entry) => entry.id === op.fieldId);
+      if (field?.type === "function") throw new WorkspaceError("Function Fields are calculated and cannot be edited directly.");
       next.values = next.values.filter((entry) => !(entry.instanceId === op.instanceId && entry.fieldId === op.fieldId)); objectKind = "instance"; objectId = op.instanceId; summary = "Cleared an Instance value."; break;
     }
     case "deleteInstance": {
@@ -757,18 +1595,57 @@ function applyLocalOperation(inputState, operation) {
       next.instances = next.instances.filter((item) => item.id !== entry.id); next.values = next.values.filter((item) => item.instanceId !== entry.id); next.sources = next.sources.filter((item) => item.instanceId !== entry.id);
       objectKind = "instance"; objectId = entry.id; summary = `Deleted Instance “${entry.name}”.`; break;
     }
+    case "createAnalysis": {
+      const value = name(); unique(next.analyses, value); objectKind = "analysis"; objectId = op.id || newId("analysis");
+      const candidate = normalizeAnalysis({
+        id: objectId,
+        name: value,
+        description: text(op.description ?? op.definition),
+        sourceTemplateId: text(op.sourceTemplateId ?? op.source_template_id ?? op.templateId),
+        definition: op.configuration ?? op.analysisDefinition ?? op.definitionJson ?? op.definition_json ?? op.analysis ?? op.definition,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (!candidate) throw new WorkspaceError("An Analysis requires a source Template and definition.");
+      next.analyses.push(candidate);
+      summary = `Created Analysis “${value}”.`; break;
+    }
+    case "updateAnalysis": {
+      const entry = next.analyses.find((item) => item.id === op.analysisId); if (!entry) throw new WorkspaceError("Analysis not found.");
+      const updatedName = op.name === undefined ? entry.name : name();
+      unique(next.analyses, updatedName, entry.id);
+      const candidate = normalizeAnalysis({
+        ...entry,
+        name: updatedName,
+        description: op.description === undefined ? entry.description : text(op.description),
+        sourceTemplateId: text(op.sourceTemplateId ?? op.source_template_id ?? op.templateId, entry.sourceTemplateId),
+        definition: op.configuration ?? op.analysisDefinition ?? op.definitionJson ?? op.definition_json ?? op.definition ?? entry.definition,
+        updatedAt: now,
+      });
+      if (!candidate) throw new WorkspaceError("An Analysis requires a source Template and definition.");
+      Object.assign(entry, candidate);
+      objectKind = "analysis"; objectId = entry.id; summary = `Updated Analysis “${entry.name}”.`; break;
+    }
+    case "deleteAnalysis": {
+      const entry = next.analyses.find((item) => item.id === op.analysisId); if (!entry) throw new WorkspaceError("Analysis not found.");
+      next.analyses = next.analyses.filter((item) => item.id !== entry.id);
+      objectKind = "analysis"; objectId = entry.id; summary = `Deleted Analysis “${entry.name}”.`; break;
+    }
     default: throw new WorkspaceError(`Unsupported operation: ${op.kind || "unknown"}.`);
   }
-  for (const instance of next.instances) {
-    const completed = instanceContractComplete(next, instance);
-    if (instance.completed !== completed) {
-      instance.completed = completed;
-      instance.updatedAt = now;
-    }
+  const functionValidation = validateFunctionFieldDefinitions(next);
+  if (!functionValidation.valid) throw new WorkspaceError(functionValidation.errors[0].message);
+  for (const analysis of next.analyses) {
+    const validation = validateAnalysis(next, analysis);
+    if (!validation.valid) throw new WorkspaceError(validation.errors[0]);
   }
   next.workspace.revision += 1;
   next.history.unshift({ id: newId("history"), action: op.kind, summary, objectKind, objectId, createdAt: now });
-  return normalizeWorkspaceState(next);
+  const materialized = normalizeWorkspaceState(next);
+  for (const instance of materialized.instances) {
+    if (completionBefore.get(instance.id) !== instance.completed) instance.updatedAt = now;
+  }
+  return materialized;
 }
 
 function previewLocalOperation(state, operation) {
@@ -780,14 +1657,23 @@ function previewLocalOperation(state, operation) {
     title: {
       renameWorkspace: "Rename workspace",
       createTemplate: "Create Template", updateTemplate: "Edit Template", deleteTemplate: "Delete Template",
-      createField: "Create Field", updateField: "Edit Field everywhere", deleteField: "Delete Field",
+      createField: "Create Field", createFunctionField: "Create Function Field",
+      updateField: "Edit Field everywhere", updateFunctionField: "Edit Function Field everywhere", deleteField: "Delete Field",
       addTemplateField: "Add Field to Template", removeTemplateField: "Remove Field from Template",
       moveFieldIntroduction: "Move Field introduction",
       createInstance: "Create Instance", updateInstance: "Edit Instance", deleteInstance: "Delete Instance",
       reclassifyInstance: "Reclassify Instance", setInstanceValue: "Update value", clearInstanceValue: "Clear value",
+      createAnalysis: "Create Analysis", updateAnalysis: "Edit Analysis", deleteAnalysis: "Delete Analysis",
     }[operation.kind] ?? "Apply change",
     summary: next.history[0]?.summary ?? "Apply this change.",
-    impact: { templates: usage?.templates.length ?? descendants, fields: operation?.fieldId || operation?.kind === "createField" ? 1 : 0, instances: usage?.instances.length ?? (operation?.instanceId ? 1 : 0), populatedValues: usage?.populatedInstances.length ?? 0, incomingLinks: 0 },
+    impact: {
+      templates: usage?.templates.length ?? descendants,
+      fields: operation?.fieldId || ["createField", "createFunctionField"].includes(operation?.kind) ? 1 : 0,
+      instances: usage?.instances.length ?? (operation?.instanceId ? 1 : 0),
+      populatedValues: usage?.populatedInstances.length ?? 0,
+      analyses: usage?.analyses.length ?? (operation?.analysisId || operation?.kind === "createAnalysis" ? 1 : 0),
+      incomingLinks: 0,
+    },
     destructive: operation.kind.startsWith("delete") || operation.kind === "removeTemplateField",
     operation,
   };
@@ -799,10 +1685,11 @@ const OBJECT_KINDS = Object.freeze({
   BASE: "base",
   FIELD: "field",
   INSTANCE: "instance",
+  ANALYSIS: "analysis",
   CONCEPT: "concept",
 });
 
-const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "graph", "files", "history"]);
+const workspaceViews = new Set(["home", "templates", "bases", "fields", "instances", "analytics", "graph", "files", "history"]);
 
 function routeHash(kind, id = "") {
   if (kind === OBJECT_KINDS.WORKSPACE) return `#/${workspaceViews.has(id) ? id : "home"}`;
@@ -822,6 +1709,7 @@ function owningWorkspace(kind) {
     [OBJECT_KINDS.BASE]: "bases",
     [OBJECT_KINDS.FIELD]: "fields",
     [OBJECT_KINDS.INSTANCE]: "instances",
+    [OBJECT_KINDS.ANALYSIS]: "analytics",
     [OBJECT_KINDS.CONCEPT]: "fields",
   }[kind] ?? "home";
 }
@@ -833,6 +1721,7 @@ function titleForRoute(state, route) {
     bases: "Bases",
     fields: "Field Registry",
     instances: "Instances",
+    analytics: "Analytics",
     graph: "Graph",
     files: "Files",
     history: "History",
@@ -843,7 +1732,7 @@ function titleForRoute(state, route) {
     .replace(/^field-role:/, "")
     .replace(/^naming:/, "")
     .replace(/([a-z])([A-Z])/g, "$1 $2");
-  const collection = { template: state.templates, field: state.fields, instance: state.instances }[route.kind] ?? [];
+  const collection = { template: state.templates, field: state.fields, instance: state.instances, analysis: state.analyses }[route.kind] ?? [];
   return collection.find((entry) => entry.id === route.id)?.name ?? "Not found";
 }
 
@@ -851,7 +1740,7 @@ function routeExists(state, route) {
   if (route.kind === OBJECT_KINDS.WORKSPACE) return workspaceViews.has(route.id);
   if (route.kind === OBJECT_KINDS.BASE || route.kind === OBJECT_KINDS.TEMPLATE) return state.templates.some((entry) => entry.id === route.id);
   if (route.kind === OBJECT_KINDS.CONCEPT) return /^(field-type|field-role|naming):[^:]+$/.test(route.id);
-  return ({ field: state.fields, instance: state.instances }[route.kind] ?? []).some((entry) => entry.id === route.id);
+  return ({ field: state.fields, instance: state.instances, analysis: state.analyses }[route.kind] ?? []).some((entry) => entry.id === route.id);
 }
 
 const tauriInvoke = () => window.__TAURI__?.core?.invoke;
@@ -2186,7 +3075,12 @@ class WebGLKnowledgeGraph {
         if (releasedDraggedNode) this.reheat(1.25);
       },
       wheel: (event) => {
-        this.camera.distance = Math.max(2.5, Math.min(500, this.camera.distance * Math.exp(event.deltaY * 0.0012)));
+        const distance = Math.max(2.5, Math.min(500, this.camera.distance * Math.exp(event.deltaY * 0.0012)));
+        this.camera.distance = distance;
+        if (this.cameraFocus) {
+          this.cameraFocus.startDistance = distance;
+          this.cameraFocus.endDistance = distance;
+        }
         if (!this.running) this.renderOnce();
         event.preventDefault();
       },
@@ -2282,6 +3176,7 @@ const sidebarResizer = document.querySelector("#sidebar-resizer");
 const inspectorButton = document.querySelector("#inspector-button");
 const inspectorScrim = document.querySelector("#inspector-scrim");
 const activityIndicator = document.querySelector("#activity-indicator");
+const treeDisclosureButton = document.querySelector("#toggle-template-tree");
 
 let state = emptyWorkspaceState();
 let workspaceCatalog = { activeWorkspaceId: state.workspace.id, workspaces: [] };
@@ -2292,6 +3187,7 @@ let auditReport = null;
 let busy = false;
 let modalReturnFocus = null;
 const expandedTemplates = new Set();
+let treeRouteRevealKey = "";
 let pickerSequence = 0;
 let adaptivePickerFrame = 0;
 let graphView = null;
@@ -2327,6 +3223,7 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character
 const escapeAttr = escapeHtml;
 const isBlank = (value) => value === null || value === undefined || (typeof value === "string" && value.trim() === "") || (Array.isArray(value) && value.length === 0);
 const collectionLabel = (count, singular, plural = `${singular}s`) => `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+const resultTypeLabel = (type) => ({ text: "Text", number: "Number", duration: "Duration", checkbox: "Checkbox", date: "Date", datetime: "Date and time" }[type] ?? fieldTypeLabel(type));
 
 function setSidebarWidth(value, { persist = true } = {}) {
   const inlineInspectorWidth = compactInspectorMode() ? 0 : INSPECTOR_INLINE_WIDTH;
@@ -2467,6 +3364,15 @@ function renderInspectorForRoute() {
     setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(instance.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(instance.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(instance.id)}</code>`, { copy: instance.id })}${inspectorRow("Template", template ? semanticName("template", template, { editable: false }) : "Missing")}${inspectorRow("Completion", instance.completed ? '<span class="badge complete">Complete</span>' : '<span class="badge incomplete">Incomplete</span>')}${inspectorRow("Relationships", `${inbound.toLocaleString()} inbound · ${outbound.toLocaleString()} outbound`)}${inspectorRow("Attachments", attachments.toLocaleString())}</section>`);
     return;
   }
+  if (route.kind === OBJECT_KINDS.ANALYSIS) {
+    const analysis = state.analyses.find((entry) => entry.id === route.id);
+    if (!analysis) return setInspector();
+    const source = state.templates.find((entry) => entry.id === analysis.sourceTemplateId);
+    let result = null;
+    try { result = evaluateAnalysis(state, analysis); } catch { /* The detail view presents the validation error. */ }
+    setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(analysis.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(analysis.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(analysis.id)}</code>`, { copy: analysis.id })}${inspectorRow("Source", source ? semanticName("template", source, { editable: false }) : "Missing Template")}${inspectorRow("Scope", result ? `${result.scopedCount.toLocaleString()} Instances` : "Unavailable")}</section>`);
+    return;
+  }
   if (route.kind === OBJECT_KINDS.WORKSPACE && route.id === "graph") {
     const graph = renderedGraphProjection ?? buildKnowledgeGraph(state);
     setInspector(`<section class="inspector-section">${inspectorRow("Templates", graph.counts.templates.toLocaleString())}${inspectorRow("Instances", graph.counts.instances.toLocaleString())}${inspectorRow("Inheritance", graph.counts.inheritanceEdges.toLocaleString())}${inspectorRow("Governance", graph.counts.governanceEdges.toLocaleString())}${inspectorRow("Instance links", graph.counts.linkEdges.toLocaleString())}</section>`);
@@ -2585,6 +3491,7 @@ const conceptDefinitions = Object.freeze({
   "field-type:linkList": "Stores an ordered list of stable linked Instance IDs.",
   "field-type:textList": "Stores an ordered list of textual values.",
   "field-type:numberList": "Stores an ordered list of numeric values.",
+  "field-type:function": "Calculates a read-only value from other Fields in the same Instance.",
   "field-role:ordinary": "An editable property whose values describe an Instance.",
   "field-role:system": "A property maintained by the application as part of system governance.",
   "field-role:subtype": "A terminal classification property used by a Template branch.",
@@ -2607,7 +3514,7 @@ function conceptLink(prefix, value) {
 function semanticName(kind, object, options = {}) {
   if (!object) return '<span class="missing-object">Missing object</span>';
   const id = object.id;
-  const editable = options.editable !== false && ["workspace", "template", "field", "instance"].includes(kind);
+  const editable = options.editable !== false && ["workspace", "template", "field", "instance", "analysis"].includes(kind);
   const href = kind === "workspace" ? routeHash("workspace", "home") : routeHash(kind, id);
   const classes = ["semantic-name", editable ? "renameable" : "", options.className ?? ""].filter(Boolean).join(" ");
   return `<a class="${classes}" href="${escapeAttr(href)}" data-route data-kind="${escapeAttr(kind)}" data-id="${escapeAttr(id)}"${options.current ? ' aria-current="page"' : ""}${editable ? ` data-inline-rename="${escapeAttr(kind)}" title="Double-click to rename everywhere. Press F2 for keyboard editing."` : ""}><span class="name-text">${escapeHtml(object.name)}</span></a>`;
@@ -3017,6 +3924,7 @@ function updateChrome() {
   document.querySelector("#base-count").textContent = state.templates.length;
   document.querySelector("#field-count").textContent = state.fields.length;
   document.querySelector("#instance-count").textContent = state.instances.length;
+  document.querySelector("#analysis-count").textContent = state.analyses.length;
   const managedFiles = state.attachments.length + (state.inboxFiles?.length ?? 0);
   document.querySelector("#file-count").textContent = managedFiles;
   document.querySelector("#runtime-label").textContent = runtime.error ? "Workspace unavailable" : runtime.persistent ? "Clade workspace" : "Browser preview";
@@ -3055,11 +3963,14 @@ function renderTree() {
   }
   if (!state.templates.length) {
     container.innerHTML = '<p class="tree-empty">No Templates yet</p>';
+    updateTreeDisclosureControl();
     return;
   }
-  if ([OBJECT_KINDS.TEMPLATE, OBJECT_KINDS.BASE].includes(route.kind)) {
+  const routeRevealKey = `${route.kind}:${route.id}`;
+  if (treeRouteRevealKey !== routeRevealKey && [OBJECT_KINDS.TEMPLATE, OBJECT_KINDS.BASE].includes(route.kind)) {
     for (const ancestor of templateLineage(state, route.id).slice(0, -1)) expandedTemplates.add(ancestor.id);
   }
+  treeRouteRevealKey = routeRevealKey;
   const roots = hierarchyRoots(state);
   container.innerHTML = roots.map((template, index) => renderTreeNode(template, 0, index === roots.length - 1)).join("");
   const links = [...container.querySelectorAll(".tree-link")];
@@ -3068,6 +3979,31 @@ function renderTree() {
     ?? links.find((link) => link.classList.contains("active"))
     ?? links[0];
   if (roving) roving.tabIndex = 0;
+  updateTreeDisclosureControl();
+}
+
+function expandableTemplateIds() {
+  return state.templates.filter((template) => childrenOf(state, template.id).length).map((template) => template.id);
+}
+
+function updateTreeDisclosureControl() {
+  if (!treeDisclosureButton) return;
+  const expandable = expandableTemplateIds();
+  const allExpanded = expandable.length > 0 && expandable.every((id) => expandedTemplates.has(id));
+  const label = allExpanded ? "Collapse all Templates" : "Expand all Templates";
+  treeDisclosureButton.disabled = expandable.length === 0;
+  treeDisclosureButton.dataset.mode = allExpanded ? "collapse" : "expand";
+  treeDisclosureButton.setAttribute("aria-label", label);
+  treeDisclosureButton.setAttribute("title", label);
+  treeDisclosureButton.setAttribute("aria-pressed", String(allExpanded));
+}
+
+function toggleAllTemplateBranches() {
+  const expandable = expandableTemplateIds();
+  const collapse = expandable.length > 0 && expandable.every((id) => expandedTemplates.has(id));
+  if (collapse) expandable.forEach((id) => expandedTemplates.delete(id));
+  else expandable.forEach((id) => expandedTemplates.add(id));
+  renderTree();
 }
 
 function handleTreeKeydown(event) {
@@ -3207,12 +4143,15 @@ function renderFieldDetail(field) {
     ? state.templates.find((entry) => entry.id === field.allowedTargetTemplateId)
     : null;
   const introductions = usage.directTemplates.map((template) => `<div class="simple-list-item introduction-item"><div>${semanticName("template", template)}<small>Direct introduction point for this branch</small></div>${button("Move introduction", "move-field-introduction", { id: field.id, quiet: true, extra: ` data-template-id="${escapeAttr(template.id)}"` })}</div>`).join("");
+  const functionDependencies = field.type === "function" ? formulaDependencies(field.formula).map((fieldId) => state.fields.find((entry) => entry.id === fieldId)).filter(Boolean) : [];
+  const functionSection = field.type === "function" ? `<section class="section-block"><div class="section-heading"><div><h2>Calculation</h2></div></div><div class="function-definition"><div><span>Formula</span><code>${escapeHtml(formatFormula(field.formula, state.fields) || "Formula unavailable")}</code></div><div><span>Returns</span><strong>${escapeHtml(resultTypeLabel(field.resultType))}</strong></div></div>${functionDependencies.length ? `<div class="simple-list function-dependency-list">${functionDependencies.map((dependency) => semanticListItem("field", dependency, calculatedFieldType(dependency) === "duration" ? "Duration" : resultTypeLabel(calculatedFieldType(dependency)))).join("")}</div>` : ""}</section>` : "";
   contentPanel.innerHTML = `${pageHeader(semanticName("field", field, { className: "heading-link" }), {
     breadcrumb: '<a href="#/fields" data-route>Field Registry</a>',
     subtitle: field.definition || "No definition yet.",
     actions: button("Edit Field", "edit-field", { id: field.id, primary: true }),
   })}
-    <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong></div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Completion</span><strong>Value required</strong><small>Every Field in an Instance contract contributes to automatic completion.</small></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
+    <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong>${field.type === "function" ? `<small>Returns ${escapeHtml(resultTypeLabel(field.resultType))}</small>` : ""}</div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Completion</span><strong>${field.type === "function" ? "Calculated value required" : "Value required"}</strong><small>${field.type === "function" ? "The value updates whenever one of its inputs changes." : "Every Field in an Instance contract contributes to automatic completion."}</small></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
+    ${functionSection}
     <section class="section-block"><div class="section-heading"><div><h2>Direct introductions</h2></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
     <section class="two-column-section"><div><div class="section-heading"><div><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
     <section class="section-block"><div class="section-heading"><div><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
@@ -3242,6 +4181,91 @@ function renderInstances() {
   const canCreate = state.templates.length > 0;
   contentPanel.innerHTML = `${pageHeader("Instances", { subtitle: "A workspace-wide Base grouped by exact Template lineage", actions: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template first", "create-template", { primary: true, icon: "+" }) })}
     ${state.instances.length ? globalInstancesTable(groups) : emptyState({ title: canCreate ? "No Instances have been created" : "Instances need a Template", body: canCreate ? "Create an Instance from one of your Templates and its effective Field contract will appear automatically." : "Begin by creating a Template, then return here to create structured Instances.", action: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+}
+
+function analysisPrimaryMeasure(analysis) {
+  const measures = analysis?.definition?.measures ?? [];
+  return measures.find((measure) => measure.id === analysis?.definition?.visualization?.measureId) ?? measures[0] ?? { id: "measure-1", label: "Count", operation: "count", fieldId: "" };
+}
+
+function formatAnalysisValue(value, measure) {
+  if (value === null || value === undefined) return "No value";
+  const field = state.fields.find((entry) => entry.id === measure?.fieldId);
+  const type = calculatedFieldType(field);
+  if (type === "duration") return formatDuration(value);
+  if (typeof value === "number") return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  if (["date", "datetime"].includes(type)) return formatTime(value) || String(value);
+  return String(value);
+}
+
+function analysisChart(result) {
+  const measure = analysisPrimaryMeasure(result.analysis);
+  const points = result.groups.map((group) => ({ label: group.label, value: Number(group.measures[measure.id]) })).filter((point) => Number.isFinite(point.value));
+  let type = result.analysis.definition.visualization.type;
+  if (type === "auto") type = points.length > 1 ? "bar" : "none";
+  if (type === "none" || !points.length) return "";
+  const width = 920;
+  if (type === "line") {
+    const height = 330;
+    const left = 72;
+    const right = 34;
+    const top = 30;
+    const bottom = 72;
+    const minimum = Math.min(0, ...points.map((point) => point.value));
+    const maximum = Math.max(0, ...points.map((point) => point.value));
+    const span = maximum - minimum || 1;
+    const x = (index) => left + ((width - left - right) * (points.length === 1 ? 0.5 : index / (points.length - 1)));
+    const y = (value) => top + ((height - top - bottom) * (maximum - value) / span);
+    const coordinates = points.map((point, index) => `${x(index)},${y(point.value)}`).join(" ");
+    return `<figure class="analysis-chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="analysis-chart-title"><title id="analysis-chart-title">${escapeHtml(measure.label)} by group</title><line class="chart-axis" x1="${left}" y1="${y(0)}" x2="${width - right}" y2="${y(0)}"/><line class="chart-axis" x1="${left}" y1="${top}" x2="${left}" y2="${height - bottom}"/><polyline class="chart-line" points="${coordinates}"/>${points.map((point, index) => `<g><circle class="chart-point" cx="${x(index)}" cy="${y(point.value)}" r="6"><title>${escapeHtml(`${point.label}: ${formatAnalysisValue(point.value, measure)}`)}</title></circle><text class="chart-label" x="${x(index)}" y="${height - 39}" text-anchor="middle">${escapeHtml(point.label.length > 14 ? `${point.label.slice(0, 13)}…` : point.label)}</text></g>`).join("")}</svg><figcaption>${escapeHtml(measure.label)}</figcaption></figure>`;
+  }
+  const rowHeight = 44;
+  const height = Math.max(220, (points.length * rowHeight) + 50);
+  const labelWidth = 210;
+  const plotLeft = labelWidth;
+  const plotRight = width - 100;
+  const minimum = Math.min(0, ...points.map((point) => point.value));
+  const maximum = Math.max(0, ...points.map((point) => point.value));
+  const span = maximum - minimum || 1;
+  const valueX = (value) => plotLeft + ((value - minimum) / span * (plotRight - plotLeft));
+  const zeroX = valueX(0);
+  return `<figure class="analysis-chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="analysis-chart-title"><title id="analysis-chart-title">${escapeHtml(measure.label)} by group</title><line class="chart-axis" x1="${zeroX}" y1="12" x2="${zeroX}" y2="${height - 16}"/>${points.map((point, index) => { const y = 24 + (index * rowHeight); const endX = valueX(point.value); const barX = Math.min(zeroX, endX); const barWidth = Math.max(2, Math.abs(endX - zeroX)); const positive = point.value >= 0; return `<g><text class="chart-label" x="${labelWidth - 14}" y="${y + 18}" text-anchor="end">${escapeHtml(point.label.length > 26 ? `${point.label.slice(0, 25)}…` : point.label)}</text><rect class="chart-bar ${positive ? "positive" : "negative"}" x="${barX}" y="${y}" width="${barWidth}" height="26" rx="7"><title>${escapeHtml(`${point.label}: ${formatAnalysisValue(point.value, measure)}`)}</title></rect><text class="chart-value" x="${positive ? endX + 12 : endX - 12}" y="${y + 18}" text-anchor="${positive ? "start" : "end"}">${escapeHtml(formatAnalysisValue(point.value, measure))}</text></g>`; }).join("")}</svg><figcaption>${escapeHtml(measure.label)}</figcaption></figure>`;
+}
+
+function analysisTable(result) {
+  const measures = result.analysis.definition.measures;
+  return `<div class="table-shell analytics-table"><table><thead><tr><th>Group</th><th>Instances</th>${measures.map((measure) => `<th>${escapeHtml(measure.label)}</th>`).join("")}</tr></thead><tbody>${result.groups.map((group) => `<tr><th scope="row">${escapeHtml(group.label)}</th><td>${group.count.toLocaleString()}</td>${measures.map((measure) => `<td>${escapeHtml(formatAnalysisValue(group.measures[measure.id], measure))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function analysisDirectoryCard(analysis) {
+  const source = state.templates.find((entry) => entry.id === analysis.sourceTemplateId);
+  let result;
+  try { result = evaluateAnalysis(state, analysis); } catch { result = null; }
+  const measure = analysisPrimaryMeasure(analysis);
+  return `<article class="analysis-card"><div><span class="analysis-card-kicker">${source ? escapeHtml(source.name) : "Missing source"}</span><h2>${semanticName("analysis", analysis)}</h2><p>${escapeHtml(analysis.description || "A saved view of aggregate workspace data.")}</p></div><div class="analysis-card-result"><strong>${result ? escapeHtml(formatAnalysisValue(result.totals[measure.id], measure)) : "Unavailable"}</strong><span>${escapeHtml(measure.label)}</span></div><a class="card-action" href="${escapeAttr(routeHash("analysis", analysis.id))}" data-route>Open Analysis <span>→</span></a></article>`;
+}
+
+function renderAnalytics() {
+  const canCreate = state.templates.length > 0;
+  contentPanel.innerHTML = `${pageHeader("Analytics", { subtitle: "Saved calculations across groups of Instances", actions: canCreate ? button("Create Analysis", "create-analysis", { primary: true, icon: "+" }) : button("Create Template first", "create-template", { primary: true, icon: "+" }) })}${state.analyses.length ? `<section class="analysis-directory">${state.analyses.map(analysisDirectoryCard).join("")}</section>` : emptyState({ title: canCreate ? "Create your first Analysis" : "Analytics needs a Template", body: canCreate ? "Choose a Template branch, group its Instances, and calculate a count, sum, average, range, or date." : "Create a Template and some Instances before building aggregate views.", action: canCreate ? button("Create Analysis", "create-analysis", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+}
+
+function renderAnalysisDetail(analysis) {
+  const source = state.templates.find((entry) => entry.id === analysis.sourceTemplateId);
+  let result;
+  try {
+    result = evaluateAnalysis(state, analysis);
+  } catch (error) {
+    contentPanel.innerHTML = `${pageHeader(semanticName("analysis", analysis, { className: "heading-link" }), { breadcrumb: '<a href="#/analytics" data-route>Analytics</a>', subtitle: analysis.description || "Saved aggregate view", actions: button("Edit Analysis", "edit-analysis", { id: analysis.id, primary: true }) })}<section class="empty-state compact calculation-failure"><h2>Analysis unavailable</h2><p>${escapeHtml(error.message ?? String(error))}</p></section>`;
+    return;
+  }
+  const measure = analysisPrimaryMeasure(analysis);
+  contentPanel.innerHTML = `${pageHeader(semanticName("analysis", analysis, { className: "heading-link" }), { breadcrumb: '<a href="#/analytics" data-route>Analytics</a>', subtitle: analysis.description || "Saved aggregate view", actions: button("Edit Analysis", "edit-analysis", { id: analysis.id, primary: true }) })}
+    <section class="analytics-summary"><div><span>Source</span><strong>${source ? semanticName("template", source, { editable: false }) : "Missing Template"}</strong></div><div><span>Matching Instances</span><strong>${result.filteredCount.toLocaleString()}</strong><small>${result.scopedCount.toLocaleString()} in branch</small></div><div><span>${escapeHtml(measure.label)}</span><strong>${escapeHtml(formatAnalysisValue(result.totals[measure.id], measure))}</strong></div><div><span>Groups</span><strong>${result.groups.length.toLocaleString()}</strong></div></section>
+    ${result.warnings.map((warning) => `<p class="analysis-warning">${escapeHtml(warning)}</p>`).join("")}
+    ${analysisChart(result)}
+    <section class="section-block"><div class="section-heading"><div><h2>Data</h2></div></div>${analysisTable(result)}</section>
+    <section class="danger-zone"><div><h2>Delete this Analysis</h2><p>The source Instances and Fields are not changed.</p></div>${button("Delete Analysis", "delete-analysis", { id: analysis.id, danger: true })}</section>`;
 }
 
 function graphSelectionMarkup(node) {
@@ -3448,7 +4472,7 @@ function managedImportDisabledAttribute() {
 
 function attachmentCard(attachment, index, total) {
   const kind = attachmentPreviewKind(attachment);
-  return `<article class="attachment-card"><div class="attachment-preview ${kind}" data-attachment-preview data-id="${escapeAttr(attachment.id)}" data-kind="${kind}" data-name="${escapeAttr(attachment.originalName)}"><div class="attachment-preview-loading">Preparing preview…</div></div><header><div><h3>${escapeHtml(attachment.originalName)}</h3><p>${escapeHtml(attachment.mimeType || "File")} · ${formatFileSize(attachment.sizeBytes)}</p></div><span class="attachment-position">${index + 1} of ${total}</span></header><div class="attachment-actions">${button("Open", "open-attachment", { id: attachment.id, quiet: true })}${button("Show in Explorer", "reveal-attachment", { id: attachment.id, quiet: true })}${button("Move up", "move-attachment", { id: attachment.id, quiet: true, extra: ` data-instance-id="${escapeAttr(attachment.instanceId)}" data-direction="up"${index === 0 ? " disabled" : ""}` })}${button("Move down", "move-attachment", { id: attachment.id, quiet: true, extra: ` data-instance-id="${escapeAttr(attachment.instanceId)}" data-direction="down"${index === total - 1 ? " disabled" : ""}` })}${button("Archive", "archive-attachment", { id: attachment.id, quiet: true })}</div></article>`;
+  return `<article class="attachment-card ${kind === "pdf" ? "pdf-attachment" : ""}"><div class="attachment-preview ${kind}" data-attachment-preview data-id="${escapeAttr(attachment.id)}" data-kind="${kind}" data-name="${escapeAttr(attachment.originalName)}"><div class="attachment-preview-loading">Preparing preview…</div></div><header><div><h3>${escapeHtml(attachment.originalName)}</h3><p>${escapeHtml(attachment.mimeType || "File")} · ${formatFileSize(attachment.sizeBytes)}</p></div><span class="attachment-position">${index + 1} of ${total}</span></header><div class="attachment-actions">${button("Open", "open-attachment", { id: attachment.id, quiet: true })}${button("Show in Explorer", "reveal-attachment", { id: attachment.id, quiet: true })}${button("Move up", "move-attachment", { id: attachment.id, quiet: true, extra: ` data-instance-id="${escapeAttr(attachment.instanceId)}" data-direction="up"${index === 0 ? " disabled" : ""}` })}${button("Move down", "move-attachment", { id: attachment.id, quiet: true, extra: ` data-instance-id="${escapeAttr(attachment.instanceId)}" data-direction="down"${index === total - 1 ? " disabled" : ""}` })}${button("Archive", "archive-attachment", { id: attachment.id, quiet: true })}</div></article>`;
 }
 
 function renderAttachments(instance) {
@@ -3616,13 +4640,16 @@ function renderInstanceDetail(instance) {
 }
 
 function instanceFieldRow(instance, field) {
-  const value = instanceValue(state, instance.id, field.id);
-  return `<div class="instance-field-row ${isBlank(value) ? "blank" : ""}"><div class="instance-field-label">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}</small></div><div class="instance-value"><div class="instance-value-content">${renderValue(field, value)}</div><button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)}">Edit</button></div></div>`;
+  const record = state.values.find((entry) => entry.instanceId === instance.id && entry.fieldId === field.id);
+  const value = record?.value ?? null;
+  const calculated = field.type === "function";
+  return `<div class="instance-field-row ${isBlank(value) ? "blank" : ""} ${calculated ? "calculated" : ""}"><div class="instance-field-label">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}${calculated ? ` · ${escapeHtml(resultTypeLabel(field.resultType))}` : ""}</small></div><div class="instance-value"><div class="instance-value-content">${renderValue(field, value, record?.error)}</div>${calculated ? '<span class="calculated-badge">Calculated</span>' : `<button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)}">Edit</button>`}</div></div>`;
 }
 
 function baseValueCell(instance, field) {
-  const value = instanceValue(state, instance.id, field.id);
-  return `<div class="base-value-cell"><div class="base-value-content">${renderValue(field, value)}</div><button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)} for ${escapeAttr(instance.name)}">Edit</button></div>`;
+  const record = state.values.find((entry) => entry.instanceId === instance.id && entry.fieldId === field.id);
+  const calculated = field.type === "function";
+  return `<div class="base-value-cell ${calculated ? "calculated" : ""}"><div class="base-value-content">${renderValue(field, record?.value ?? null, record?.error)}</div>${calculated ? "" : `<button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)} for ${escapeAttr(instance.name)}">Edit</button>`}</div>`;
 }
 
 function baseInstanceRow(instance, columns, depth = 0) {
@@ -3651,9 +4678,23 @@ function renderEmbeddedBases(instance) {
   }).join("")}</div></section>`;
 }
 
-function renderValue(field, value) {
-  if (isBlank(value)) return '<span class="empty-value">Add value</span>';
-  if (field.type === "checkbox") return `<span class="badge ${value ? "complete" : "incomplete"}">${value ? "Yes" : "No"}</span>`;
+function formatDuration(value) {
+  const milliseconds = Math.abs(Number(value));
+  if (!Number.isFinite(milliseconds)) return String(value ?? "");
+  const sign = Number(value) < 0 ? "−" : "";
+  const days = Math.floor(milliseconds / 86_400_000);
+  const hours = Math.floor((milliseconds % 86_400_000) / 3_600_000);
+  const minutes = Math.floor((milliseconds % 3_600_000) / 60_000);
+  const seconds = Math.floor((milliseconds % 60_000) / 1_000);
+  const parts = [[days, "d"], [hours, "h"], [minutes, "m"], [seconds, "s"]].filter(([amount]) => amount).slice(0, 2);
+  return `${sign}${parts.length ? parts.map(([amount, unit]) => `${amount}${unit}`).join(" ") : `${Math.round(milliseconds)} ms`}`;
+}
+
+function renderValue(field, value, error = "") {
+  if (error) return `<span class="calculation-error" title="${escapeAttr(error)}">Calculation unavailable</span>`;
+  if (isBlank(value)) return `<span class="empty-value">${field.type === "function" ? "Waiting for inputs" : "Add value"}</span>`;
+  const valueType = field.type === "function" ? field.resultType : field.type;
+  if (valueType === "checkbox") return `<span class="badge ${value ? "complete" : "incomplete"}">${value ? "Yes" : "No"}</span>`;
   if (["link", "linkList"].includes(field.type)) {
     const ids = Array.isArray(value) ? value : [value];
     return `<span class="value-links">${ids.map((id) => {
@@ -3662,7 +4703,8 @@ function renderValue(field, value) {
     }).join("")}</span>`;
   }
   if (Array.isArray(value)) return `<span class="value-tags">${value.map((entry) => `<span>${escapeHtml(entry)}</span>`).join("")}</span>`;
-  if (field.type === "number" && Number.isFinite(Number(value))) return Number(value).toLocaleString();
+  if (valueType === "duration") return `<span class="duration-value" title="${escapeAttr(`${Number(value).toLocaleString()} milliseconds`)}">${escapeHtml(formatDuration(value))}</span>`;
+  if (valueType === "number" && Number.isFinite(Number(value))) return Number(value).toLocaleString();
   return escapeHtml(value);
 }
 
@@ -3908,7 +4950,7 @@ function render({ focusHeading = false } = {}) {
     return;
   }
   if (route.kind === OBJECT_KINDS.WORKSPACE) {
-    ({ home: renderOverview, templates: renderTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, graph: renderGraph, files: renderFiles, history: renderHistory }[route.id] ?? renderOverview)();
+    ({ home: renderOverview, templates: renderTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, analytics: renderAnalytics, graph: renderGraph, files: renderFiles, history: renderHistory }[route.id] ?? renderOverview)();
   } else if (route.kind === OBJECT_KINDS.TEMPLATE) {
     const object = objectByKind(state, "template", route.id); object ? renderTemplateDetail(object) : renderNotFound();
   } else if (route.kind === OBJECT_KINDS.BASE) {
@@ -3917,6 +4959,8 @@ function render({ focusHeading = false } = {}) {
     const object = objectByKind(state, "field", route.id); object ? renderFieldDetail(object) : renderNotFound();
   } else if (route.kind === OBJECT_KINDS.INSTANCE) {
     const object = objectByKind(state, "instance", route.id); object ? renderInstanceDetail(object) : renderNotFound();
+  } else if (route.kind === OBJECT_KINDS.ANALYSIS) {
+    const object = objectByKind(state, "analysis", route.id); object ? renderAnalysisDetail(object) : renderNotFound();
   } else if (route.kind === OBJECT_KINDS.CONCEPT) {
     renderConcept(route.id);
   }
@@ -3944,14 +4988,127 @@ function openTemplateForm(template = null, parentId = "") {
     </form>`, { label: editing ? "Edit Template" : "Create Template" });
 }
 
+const FUNCTION_OPERATIONS = Object.freeze([
+  { value: "duration_between", label: "Duration between", resultType: "duration", arguments: ["Start", "End"], types: [["date", "datetime"], ["date", "datetime"]] },
+  { value: "date_add", label: "Add time to date", resultType: "datetime", arguments: ["Date", "Amount"], types: [["date", "datetime"], ["number"]], unit: true },
+  { value: "add", label: "Add", resultType: "number", arguments: ["First number", "Second number"], types: [["number"], ["number"]] },
+  { value: "subtract", label: "Subtract", resultType: "number", arguments: ["Starting number", "Number to subtract"], types: [["number"], ["number"]] },
+  { value: "multiply", label: "Multiply", resultType: "number", arguments: ["First number", "Second number"], types: [["number"], ["number"]] },
+  { value: "divide", label: "Divide", resultType: "number", arguments: ["Dividend", "Divisor"], types: [["number"], ["number"]] },
+  { value: "average", label: "Average", resultType: "number", arguments: ["First number", "Second number"], types: [["number"], ["number"]] },
+  { value: "min", label: "Minimum", resultType: "number", arguments: ["First number", "Second number"], types: [["number"], ["number"]] },
+  { value: "max", label: "Maximum", resultType: "number", arguments: ["First number", "Second number"], types: [["number"], ["number"]] },
+  { value: "concat", label: "Combine text", resultType: "text", arguments: ["First value", "Second value"], types: [[], []] },
+  { value: "count", label: "Count items", resultType: "number", arguments: ["List"], types: [["linkList", "textList", "numberList"]] },
+  { value: "equals", label: "Equals", resultType: "checkbox", arguments: ["First value", "Second value"], types: [[], []] },
+  { value: "greater_than", label: "Greater than", resultType: "checkbox", arguments: ["First value", "Second value"], types: [["number", "duration", "date", "datetime"], ["number", "duration", "date", "datetime"]] },
+  { value: "less_than", label: "Less than", resultType: "checkbox", arguments: ["First value", "Second value"], types: [["number", "duration", "date", "datetime"], ["number", "duration", "date", "datetime"]] },
+]);
+
+function calculatedFieldType(field) {
+  return field?.type === "function" ? field.resultType : field?.type;
+}
+
+function functionCandidateFields(field, attachTemplateId) {
+  const exclude = field?.id ?? "";
+  let candidates;
+  if (attachTemplateId) {
+    candidates = effectiveTemplateFields(state, attachTemplateId);
+  } else if (field) {
+    const usage = fieldUsage(state, field.id);
+    const contracts = usage.templates.map((template) => new Set(effectiveTemplateFields(state, template.id).map((entry) => entry.id)));
+    candidates = contracts.length
+      ? state.fields.filter((candidate) => contracts.every((contract) => contract.has(candidate.id)))
+      : state.fields;
+  } else {
+    candidates = state.fields;
+  }
+  return candidates.filter((candidate) => candidate.id !== exclude).map((candidate) => ({
+    value: candidate.id,
+    label: candidate.name,
+    detail: candidate.type === "function" ? `Function · ${fieldTypeLabel(candidate.resultType)}` : fieldTypeLabel(candidate.type),
+    calculationType: calculatedFieldType(candidate),
+  }));
+}
+
+function simpleFormulaState(field) {
+  const expression = field?.formula?.expression;
+  if (!expression || expression.kind !== "call") return { operation: "duration_between", arguments: [] };
+  const operation = FUNCTION_OPERATIONS.find((entry) => entry.value === expression.name);
+  const fieldArguments = Array.isArray(expression.args) ? expression.args.filter((argument) => argument?.kind === "field").map((argument) => argument.fieldId) : [];
+  const unit = operation?.unit && Array.isArray(expression.args)
+    ? expression.args.find((argument) => argument?.kind === "literal" && typeof argument.value === "string")?.value
+    : "days";
+  return {
+    operation: operation?.value ?? "duration_between",
+    arguments: fieldArguments,
+    unit,
+  };
+}
+
+function functionFormulaMarkup(field = null, attachTemplateId = "", selection = null) {
+  const saved = selection ?? simpleFormulaState(field);
+  const operation = FUNCTION_OPERATIONS.find((entry) => entry.value === saved.operation) ?? FUNCTION_OPERATIONS[0];
+  const candidates = functionCandidateFields(field, attachTemplateId);
+  const argumentFields = operation.arguments.map((label, index) => {
+    const allowed = operation.types[index] ?? [];
+    const items = candidates.filter((candidate) => !allowed.length || allowed.includes(candidate.calculationType));
+    return formField(label, searchablePicker({
+      name: `formulaArg${index}`,
+      items,
+      selected: saved.arguments[index] ?? "",
+      blankLabel: items.length ? "Choose a Field" : "No compatible Fields",
+      required: true,
+      searchLabel: `Search ${label} Fields`,
+    }), items.length ? "Choose a Field from the same Instance contract." : "Create or add a compatible Field to this Template first.");
+  }).join("");
+  const formulaArguments = saved.arguments.map((fieldId) => ({ kind: "field", fieldId })).filter((argument) => argument.fieldId);
+  if (operation.unit) formulaArguments.push({ kind: "literal", value: saved.unit ?? "days" });
+  const unitControl = operation.unit ? formField("Unit", searchablePicker({
+    name: "formulaUnit",
+    items: ["milliseconds", "seconds", "minutes", "hours", "days", "weeks"].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) })),
+    selected: saved.unit ?? "days",
+    blankLabel: null,
+    required: true,
+    searchLabel: "Search time units",
+  }), "The selected unit is applied to the Amount Field.") : "";
+  const formula = {
+    version: 1,
+    expression: { kind: "call", name: operation.value, args: formulaArguments },
+  };
+  const summary = formatFormula(formula, state.fields);
+  return `<section class="function-builder" data-function-builder>
+    <div class="function-builder-heading"><div><h3>Calculation</h3><p>Build a read-only value from Fields in the same Instance.</p></div><span class="calculated-badge">Calculated</span></div>
+    ${formField("Operation", searchablePicker({ name: "formulaOperation", items: FUNCTION_OPERATIONS, selected: operation.value, blankLabel: null, required: true, dataAttributes: "data-function-operation", searchLabel: "Search calculations" }))}
+    <div class="form-grid function-arguments">${argumentFields}${unitControl}</div>
+    <input type="hidden" name="resultType" value="${escapeAttr(operation.resultType)}">
+    <div class="function-result-preview"><span>Result</span><strong>${escapeHtml(fieldTypeLabel(operation.resultType))}</strong>${summary ? `<code>${escapeHtml(summary)}</code>` : ""}</div>
+  </section>`;
+}
+
+function updateFunctionFormulaControl(form, fieldType, selection = null) {
+  const wrapper = form.querySelector("[data-function-formula-field]");
+  if (!wrapper) return;
+  const isFunction = fieldType === "function";
+  wrapper.hidden = !isFunction;
+  if (!isFunction) {
+    wrapper.innerHTML = "";
+    return;
+  }
+  const field = state.fields.find((entry) => entry.id === form.dataset.id) ?? null;
+  wrapper.innerHTML = functionFormulaMarkup(field, form.dataset.attachTemplateId ?? "", selection);
+}
+
 function openFieldForm(field = null, attachTemplateId = "") {
   const editing = Boolean(field);
   const linkType = ["link", "linkList"].includes(field?.type);
+  const functionType = field?.type === "function";
   showModal(`${modalHeader(editing ? "Edit Field" : "Create Field", editing ? "One canonical edit will appear everywhere this Field is used." : "Define one reusable property for the Registry.")}
     <form class="modal-form" data-form="field" data-id="${escapeAttr(field?.id ?? "")}" data-attach-template-id="${escapeAttr(attachTemplateId)}">
       ${formField("Name", `<input name="name" value="${escapeAttr(field?.name ?? "")}" required autocomplete="off" autofocus>`, "Names remain globally synchronized by stable Field ID.")}
       <div class="form-grid">${formField("Field type", searchablePicker({ name: "fieldType", items: FIELD_TYPES, selected: field?.type ?? "text", blankLabel: null, required: true, dataAttributes: "data-field-type", searchLabel: "Search Field Types" }))}${formField("Role", searchablePicker({ name: "role", items: FIELD_ROLES, selected: field?.role ?? "ordinary", blankLabel: null, required: true, searchLabel: "Search Field Roles" }))}</div>
       <div data-link-target-field ${linkType ? "" : "hidden"}>${formField("Allowed target Template", searchablePicker({ name: "allowedTargetTemplateId", items: templatePickerItems(), selected: field?.allowedTargetTemplateId ?? "", blankLabel: "Choose a target Template", required: linkType, dataAttributes: "data-allowed-target-template", searchLabel: "Search Templates" }), "Only Instances governed by this Template or one of its descendants can be selected as values.")}</div>
+      <div data-function-formula-field ${functionType ? "" : "hidden"}>${functionType ? functionFormulaMarkup(field, attachTemplateId) : ""}</div>
       ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(field?.definition ?? "")}</textarea>`, "The definition governs meaning wherever the Field appears.")}
       <p class="form-note">An Instance is complete when every Field in its contract has a value. A contract with no Fields is already complete.</p>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
@@ -3973,6 +5130,78 @@ function updateFieldTargetControl(form, fieldType) {
     dataAttributes: "data-allowed-target-template",
     searchLabel: "Search Templates",
   }), "Only Instances governed by this Template or one of its descendants can be selected as values.");
+}
+
+function analysisFields(sourceTemplateId) {
+  if (!sourceTemplateId) return [];
+  return effectiveTemplateFields(state, sourceTemplateId).map((field) => ({
+    value: field.id,
+    label: field.name,
+    detail: field.type === "function" ? `Function · ${resultTypeLabel(field.resultType)}` : fieldTypeLabel(field.type),
+    calculationType: calculatedFieldType(field),
+  }));
+}
+
+function analysisFormSelection(analysis = null) {
+  const definition = normalizeAnalysisDefinition(analysis?.definition ?? {});
+  const measure = definition.measures[0];
+  return {
+    groupMode: definition.groupBy?.kind ?? "none",
+    groupFieldId: definition.groupBy?.fieldId ?? "",
+    measureOperation: measure?.operation ?? "count",
+    measureFieldId: measure?.fieldId ?? "",
+    chartType: definition.visualization.type ?? "auto",
+  };
+}
+
+function analysisFormSelectionFromForm(form) {
+  const data = new FormData(form);
+  return {
+    groupMode: String(data.get("groupMode") ?? "none"),
+    groupFieldId: String(data.get("groupFieldId") ?? ""),
+    measureOperation: String(data.get("measureOperation") ?? "count"),
+    measureFieldId: String(data.get("measureFieldId") ?? ""),
+    chartType: String(data.get("chartType") ?? "auto"),
+  };
+}
+
+function analysisDefinitionMarkup(sourceTemplateId, selection) {
+  const fields = analysisFields(sourceTemplateId);
+  const operation = ANALYSIS_MEASURE_OPERATIONS.find((entry) => entry.value === selection.measureOperation) ?? ANALYSIS_MEASURE_OPERATIONS[0];
+  const allowedMeasureTypes = ["sum", "average"].includes(operation.value) ? ["number", "duration"]
+    : ["earliest", "latest"].includes(operation.value) ? ["date", "datetime"]
+      : ["min", "max"].includes(operation.value) ? ["number", "duration", "date", "datetime"]
+        : [];
+  const measureFields = fields.filter((field) => !allowedMeasureTypes.length || allowedMeasureTypes.includes(field.calculationType));
+  const needsMeasureField = operation.value !== "count";
+  return `<section class="analysis-builder" data-analysis-builder>
+    <div class="analysis-builder-section"><div><h3>Group Instances</h3><p>Create one row and chart point per group.</p></div>${formField("Group by", searchablePicker({ name: "groupMode", items: [{ value: "none", label: "No grouping" }, { value: "template", label: "Exact Template" }, { value: "field", label: "A Field value" }], selected: selection.groupMode, blankLabel: null, required: true, dataAttributes: "data-analysis-group-mode", searchLabel: "Search grouping choices" }))}</div>
+    <div data-analysis-group-field ${selection.groupMode === "field" ? "" : "hidden"}>${selection.groupMode === "field" ? formField("Grouping Field", searchablePicker({ name: "groupFieldId", items: fields, selected: selection.groupFieldId, blankLabel: fields.length ? "Choose a Field" : "No Fields available", required: true, searchLabel: "Search Fields" }), "Each distinct value becomes a group. Blank values remain visible as their own group.") : ""}</div>
+    <div class="analysis-builder-section"><div><h3>Calculate</h3><p>Choose the aggregate shown for each group.</p></div><div class="form-grid">${formField("Operation", searchablePicker({ name: "measureOperation", items: ANALYSIS_MEASURE_OPERATIONS, selected: operation.value, blankLabel: null, required: true, dataAttributes: "data-analysis-measure-operation", searchLabel: "Search aggregate operations" }))}<div data-analysis-measure-field ${needsMeasureField ? "" : "hidden"}>${needsMeasureField ? formField("Value Field", searchablePicker({ name: "measureFieldId", items: measureFields, selected: selection.measureFieldId, blankLabel: measureFields.length ? "Choose a Field" : "No compatible Fields", required: true, searchLabel: "Search Fields" }), "This Field supplies the values used by the aggregate.") : ""}</div></div></div>
+    <div class="analysis-builder-section"><div><h3>Visualise</h3><p>The exact values always remain available in the table.</p></div>${formField("Chart", searchablePicker({ name: "chartType", items: [{ value: "auto", label: "Choose automatically" }, { value: "bar", label: "Bar chart" }, { value: "line", label: "Line chart" }, { value: "none", label: "Table only" }], selected: selection.chartType, blankLabel: null, required: true, searchLabel: "Search chart types" }))}</div>
+  </section>`;
+}
+
+function updateAnalysisDefinitionControls(form) {
+  const wrapper = form.querySelector("[data-analysis-definition]");
+  if (!wrapper) return;
+  const sourceTemplateId = String(new FormData(form).get("sourceTemplateId") ?? "");
+  wrapper.innerHTML = analysisDefinitionMarkup(sourceTemplateId, analysisFormSelectionFromForm(form));
+}
+
+function openAnalysisForm(analysis = null) {
+  if (!state.templates.length) return openTemplateForm();
+  const editing = Boolean(analysis);
+  const sourceTemplateId = analysis?.sourceTemplateId ?? state.templates[0]?.id ?? "";
+  const selection = analysisFormSelection(analysis);
+  showModal(`${modalHeader(editing ? "Edit Analysis" : "Create Analysis", editing ? "Update this saved aggregate view without changing its source records." : "Summarise a Template branch with a guided aggregate and chart.")}
+    <form class="modal-form analysis-form" data-form="analysis" data-id="${escapeAttr(analysis?.id ?? "")}">
+      ${formField("Name", `<input name="name" value="${escapeAttr(analysis?.name ?? "")}" required autocomplete="off" autofocus>`, "Use a clear name that describes the question this Analysis answers.")}
+      ${formField("Description", `<textarea name="description" rows="3" required>${escapeHtml(analysis?.description ?? "")}</textarea>`, "Explain how this result should be interpreted.")}
+      ${formField("Source Template", searchablePicker({ name: "sourceTemplateId", items: templatePickerItems(), selected: sourceTemplateId, blankLabel: "Choose a Template", required: true, dataAttributes: "data-analysis-source", searchLabel: "Search Templates" }), "The Analysis includes Instances of this Template and every descendant Template.")}
+      <div data-analysis-definition>${analysisDefinitionMarkup(sourceTemplateId, selection)}</div>
+      <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
+    </form>`, { label: editing ? "Edit Analysis" : "Create Analysis", wide: true });
 }
 
 function openMoveFieldIntroductionForm(fieldId, fromTemplateId) {
@@ -4055,6 +5284,10 @@ function openValueForm(instanceId, fieldId) {
   const field = state.fields.find((entry) => entry.id === fieldId);
   const value = instanceValue(state, instanceId, fieldId);
   if (!field) return;
+  if (field.type === "function") {
+    toast("Function Fields are calculated automatically from their input Fields.", "warning");
+    return;
+  }
   let control = "";
   let canSave = true;
   let hint = "Every Field contributes to automatic Instance completion.";
@@ -4131,11 +5364,12 @@ function renameOperation(kind, id, name) {
   if (kind === "template") return { kind: "updateTemplate", templateId: id, name };
   if (kind === "field") return { kind: "updateField", fieldId: id, name };
   if (kind === "instance") return { kind: "updateInstance", instanceId: id, name };
+  if (kind === "analysis") return { kind: "updateAnalysis", analysisId: id, name };
   throw new WorkspaceError("This object cannot be renamed.");
 }
 
 function normalisePreview(value, operation) {
-  let local = { title: "Apply change", summary: "Review this governed operation.", destructive: operation.kind.startsWith("delete") || operation.kind === "removeTemplateField", impact: { templates: 0, fields: 0, instances: 0, populatedValues: 0, incomingLinks: 0 } };
+  let local = { title: "Apply change", summary: "Review this governed operation.", destructive: operation.kind.startsWith("delete") || operation.kind === "removeTemplateField", impact: { templates: 0, fields: 0, instances: 0, analyses: 0, populatedValues: 0, incomingLinks: 0 } };
   try { local = previewLocalOperation(state, operation); } catch { /* The repository preview supplies authoritative blockers. */ }
   if (!value || typeof value !== "object") return local;
   const impact = value.counts ?? value.impact ?? {};
@@ -4151,6 +5385,7 @@ function normalisePreview(value, operation) {
       templates: Number(impact.templates ?? impact.templateCount ?? local.impact.templates ?? 0),
       fields: Number(impact.fields ?? impact.fieldCount ?? local.impact.fields ?? 0),
       instances: Number(impact.instances ?? impact.instanceCount ?? local.impact.instances ?? 0),
+      analyses: Number(impact.analyses ?? impact.analysisCount ?? local.impact.analyses ?? 0),
       populatedValues: Number(impact.values ?? impact.populatedValues ?? impact.valueCount ?? local.impact.populatedValues ?? 0),
       incomingLinks: Number(impact.incomingLinks ?? impact.incomingLinkCount ?? local.impact.incomingLinks ?? 0),
     },
@@ -4170,7 +5405,7 @@ async function reviewOperation(operation, options = {}) {
     }
     const preview = normalisePreview(raw, operation);
     pendingCommit = preview.allowed ? { operation, options } : null;
-    showModal(`${modalHeader(preview.title, preview.summary)}<div class="impact-review"><div class="impact-grid"><div><strong>${preview.impact.templates}</strong><span>Templates</span></div><div><strong>${preview.impact.fields}</strong><span>Fields</span></div><div><strong>${preview.impact.instances}</strong><span>Instances</span></div><div><strong>${preview.impact.populatedValues}</strong><span>Values</span></div><div><strong>${preview.impact.incomingLinks}</strong><span>Incoming links</span></div></div>${preview.affected.length ? `<div class="affected-list"><span>Affected objects</span>${preview.affected.map((entry) => { const kind = String(entry.kind ?? entry.objectKind ?? "").toLowerCase(); const object = objectByKind(state, kind, entry.id); return object ? semanticName(kind, object) : `<span class="affected-chip">${escapeHtml(entry.name ?? entry.id ?? "Object")}</span>`; }).join("")}</div>` : ""}${preview.warnings.length ? `<div class="warning-list">${preview.warnings.map((warning) => `<p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? JSON.stringify(warning))}</p>`).join("")}</div>` : ""}${preview.blockers.length ? `<div class="blocker-list"><strong>This change is blocked</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? JSON.stringify(blocker))}</p>`).join("")}</div>` : ""}<p class="transaction-note">${preview.allowed ? `The change will commit atomically at workspace revision ${state.workspace.revision}. If any validation fails, nothing is written.` : "Nothing can be committed until every blocker is resolved."}</p></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">${preview.allowed ? "Cancel" : "Close"}</button>${preview.allowed ? `<button class="button ${preview.destructive ? "danger" : "primary"}" type="button" data-action="commit-operation">${preview.destructive ? "Confirm change" : "Apply change"}</button>` : ""}</div>`, { label: preview.title });
+    showModal(`${modalHeader(preview.title, preview.summary)}<div class="impact-review"><div class="impact-grid"><div><strong>${preview.impact.templates}</strong><span>Templates</span></div><div><strong>${preview.impact.fields}</strong><span>Fields</span></div><div><strong>${preview.impact.instances}</strong><span>Instances</span></div><div><strong>${preview.impact.analyses}</strong><span>Analyses</span></div><div><strong>${preview.impact.populatedValues}</strong><span>Values</span></div><div><strong>${preview.impact.incomingLinks}</strong><span>Incoming links</span></div></div>${preview.affected.length ? `<div class="affected-list"><span>Affected objects</span>${preview.affected.map((entry) => { const kind = String(entry.kind ?? entry.objectKind ?? "").toLowerCase(); const object = objectByKind(state, kind, entry.id); return object ? semanticName(kind, object) : `<span class="affected-chip">${escapeHtml(entry.name ?? entry.id ?? "Object")}</span>`; }).join("")}</div>` : ""}${preview.warnings.length ? `<div class="warning-list">${preview.warnings.map((warning) => `<p>! ${escapeHtml(typeof warning === "string" ? warning : warning.message ?? JSON.stringify(warning))}</p>`).join("")}</div>` : ""}${preview.blockers.length ? `<div class="blocker-list"><strong>This change is blocked</strong>${preview.blockers.map((blocker) => `<p>${escapeHtml(typeof blocker === "string" ? blocker : blocker.message ?? JSON.stringify(blocker))}</p>`).join("")}</div>` : ""}<p class="transaction-note">${preview.allowed ? `The change will commit atomically at workspace revision ${state.workspace.revision}. If any validation fails, nothing is written.` : "Nothing can be committed until every blocker is resolved."}</p></div><div class="modal-actions"><button class="button" type="button" data-action="close-modal">${preview.allowed ? "Cancel" : "Close"}</button>${preview.allowed ? `<button class="button ${preview.destructive ? "danger" : "primary"}" type="button" data-action="commit-operation">${preview.destructive ? "Confirm change" : "Apply change"}</button>` : ""}</div>`, { label: preview.title });
   } catch (error) {
     toast(error.message ?? String(error), "error");
   } finally {
@@ -4313,6 +5548,26 @@ function operationFromForm(form) {
     const attachTemplateId = form.dataset.attachTemplateId;
     const fieldType = String(data.get("fieldType") ?? "text");
     const linkType = ["link", "linkList"].includes(fieldType);
+    if (fieldType === "function") {
+      const operationName = String(data.get("formulaOperation") ?? "");
+      const formulaOperation = FUNCTION_OPERATIONS.find((entry) => entry.value === operationName);
+      if (!formulaOperation) throw new WorkspaceError("Choose a calculation for this Function Field.");
+      const args = formulaOperation.arguments.map((_label, index) => String(data.get(`formulaArg${index}`) ?? "")).filter(Boolean);
+      if (args.length !== formulaOperation.arguments.length) throw new WorkspaceError("Choose every Field required by this calculation.");
+      const formulaArgs = args.map((fieldId) => ({ kind: "field", fieldId }));
+      if (formulaOperation.unit) formulaArgs.push({ kind: "literal", value: String(data.get("formulaUnit") ?? "days") });
+      return {
+        kind: existing ? "updateFunctionField" : "createFunctionField",
+        ...(existing ? { fieldId: existing } : {}),
+        name: String(data.get("name") ?? "").trim(),
+        resultType: String(data.get("resultType") ?? formulaOperation.resultType),
+        formula: { version: 1, expression: { kind: "call", name: formulaOperation.value, args: formulaArgs } },
+        role: String(data.get("role") ?? "ordinary"),
+        definition: String(data.get("definition") ?? "").trim(),
+        required: true,
+        ...(!existing && attachTemplateId ? { templateId: attachTemplateId } : {}),
+      };
+    }
     return {
       kind: existing ? "updateField" : "createField",
       ...(existing ? { fieldId: existing } : {}),
@@ -4340,6 +5595,29 @@ function operationFromForm(form) {
       ...(enteredName ? { name: enteredName } : {}),
       templateId: String(data.get("templateId") ?? ""),
       notes: String(data.get("notes") ?? ""),
+    };
+  }
+  if (form.dataset.form === "analysis") {
+    const existing = form.dataset.id;
+    const groupMode = String(data.get("groupMode") ?? "none");
+    const measureOperation = String(data.get("measureOperation") ?? "count");
+    const measureFieldId = String(data.get("measureFieldId") ?? "");
+    const measureField = state.fields.find((entry) => entry.id === measureFieldId);
+    const measureOperationLabel = ANALYSIS_MEASURE_OPERATIONS.find((entry) => entry.value === measureOperation)?.label ?? "Value";
+    const definition = normalizeAnalysisDefinition({
+      version: 1,
+      filters: [],
+      groupBy: groupMode === "template" ? { kind: "template" } : groupMode === "field" ? { kind: "field", fieldId: String(data.get("groupFieldId") ?? "") } : null,
+      measures: [{ id: "measure-primary", label: measureField ? `${measureOperationLabel} of ${measureField.name}` : measureOperationLabel, operation: measureOperation, fieldId: measureFieldId }],
+      visualization: { type: String(data.get("chartType") ?? "auto"), measureId: "measure-primary" },
+    });
+    return {
+      kind: existing ? "updateAnalysis" : "createAnalysis",
+      ...(existing ? { analysisId: existing } : {}),
+      name: String(data.get("name") ?? "").trim(),
+      description: String(data.get("description") ?? "").trim(),
+      sourceTemplateId: String(data.get("sourceTemplateId") ?? ""),
+      definition,
     };
   }
   if (form.dataset.form === "add-field") return { kind: "addTemplateField", templateId: form.dataset.templateId, fieldId: String(data.get("fieldId") ?? "") };
@@ -4387,7 +5665,7 @@ async function handleForm(form) {
     return attachInboxFilesToInstance(fileIds, form.dataset.instanceId);
   }
   const operation = operationFromForm(form);
-  if (!operation.name && ["createTemplate", "updateTemplate", "createField", "updateField"].includes(operation.kind)) throw new WorkspaceError("A name is required.");
+  if (!operation.name && ["createTemplate", "updateTemplate", "createField", "updateField", "createFunctionField", "updateFunctionField", "createAnalysis", "updateAnalysis"].includes(operation.kind)) throw new WorkspaceError("A name is required.");
   if (!operation.name && operation.kind === "createInstance") {
     const root = operation.templateId ? templateLineage(state, operation.templateId)[0] : null;
     if (root?.namingConvention !== "generated") throw new WorkspaceError("A name is required for this Template branch.");
@@ -4408,9 +5686,12 @@ async function handleForm(form) {
     after: operation.kind === "createTemplate" ? (nextState) => {
       const object = nextState.templates.find((entry) => entry.name === createdName);
       if (object) window.location.hash = routeHash("template", object.id);
-    } : operation.kind === "createField" && !operation.templateId ? (nextState) => {
+    } : ["createField", "createFunctionField"].includes(operation.kind) && !operation.templateId ? (nextState) => {
       const object = nextState.fields.find((entry) => entry.name === createdName);
       if (object) window.location.hash = routeHash("field", object.id);
+    } : operation.kind === "createAnalysis" ? (nextState) => {
+      const object = nextState.analyses.find((entry) => entry.name === createdName);
+      if (object) window.location.hash = routeHash("analysis", object.id);
     } : operation.kind === "createInstance" ? async (nextState) => {
       const object = nextState.instances.find((entry) => createdName ? entry.name === createdName : !existingInstanceIds.has(entry.id));
       if (!object) return;
@@ -4554,11 +5835,14 @@ async function handleAction(target) {
   if (action === "add-field-to-template") return openAddFieldForm(id);
   if (action === "create-instance") return openInstanceForm(null, id);
   if (action === "edit-instance") return openInstanceForm(state.instances.find((entry) => entry.id === id));
+  if (action === "create-analysis") return openAnalysisForm();
+  if (action === "edit-analysis") return openAnalysisForm(state.analyses.find((entry) => entry.id === id));
   if (action === "edit-value") return openValueForm(target.dataset.instanceId, id);
   if (action === "toggle-tree") { expandedTemplates.has(id) ? expandedTemplates.delete(id) : expandedTemplates.add(id); renderTree(); return; }
   if (action === "delete-template") return reviewOperation({ kind: "deleteTemplate", templateId: id }, { success: "Template deleted.", after: () => { window.location.hash = "#/templates"; } });
   if (action === "delete-field") return reviewOperation({ kind: "deleteField", fieldId: id }, { success: "Field deleted.", after: () => { window.location.hash = "#/fields"; } });
   if (action === "delete-instance") return reviewOperation({ kind: "deleteInstance", instanceId: id }, { success: "Instance deleted.", after: () => { window.location.hash = "#/instances"; } });
+  if (action === "delete-analysis") return reviewOperation({ kind: "deleteAnalysis", analysisId: id }, { success: "Analysis deleted.", after: () => { window.location.hash = "#/analytics"; } });
   if (action === "remove-field-from-template") return reviewOperation({ kind: "removeTemplateField", templateId: target.dataset.templateId, fieldId: id }, { success: "Field removed from Template." });
   if (action === "move-field") return reviewOperation({ kind: "reorderTemplateField", templateId: target.dataset.templateId, fieldId: id, position: Number(target.dataset.position) }, { success: "Field order updated." });
   if (action === "clear-value") {
@@ -4647,7 +5931,18 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("change", (event) => {
-  if (event.target.matches("[data-field-type]")) updateFieldTargetControl(event.target.closest("form"), event.target.value);
+  if (event.target.matches("[data-field-type]")) {
+    const form = event.target.closest("form");
+    updateFieldTargetControl(form, event.target.value);
+    updateFunctionFormulaControl(form, event.target.value);
+  }
+  if (event.target.matches("[data-function-operation]")) {
+    const form = event.target.closest("form");
+    updateFunctionFormulaControl(form, "function", { operation: event.target.value, arguments: [] });
+  }
+  if (event.target.matches("[data-analysis-source], [data-analysis-group-mode], [data-analysis-measure-operation]")) {
+    updateAnalysisDefinitionControls(event.target.closest("form"));
+  }
   if (event.target.matches("[data-template-parent]")) {
     const field = event.target.closest("form").querySelector("[data-naming-field]");
     field.hidden = Boolean(event.target.value);
@@ -4662,6 +5957,7 @@ document.querySelector("[data-skip-link]")?.addEventListener("click", (event) =>
 });
 document.querySelector("#workspace-switcher").addEventListener("click", openWorkspaceManager);
 document.querySelector("#new-root-template").addEventListener("click", () => openTemplateForm());
+treeDisclosureButton?.addEventListener("click", toggleAllTemplateBranches);
 document.querySelector("#navigate-back").addEventListener("click", () => window.history.back());
 document.querySelector("#navigate-forward").addEventListener("click", () => window.history.forward());
 document.querySelector("#appearance-button").addEventListener("click", openAppearance);

@@ -1,3 +1,14 @@
+import {
+  analysisFieldDependencies,
+  evaluateFunctionFields,
+  formulaDependencies,
+  normalizeAnalysis,
+  normalizeFormula,
+  normalizeFunctionResultType,
+  validateAnalysis,
+  validateFunctionFieldDefinitions,
+} from "./calculations.js";
+
 export const FIELD_TYPES = Object.freeze([
   { value: "text", label: "Text" },
   { value: "number", label: "Number" },
@@ -8,6 +19,7 @@ export const FIELD_TYPES = Object.freeze([
   { value: "linkList", label: "List of links" },
   { value: "textList", label: "List of text" },
   { value: "numberList", label: "List of numbers" },
+  { value: "function", label: "Function" },
 ]);
 
 export const FIELD_ROLES = Object.freeze([
@@ -84,6 +96,8 @@ export function emptyWorkspaceState(overrides = {}) {
     attachments: [],
     inboxFiles: [],
     sources: [],
+    analyses: [],
+    calculationErrors: [],
     history: [],
     ...collectionOverrides,
     workspace: {
@@ -111,6 +125,7 @@ function normaliseFieldType(type) {
     checkbox: "checkbox",
     date: "date",
     datetime: "datetime",
+    function: "function",
     link: "link",
     linklist: "linkList",
     listoflinks: "linkList",
@@ -143,23 +158,37 @@ export function normalizeWorkspaceState(input) {
     updatedAt: text(template.updatedAt ?? template.updated_at),
   })).filter((entry) => entry.id && entry.name);
 
-  const fields = array(root.fields).map((field) => ({
-    id: text(field.id),
-    name: text(field.name),
-    definition: text(field.definition ?? field.description),
-    type: normaliseFieldType(field.fieldType ?? field.type ?? field.field_type),
-    role: normaliseRole(field.role),
-    required: bool(field.required),
-    allowedTargetTemplateId: text(
-      field.allowedTargetTemplateId
-      ?? field.allowed_target_template_id
-      ?? field.targetTemplateId
-      ?? field.target_template_id,
-    ),
-    introducerTemplateId: text(field.introducerTemplateId ?? field.introducer_template_id ?? field.originTemplateId),
-    createdAt: text(field.createdAt ?? field.created_at),
-    updatedAt: text(field.updatedAt ?? field.updated_at),
-  })).filter((entry) => entry.id && entry.name);
+  const fields = array(root.fields).map((field) => {
+    const type = normaliseFieldType(field.fieldType ?? field.type ?? field.field_type);
+    const resultType = type === "function"
+      ? normalizeFunctionResultType(field.functionResultType ?? field.function_result_type ?? field.resultType ?? field.result_type, "number")
+      : type;
+    return {
+      id: text(field.id),
+      name: text(field.name),
+      definition: text(field.definition ?? field.description),
+      type,
+      resultType,
+      formula: type === "function"
+        ? normalizeFormula(field.formula ?? field.formulaJson ?? field.formula_json)
+        : null,
+      displayFormat: text(
+        field.displayFormat ?? field.display_format,
+        type === "function" && resultType === "duration" ? "duration" : "",
+      ),
+      role: normaliseRole(field.role),
+      required: bool(field.required),
+      allowedTargetTemplateId: text(
+        field.allowedTargetTemplateId
+        ?? field.allowed_target_template_id
+        ?? field.targetTemplateId
+        ?? field.target_template_id,
+      ),
+      introducerTemplateId: text(field.introducerTemplateId ?? field.introducer_template_id ?? field.originTemplateId),
+      createdAt: text(field.createdAt ?? field.created_at),
+      updatedAt: text(field.updatedAt ?? field.updated_at),
+    };
+  }).filter((entry) => entry.id && entry.name);
 
   const declaredAssignments = array(root.templateFields ?? root.template_fields).map((link, index) => ({
     templateId: text(link.templateId ?? link.template_id),
@@ -201,7 +230,12 @@ export function normalizeWorkspaceState(input) {
       instanceId: text(entry.instanceId ?? entry.instance_id),
       fieldId: text(entry.fieldId ?? entry.field_id),
       value: clone(entry.value ?? entry.valueJson ?? entry.value_json ?? null),
+      derived: bool(entry.derived),
+      resultType: text(entry.resultType ?? entry.result_type),
+      error: text(entry.error),
+      errorCode: text(entry.errorCode ?? entry.error_code),
     }))
+    .filter((entry) => !entry.derived)
     .filter((entry, index, all) => entry.instanceId && entry.fieldId && all.findIndex((candidate) => candidate.instanceId === entry.instanceId && candidate.fieldId === entry.fieldId) === index);
 
   const sources = array(root.sources).map((source) => ({
@@ -248,7 +282,11 @@ export function normalizeWorkspaceState(input) {
     createdAt: text(entry.createdAt ?? entry.created_at),
   }));
 
-  return emptyWorkspaceState({
+  const analyses = array(root.analyses ?? root.analytics)
+    .map(normalizeAnalysis)
+    .filter(Boolean);
+
+  const normalized = emptyWorkspaceState({
     workspace: {
       id: text(rawWorkspace.id, "workspace-local"),
       name: text(rawWorkspace.name, "Clade"),
@@ -266,8 +304,14 @@ export function normalizeWorkspaceState(input) {
     attachments,
     inboxFiles,
     sources,
+    analyses,
     history,
   });
+  const calculated = evaluateFunctionFields(normalized);
+  normalized.values.push(...calculated.values);
+  normalized.calculationErrors = calculated.errors;
+  for (const instance of normalized.instances) instance.completed = instanceContractComplete(normalized, instance);
+  return normalized;
 }
 
 export const fieldTypeLabel = (type) => FIELD_TYPES.find((entry) => entry.value === type)?.label ?? type;
@@ -281,6 +325,7 @@ export const indexWorkspace = (state) => ({
   attachments: new Map(state.attachments.map((entry) => [entry.id, entry])),
   inboxFiles: new Map(state.inboxFiles.map((entry) => [entry.id, entry])),
   sources: new Map(state.sources.map((entry) => [entry.id, entry])),
+  analyses: new Map(state.analyses.map((entry) => [entry.id, entry])),
 });
 
 export function templateLineage(state, templateId) {
@@ -354,17 +399,29 @@ export function fieldUsage(state, fieldId) {
   const directIds = new Set(state.templateFields.filter((entry) => entry.fieldId === fieldId).map((entry) => entry.templateId));
   const inheritedIds = new Set();
   for (const templateId of directIds) for (const id of templateDescendantIds(state, templateId)) inheritedIds.add(id);
-  const populatedIds = new Set(state.values.filter((entry) => entry.fieldId === fieldId).map((entry) => entry.instanceId));
+  const populatedIds = new Set(state.values
+    .filter((entry) => entry.fieldId === fieldId && !entry.error && !isBlankFieldValue(entry.value))
+    .map((entry) => entry.instanceId));
   return {
     directTemplates: state.templates.filter((entry) => directIds.has(entry.id)),
     templates: state.templates.filter((entry) => inheritedIds.has(entry.id)),
     instances: state.instances.filter((entry) => inheritedIds.has(entry.templateId)),
     populatedInstances: state.instances.filter((entry) => populatedIds.has(entry.id)),
+    dependentFunctions: state.fields.filter((entry) => entry.type === "function" && formulaDependencies(entry.formula).includes(fieldId)),
+    analyses: state.analyses.filter((entry) => analysisFieldDependencies(entry).includes(fieldId)),
   };
 }
 
 export function instanceValue(state, instanceId, fieldId) {
   return state.values.find((entry) => entry.instanceId === instanceId && entry.fieldId === fieldId)?.value ?? null;
+}
+
+export function instanceValueRecord(state, instanceId, fieldId) {
+  return state.values.find((entry) => entry.instanceId === instanceId && entry.fieldId === fieldId) ?? null;
+}
+
+export function instanceCalculationError(state, instanceId, fieldId) {
+  return instanceValueRecord(state, instanceId, fieldId)?.error ?? "";
 }
 
 export function isBlankFieldValue(value) {
@@ -381,7 +438,8 @@ export function instanceContractComplete(state, instanceOrId) {
     : instanceOrId;
   if (!instance) return false;
   const fields = effectiveTemplateFields(state, instance.templateId);
-  return fields.every((field) => !isBlankFieldValue(instanceValue(state, instance.id, field.id)));
+  return fields.every((field) => !isBlankFieldValue(instanceValue(state, instance.id, field.id))
+    && !instanceCalculationError(state, instance.id, field.id));
 }
 
 export function baseScope(state, templateId) {
@@ -548,12 +606,13 @@ export function searchWorkspace(state, query) {
     ...state.templates.map((entry) => ({ ...entry, kind: "template", score: rank(entry.name, entry.definition) })),
     ...state.fields.map((entry) => ({ ...entry, kind: "field", score: rank(entry.name, entry.definition) })),
     ...state.instances.map((entry) => ({ ...entry, kind: "instance", score: rank(entry.name, entry.notes) })),
+    ...state.analyses.map((entry) => ({ ...entry, kind: "analysis", score: rank(entry.name, entry.description) })),
   ].filter((entry) => entry.score < 99)
     .sort((left, right) => left.score - right.score || left.name.localeCompare(right.name)).slice(0, 60);
 }
 
 export function objectByKind(state, kind, id) {
-  const collection = { template: state.templates, field: state.fields, instance: state.instances, attachment: state.attachments, source: state.sources }[kind];
+  const collection = { template: state.templates, field: state.fields, instance: state.instances, attachment: state.attachments, source: state.sources, analysis: state.analyses }[kind];
   return collection?.find((entry) => entry.id === id) ?? null;
 }
 
@@ -565,6 +624,9 @@ function newId(prefix) {
 /** Browser preview only. The desktop always commits through the SQLite repository. */
 export function applyLocalOperation(inputState, operation) {
   const next = clone(normalizeWorkspaceState(inputState));
+  const completionBefore = new Map(next.instances.map((instance) => [instance.id, instance.completed]));
+  next.values = next.values.filter((entry) => !entry.derived);
+  next.calculationErrors = [];
   const now = new Date().toISOString();
   const op = operation ?? {};
   const unique = (collection, name, exceptId = "") => {
@@ -609,31 +671,61 @@ export function applyLocalOperation(inputState, operation) {
     case "deleteTemplate": {
       const entry = next.templates.find((item) => item.id === op.templateId); if (!entry) throw new WorkspaceError("Template not found.");
       if (next.templates.some((item) => item.parentId === entry.id) || next.instances.some((item) => item.templateId === entry.id)) throw new WorkspaceError("This Template still has descendants or Instances.");
+      if (next.analyses.some((analysis) => analysis.sourceTemplateId === entry.id)) throw new WorkspaceError("This Template is still used as an Analysis source.");
       next.templates = next.templates.filter((item) => item.id !== entry.id); next.templateFields = next.templateFields.filter((item) => item.templateId !== entry.id);
       objectKind = "template"; objectId = entry.id; summary = `Deleted Template “${entry.name}”.`; break;
     }
+    case "createFunctionField":
     case "createField": {
       const value = name(); unique(next.fields, value); objectKind = "field"; objectId = op.id || newId("field");
       if (op.templateId && !next.templates.some((entry) => entry.id === op.templateId)) throw new WorkspaceError("Template not found.");
-      const type = normaliseFieldType(op.fieldType ?? op.type);
+      const type = op.kind === "createFunctionField" ? "function" : normaliseFieldType(op.fieldType ?? op.type);
       const allowedTargetTemplateId = ["link", "linkList"].includes(type)
         ? text(op.allowedTargetTemplateId ?? op.allowed_target_template_id)
         : "";
       if (["link", "linkList"].includes(type) && !next.templates.some((entry) => entry.id === allowedTargetTemplateId)) {
         throw new WorkspaceError("Link Fields require an allowed target Template.");
       }
-      next.fields.push({ id: objectId, name: value, definition: text(op.definition), type, role: normaliseRole(op.role), required: Boolean(op.required), allowedTargetTemplateId, createdAt: now, updatedAt: now });
+      const resultType = type === "function" ? normalizeFunctionResultType(op.functionResultType ?? op.function_result_type ?? op.resultType ?? op.result_type, "number") : type;
+      next.fields.push({
+        id: objectId,
+        name: value,
+        definition: text(op.definition),
+        type,
+        resultType,
+        formula: type === "function" ? normalizeFormula(op.formula ?? op.formulaJson ?? op.formula_json) : null,
+        displayFormat: text(op.displayFormat ?? op.display_format, type === "function" && resultType === "duration" ? "duration" : ""),
+        role: normaliseRole(op.role),
+        required: Boolean(op.required),
+        allowedTargetTemplateId,
+        createdAt: now,
+        updatedAt: now,
+      });
       if (op.templateId) next.templateFields.push({ templateId: op.templateId, fieldId: objectId, position: Number(op.position ?? next.templateFields.filter((entry) => entry.templateId === op.templateId).length), required: Boolean(op.required), originTemplateId: op.templateId });
       summary = `Created Field “${value}”.`; break;
     }
+    case "updateFunctionField":
     case "updateField": {
       const entry = next.fields.find((item) => item.id === op.fieldId); if (!entry) throw new WorkspaceError("Field not found.");
       if (op.name !== undefined) { const value = name(); unique(next.fields, value, entry.id); entry.name = value; }
       if (op.definition !== undefined) entry.definition = text(op.definition);
-      if (op.fieldType !== undefined || op.type !== undefined) entry.type = normaliseFieldType(op.fieldType ?? op.type);
+      if (op.kind === "updateFunctionField") entry.type = "function";
+      else if (op.fieldType !== undefined || op.type !== undefined) entry.type = normaliseFieldType(op.fieldType ?? op.type);
       if (op.role !== undefined) entry.role = normaliseRole(op.role);
       if (op.required !== undefined) entry.required = Boolean(op.required);
-      if (["link", "linkList"].includes(entry.type)) {
+      if (entry.type === "function") {
+        entry.resultType = normalizeFunctionResultType(op.functionResultType ?? op.function_result_type ?? op.resultType ?? op.result_type ?? entry.resultType, "number");
+        if (op.formula !== undefined || op.formulaJson !== undefined || op.formula_json !== undefined) {
+          entry.formula = normalizeFormula(op.formula ?? op.formulaJson ?? op.formula_json);
+        }
+        if (op.displayFormat !== undefined || op.display_format !== undefined) entry.displayFormat = text(op.displayFormat ?? op.display_format);
+        if (!entry.displayFormat && entry.resultType === "duration") entry.displayFormat = "duration";
+        entry.allowedTargetTemplateId = "";
+        next.values = next.values.filter((record) => record.fieldId !== entry.id);
+      } else if (["link", "linkList"].includes(entry.type)) {
+        entry.resultType = entry.type;
+        entry.formula = null;
+        entry.displayFormat = "";
         if (op.allowedTargetTemplateId !== undefined || op.allowed_target_template_id !== undefined) {
           entry.allowedTargetTemplateId = text(op.allowedTargetTemplateId ?? op.allowed_target_template_id);
         }
@@ -647,6 +739,9 @@ export function applyLocalOperation(inputState, operation) {
           }
         }
       } else {
+        entry.resultType = entry.type;
+        entry.formula = null;
+        entry.displayFormat = "";
         entry.allowedTargetTemplateId = "";
       }
       entry.updatedAt = now; objectKind = "field"; objectId = entry.id; summary = `Updated Field “${entry.name}” everywhere.`; break;
@@ -732,6 +827,7 @@ export function applyLocalOperation(inputState, operation) {
       const source = next.instances.find((entry) => entry.id === op.instanceId);
       const field = next.fields.find((entry) => entry.id === op.fieldId);
       if (!source || !field) throw new WorkspaceError("Instance or Field not found.");
+      if (field.type === "function") throw new WorkspaceError("Function Fields are calculated and cannot be edited directly.");
       if (!effectiveTemplateFields(next, source.templateId).some((entry) => entry.id === field.id)) {
         throw new WorkspaceError("This Field is not part of the Instance's effective Template contract.");
       }
@@ -746,6 +842,8 @@ export function applyLocalOperation(inputState, operation) {
       objectKind = "instance"; objectId = op.instanceId; summary = "Updated an Instance value."; break;
     }
     case "clearInstanceValue": {
+      const field = next.fields.find((entry) => entry.id === op.fieldId);
+      if (field?.type === "function") throw new WorkspaceError("Function Fields are calculated and cannot be edited directly.");
       next.values = next.values.filter((entry) => !(entry.instanceId === op.instanceId && entry.fieldId === op.fieldId)); objectKind = "instance"; objectId = op.instanceId; summary = "Cleared an Instance value."; break;
     }
     case "deleteInstance": {
@@ -753,18 +851,57 @@ export function applyLocalOperation(inputState, operation) {
       next.instances = next.instances.filter((item) => item.id !== entry.id); next.values = next.values.filter((item) => item.instanceId !== entry.id); next.sources = next.sources.filter((item) => item.instanceId !== entry.id);
       objectKind = "instance"; objectId = entry.id; summary = `Deleted Instance “${entry.name}”.`; break;
     }
+    case "createAnalysis": {
+      const value = name(); unique(next.analyses, value); objectKind = "analysis"; objectId = op.id || newId("analysis");
+      const candidate = normalizeAnalysis({
+        id: objectId,
+        name: value,
+        description: text(op.description ?? op.definition),
+        sourceTemplateId: text(op.sourceTemplateId ?? op.source_template_id ?? op.templateId),
+        definition: op.configuration ?? op.analysisDefinition ?? op.definitionJson ?? op.definition_json ?? op.analysis ?? op.definition,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (!candidate) throw new WorkspaceError("An Analysis requires a source Template and definition.");
+      next.analyses.push(candidate);
+      summary = `Created Analysis “${value}”.`; break;
+    }
+    case "updateAnalysis": {
+      const entry = next.analyses.find((item) => item.id === op.analysisId); if (!entry) throw new WorkspaceError("Analysis not found.");
+      const updatedName = op.name === undefined ? entry.name : name();
+      unique(next.analyses, updatedName, entry.id);
+      const candidate = normalizeAnalysis({
+        ...entry,
+        name: updatedName,
+        description: op.description === undefined ? entry.description : text(op.description),
+        sourceTemplateId: text(op.sourceTemplateId ?? op.source_template_id ?? op.templateId, entry.sourceTemplateId),
+        definition: op.configuration ?? op.analysisDefinition ?? op.definitionJson ?? op.definition_json ?? op.definition ?? entry.definition,
+        updatedAt: now,
+      });
+      if (!candidate) throw new WorkspaceError("An Analysis requires a source Template and definition.");
+      Object.assign(entry, candidate);
+      objectKind = "analysis"; objectId = entry.id; summary = `Updated Analysis “${entry.name}”.`; break;
+    }
+    case "deleteAnalysis": {
+      const entry = next.analyses.find((item) => item.id === op.analysisId); if (!entry) throw new WorkspaceError("Analysis not found.");
+      next.analyses = next.analyses.filter((item) => item.id !== entry.id);
+      objectKind = "analysis"; objectId = entry.id; summary = `Deleted Analysis “${entry.name}”.`; break;
+    }
     default: throw new WorkspaceError(`Unsupported operation: ${op.kind || "unknown"}.`);
   }
-  for (const instance of next.instances) {
-    const completed = instanceContractComplete(next, instance);
-    if (instance.completed !== completed) {
-      instance.completed = completed;
-      instance.updatedAt = now;
-    }
+  const functionValidation = validateFunctionFieldDefinitions(next);
+  if (!functionValidation.valid) throw new WorkspaceError(functionValidation.errors[0].message);
+  for (const analysis of next.analyses) {
+    const validation = validateAnalysis(next, analysis);
+    if (!validation.valid) throw new WorkspaceError(validation.errors[0]);
   }
   next.workspace.revision += 1;
   next.history.unshift({ id: newId("history"), action: op.kind, summary, objectKind, objectId, createdAt: now });
-  return normalizeWorkspaceState(next);
+  const materialized = normalizeWorkspaceState(next);
+  for (const instance of materialized.instances) {
+    if (completionBefore.get(instance.id) !== instance.completed) instance.updatedAt = now;
+  }
+  return materialized;
 }
 
 export function previewLocalOperation(state, operation) {
@@ -776,14 +913,23 @@ export function previewLocalOperation(state, operation) {
     title: {
       renameWorkspace: "Rename workspace",
       createTemplate: "Create Template", updateTemplate: "Edit Template", deleteTemplate: "Delete Template",
-      createField: "Create Field", updateField: "Edit Field everywhere", deleteField: "Delete Field",
+      createField: "Create Field", createFunctionField: "Create Function Field",
+      updateField: "Edit Field everywhere", updateFunctionField: "Edit Function Field everywhere", deleteField: "Delete Field",
       addTemplateField: "Add Field to Template", removeTemplateField: "Remove Field from Template",
       moveFieldIntroduction: "Move Field introduction",
       createInstance: "Create Instance", updateInstance: "Edit Instance", deleteInstance: "Delete Instance",
       reclassifyInstance: "Reclassify Instance", setInstanceValue: "Update value", clearInstanceValue: "Clear value",
+      createAnalysis: "Create Analysis", updateAnalysis: "Edit Analysis", deleteAnalysis: "Delete Analysis",
     }[operation.kind] ?? "Apply change",
     summary: next.history[0]?.summary ?? "Apply this change.",
-    impact: { templates: usage?.templates.length ?? descendants, fields: operation?.fieldId || operation?.kind === "createField" ? 1 : 0, instances: usage?.instances.length ?? (operation?.instanceId ? 1 : 0), populatedValues: usage?.populatedInstances.length ?? 0, incomingLinks: 0 },
+    impact: {
+      templates: usage?.templates.length ?? descendants,
+      fields: operation?.fieldId || ["createField", "createFunctionField"].includes(operation?.kind) ? 1 : 0,
+      instances: usage?.instances.length ?? (operation?.instanceId ? 1 : 0),
+      populatedValues: usage?.populatedInstances.length ?? 0,
+      analyses: usage?.analyses.length ?? (operation?.analysisId || operation?.kind === "createAnalysis" ? 1 : 0),
+      incomingLinks: 0,
+    },
     destructive: operation.kind.startsWith("delete") || operation.kind === "removeTemplateField",
     operation,
   };

@@ -57,7 +57,7 @@ test("Base cells preserve link rendering and expose a stable-ID value editor", a
   const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
   assert.match(app, /function baseValueCell\(instance, field\)/);
   assert.match(app, /data-action="edit-value" data-id="\$\{escapeAttr\(field\.id\)\}" data-instance-id="\$\{escapeAttr\(instance\.id\)\}"/);
-  assert.match(app, /base-value-content">\$\{renderValue\(field, value\)\}/);
+  assert.match(app, /base-value-content">\$\{renderValue\(field, record\?\.value \?\? null, record\?\.error\)\}/);
 });
 
 test("modal focus is trapped and restored to its invoking control", async () => {

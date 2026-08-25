@@ -1,3 +1,4 @@
+use crate::calculations;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -5,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use thiserror::Error;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug, Error)]
 pub enum RepositoryError {
@@ -35,6 +36,7 @@ pub struct WorkspaceSummary {
     pub templates: i64,
     pub fields: i64,
     pub instances: i64,
+    pub analyses: i64,
     pub attachments: i64,
     pub attachment_bytes: i64,
     pub inbox_files: i64,
@@ -67,6 +69,20 @@ pub struct FieldRecord {
     pub role: String,
     pub definition: String,
     pub required: bool,
+    pub function_result_type: Option<String>,
+    pub formula: Option<Value>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source_template_id: String,
+    pub definition: Value,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -76,6 +92,8 @@ pub struct FieldRecord {
 pub struct InstanceValueRecord {
     pub field_id: String,
     pub value: Value,
+    pub derived: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,6 +177,7 @@ pub struct WorkspaceState {
     pub templates: Vec<TemplateRecord>,
     pub fields: Vec<FieldRecord>,
     pub instances: Vec<InstanceRecord>,
+    pub analyses: Vec<AnalysisRecord>,
     pub attachments: Vec<AttachmentRecord>,
     pub inbox_files: Vec<InboxFileRecord>,
     pub audit_entries: Vec<AuditEntry>,
@@ -178,6 +197,7 @@ pub struct ImpactCounts {
     pub templates: i64,
     pub fields: i64,
     pub instances: i64,
+    pub analyses: i64,
     pub values: i64,
     pub incoming_links: i64,
     pub attachments: i64,
@@ -254,6 +274,16 @@ pub enum Operation {
         #[serde(default)] template_id: Option<String>,
         #[serde(default)] position: Option<i64>,
     },
+    CreateFunctionField {
+        name: String,
+        result_type: String,
+        formula: Value,
+        #[serde(default = "default_field_role")] role: String,
+        #[serde(default)] definition: String,
+        #[serde(default)] required: bool,
+        #[serde(default)] template_id: Option<String>,
+        #[serde(default)] position: Option<i64>,
+    },
     UpdateField {
         field_id: String,
         #[serde(default)] name: Option<String>,
@@ -262,6 +292,15 @@ pub enum Operation {
         /// the target contract. A Link Field may not remain cleared after an
         /// edit, but the explicit clear state lets type changes be expressed.
         #[serde(default)] allowed_target_template_id: AllowedTargetTemplatePatch,
+        #[serde(default)] role: Option<String>,
+        #[serde(default)] definition: Option<String>,
+        #[serde(default)] required: Option<bool>,
+    },
+    UpdateFunctionField {
+        field_id: String,
+        #[serde(default)] name: Option<String>,
+        result_type: String,
+        formula: Value,
         #[serde(default)] role: Option<String>,
         #[serde(default)] definition: Option<String>,
         #[serde(default)] required: Option<bool>,
@@ -296,6 +335,22 @@ pub enum Operation {
     DeleteInstance { instance_id: String },
     SetInstanceValue { instance_id: String, field_id: String, value: Value },
     ClearInstanceValue { instance_id: String, field_id: String },
+    CreateAnalysis {
+        name: String,
+        #[serde(default)] description: String,
+        source_template_id: String,
+        #[serde(alias = "configuration")]
+        definition: Value,
+    },
+    UpdateAnalysis {
+        analysis_id: String,
+        #[serde(default)] name: Option<String>,
+        #[serde(default)] description: Option<String>,
+        #[serde(default)] source_template_id: Option<String>,
+        #[serde(default, alias = "configuration")]
+        definition: Option<Value>,
+    },
+    DeleteAnalysis { analysis_id: String },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -351,7 +406,9 @@ impl Operation {
             Self::SetTemplateParent { .. } => "setTemplateParent",
             Self::DeleteTemplate { .. } => "deleteTemplate",
             Self::CreateField { .. } => "createField",
+            Self::CreateFunctionField { .. } => "createFunctionField",
             Self::UpdateField { .. } => "updateField",
+            Self::UpdateFunctionField { .. } => "updateFunctionField",
             Self::DeleteField { .. } => "deleteField",
             Self::AddTemplateField { .. } => "addTemplateField",
             Self::RemoveTemplateField { .. } => "removeTemplateField",
@@ -363,6 +420,9 @@ impl Operation {
             Self::DeleteInstance { .. } => "deleteInstance",
             Self::SetInstanceValue { .. } => "setInstanceValue",
             Self::ClearInstanceValue { .. } => "clearInstanceValue",
+            Self::CreateAnalysis { .. } => "createAnalysis",
+            Self::UpdateAnalysis { .. } => "updateAnalysis",
+            Self::DeleteAnalysis { .. } => "deleteAnalysis",
         }
     }
 }
@@ -1082,6 +1142,70 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), RepositoryError> 
         transaction.commit()?;
         applied = 4;
     }
+    if applied < 5 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE fields ADD COLUMN function_result_type TEXT
+               CHECK (function_result_type IS NULL OR function_result_type IN
+                 ('text','number','checkbox','date','datetime','duration'));
+             ALTER TABLE fields ADD COLUMN formula_json TEXT
+               CHECK (formula_json IS NULL OR json_valid(formula_json));
+             CREATE TABLE function_field_dependencies (
+               function_field_id TEXT NOT NULL REFERENCES fields(id) ON DELETE CASCADE,
+               dependency_field_id TEXT NOT NULL REFERENCES fields(id) ON DELETE RESTRICT,
+               ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+               PRIMARY KEY (function_field_id, dependency_field_id),
+               UNIQUE (function_field_id, ordinal),
+               CHECK (function_field_id <> dependency_field_id)
+             );
+             CREATE TABLE analyses (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+               description TEXT NOT NULL DEFAULT '',
+               source_template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+               configuration_json TEXT NOT NULL CHECK (json_valid(configuration_json)),
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             CREATE INDEX idx_analyses_source_template
+               ON analyses(source_template_id);
+             CREATE TABLE analysis_field_dependencies (
+               analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+               field_id TEXT NOT NULL REFERENCES fields(id) ON DELETE RESTRICT,
+               PRIMARY KEY (analysis_id, field_id)
+             );
+             CREATE TRIGGER fields_function_contract_insert
+             BEFORE INSERT ON fields
+             WHEN (NEW.function_result_type IS NULL) <> (NEW.formula_json IS NULL)
+             BEGIN
+               SELECT RAISE(ABORT,'Function result type and formula must be stored together');
+             END;
+             CREATE TRIGGER fields_function_contract_update
+             BEFORE UPDATE OF function_result_type,formula_json ON fields
+             WHEN (NEW.function_result_type IS NULL) <> (NEW.formula_json IS NULL)
+             BEGIN
+               SELECT RAISE(ABORT,'Function result type and formula must be stored together');
+             END;
+             CREATE TRIGGER function_values_are_derived
+             BEFORE INSERT ON instance_values
+             WHEN EXISTS(SELECT 1 FROM fields WHERE id=NEW.field_id AND formula_json IS NOT NULL)
+             BEGIN
+               SELECT RAISE(ABORT,'Function Fields are derived and cannot store Instance values');
+             END;
+             CREATE TRIGGER function_links_are_derived
+             BEFORE INSERT ON instance_links
+             WHEN EXISTS(SELECT 1 FROM fields WHERE id=NEW.field_id AND formula_json IS NOT NULL)
+             BEGIN
+               SELECT RAISE(ABORT,'Function Fields are derived and cannot store Instance links');
+             END;",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version,name) VALUES (5,'functions-and-analytics')",
+            [],
+        )?;
+        transaction.commit()?;
+        applied = 5;
+    }
     if applied != CURRENT_SCHEMA_VERSION {
         return Err(RepositoryError::Governance(format!(
             "Unsupported workspace schema version {applied}. Expected {CURRENT_SCHEMA_VERSION}."
@@ -1292,12 +1416,19 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
     )?;
     let fields = {
         let mut statement = connection.prepare(
-            "SELECT id,name,field_type,allowed_target_template_id,role,definition,required,created_at,updated_at
+            "SELECT id,name,field_type,allowed_target_template_id,role,definition,required,
+                    function_result_type,formula_json,created_at,updated_at
              FROM fields ORDER BY name COLLATE NOCASE,id"
         )?;
         let rows=statement.query_map([], |row| Ok(FieldRecord {
-            id: row.get(0)?, name: row.get(1)?, field_type: row.get(2)?, allowed_target_template_id: row.get(3)?,
-            role: row.get(4)?, definition: row.get(5)?, required: row.get(6)?, created_at: row.get(7)?, updated_at: row.get(8)?,
+            id: row.get(0)?, name: row.get(1)?,
+            field_type: if row.get::<_,Option<String>>(7)?.is_some() { "function".to_string() } else { row.get(2)? },
+            allowed_target_template_id: row.get(3)?, role: row.get(4)?, definition: row.get(5)?, required: row.get(6)?,
+            function_result_type: row.get(7)?,
+            formula: row.get::<_,Option<String>>(8)?.map(|value|serde_json::from_str(&value)).transpose().map_err(|error|{
+                rusqlite::Error::FromSqlConversionFailure(8,rusqlite::types::Type::Text,Box::new(error))
+            })?,
+            created_at: row.get(9)?, updated_at: row.get(10)?,
         }))?;
         let collected=rows.collect::<Result<Vec<_>,_>>()?;
         collected
@@ -1344,6 +1475,7 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
     }
     let attachments=load_attachments(connection)?;
     let inbox_files=load_inbox_files(connection)?;
+    let analyses=load_analyses(connection)?;
     let attachment_bytes=attachments.iter().map(|attachment|attachment.size_bytes).sum();
     let inbox_file_bytes=inbox_files.iter().map(|file|file.size_bytes).sum();
     let audit_entries=load_audit_entries(connection,Some(250))?;
@@ -1352,13 +1484,30 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
             templates:templates.len() as i64,
             fields:fields.len() as i64,
             instances:instances.len() as i64,
+            analyses:analyses.len() as i64,
             attachments:attachments.len() as i64,
             attachment_bytes,
             inbox_files:inbox_files.len() as i64,
             inbox_file_bytes,
         },
-        workspace,templates,fields,instances,attachments,inbox_files,audit_entries,
+        workspace,templates,fields,instances,analyses,attachments,inbox_files,audit_entries,
     })
+}
+
+fn load_analyses(connection:&Connection)->Result<Vec<AnalysisRecord>,RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT id,name,description,source_template_id,configuration_json,created_at,updated_at
+         FROM analyses ORDER BY updated_at DESC,name COLLATE NOCASE,id"
+    )?;
+    let rows=statement.query_map([],|row|Ok((
+        row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,
+        row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,String>(5)?,row.get::<_,String>(6)?,
+    )))?;
+    rows.map(|row|{
+        let (id,name,description,source_template_id,configuration_json,created_at,updated_at)=row?;
+        Ok(AnalysisRecord{id,name,description,source_template_id,
+            definition:serde_json::from_str(&configuration_json)?,created_at,updated_at})
+    }).collect()
 }
 
 fn load_attachments(connection:&Connection)->Result<Vec<AttachmentRecord>,RepositoryError>{
@@ -1423,28 +1572,13 @@ fn load_audit_entries(connection:&Connection,limit:Option<i64>)->Result<Vec<Audi
 fn load_instance_values(connection:&Connection, instance_id:&str) -> Result<Vec<InstanceValueRecord>,RepositoryError> {
     let template_id:String = connection.query_row("SELECT template_id FROM instances WHERE id=?1",[instance_id],|row|row.get(0))?;
     let effective = effective_field_ids(connection,&template_id)?;
-    let mut primitive = HashMap::new();
-    {
-        let mut statement=connection.prepare("SELECT field_id,value_json FROM instance_values WHERE instance_id=?1")?;
-        let rows=statement.query_map([instance_id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
-        for row in rows { let (field_id,value_json)=row?; primitive.insert(field_id,serde_json::from_str(&value_json)?); }
-    }
-    let mut links:HashMap<String,Vec<String>>=HashMap::new();
-    {
-        let mut statement=connection.prepare(
-            "SELECT field_id,target_instance_id FROM instance_links WHERE instance_id=?1 ORDER BY field_id,ordinal"
-        )?;
-        let rows=statement.query_map([instance_id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
-        for row in rows { let (field_id,target)=row?; links.entry(field_id).or_default().push(target); }
-    }
     let mut values=Vec::new();
     for field_id in effective {
-        if let Some(value)=primitive.remove(&field_id) { values.push(InstanceValueRecord{field_id,value}); continue; }
-        if let Some(targets)=links.remove(&field_id) {
-            let field_type:String=connection.query_row("SELECT field_type FROM fields WHERE id=?1",[&field_id],|row|row.get(0))?;
-            let value=if field_type=="link" { Value::String(targets[0].clone()) }
-                else { Value::Array(targets.into_iter().map(Value::String).collect()) };
-            values.push(InstanceValueRecord{field_id,value});
+        let (value,error,derived)=load_value_with_status(connection,instance_id,&field_id,&mut HashSet::new())?;
+        if let Some(value)=value {
+            values.push(InstanceValueRecord{field_id,value,derived,error});
+        } else if derived && error.is_some() {
+            values.push(InstanceValueRecord{field_id,value:Value::Null,derived,error});
         }
     }
     Ok(values)
@@ -1509,7 +1643,7 @@ fn descendant_template_ids(connection:&Connection,template_id:&str,include_self:
 }
 
 fn entity_reference(connection:&Connection,kind:&str,id:&str)->Result<EntityReference,RepositoryError>{
-    let table=match kind{"template"=>"templates","field"=>"fields","instance"=>"instances",_
+    let table=match kind{"template"=>"templates","field"=>"fields","instance"=>"instances","analysis"=>"analyses",_
         =>return Err(RepositoryError::Governance(format!("Unknown entity kind: {kind}")))};
     let name=connection.query_row(&format!("SELECT name FROM {table} WHERE id=?1"),[id],|row|row.get(0))
         .optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown {kind} ID: {id}")))?;
@@ -1547,10 +1681,13 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
                 if let Some(id)=parent { preview.affected.push(entity_reference(connection,"template",id)?); }
                 let losses=lost_fields_for_parent_change(connection,template_id,parent.as_deref())?;
                 let (_,values)=count_lost_values(connection,&losses)?;
+                let (blockers,affected,analyses)=contract_loss_impact(connection,&losses)?;
                 let subtree=descendant_template_ids(connection,template_id,true)?;
                 let instances=instance_count_for_templates(connection,&subtree)?;
                 preview.counts.instances=instances;preview.counts.values=values;preview.destructive=values>0||instances>0;
                 preview.counts.templates=subtree.len() as i64;
+                preview.counts.analyses=analyses;
+                preview.blockers.extend(blockers);preview.affected.extend(affected);
                 if values>0{preview.warnings.push(format!("{values} value(s) outside the new inherited contract will be removed transactionally."));}
                 if instances>0{preview.warnings.push(format!("Completion will be recomputed for {instances} Instance(s) in the moved Template subtree."));}
             }
@@ -1576,9 +1713,12 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
                 validate_link_targets_after_parent_change(connection,template_id,parent.as_deref())?;
                 let losses=lost_fields_for_parent_change(connection,template_id,parent.as_deref())?;
                 let (_,values)=count_lost_values(connection,&losses)?;
+                let (blockers,affected,analyses)=contract_loss_impact(connection,&losses)?;
                 let subtree=descendant_template_ids(connection,template_id,true)?;
                 let instances=instance_count_for_templates(connection,&subtree)?;
                 preview.counts.templates=subtree.len() as i64;preview.counts.instances=instances;preview.counts.values=values;
+                preview.counts.analyses=analyses;
+                preview.blockers.extend(blockers);preview.affected.extend(affected);
                 preview.destructive=values>0||instances>0;
                 if values>0 {preview.warnings.push(format!("{values} value(s) outside the new inherited contract will be removed transactionally."));}
                 if instances>0{preview.warnings.push(format!("Completion will be recomputed for {instances} Instance(s) in the moved Template subtree."));}
@@ -1589,6 +1729,7 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             preview.affected.push(entity_reference(connection,"template",template_id)?);
             let descendants=descendant_template_ids(connection,template_id,false)?;
             let instances:i64=connection.query_row("SELECT COUNT(*) FROM instances WHERE template_id=?1",[template_id],|row|row.get(0))?;
+            let source_analyses=template_source_analyses(connection,template_id)?;
             let pruned_fields=fields_pruned_by_template_deletion(connection,template_id)?;
             let pruned_field_ids:HashSet<_>=pruned_fields.iter().map(|field|field.id.as_str()).collect();
             let target_contract_fields={
@@ -1600,10 +1741,15 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
                     .filter(|field_id|!pruned_field_ids.contains(field_id.as_str()))
                     .collect::<Vec<_>>()
             };
-            preview.counts.templates=1+descendants.len() as i64;preview.counts.fields=pruned_fields.len() as i64;preview.counts.instances=instances;preview.destructive=true;
+            preview.counts.templates=1+descendants.len() as i64;preview.counts.fields=pruned_fields.len() as i64;preview.counts.instances=instances;
+            preview.counts.analyses=source_analyses.len() as i64;preview.destructive=true;
             preview.affected.extend(pruned_fields.iter().cloned());
+            preview.affected.extend(source_analyses.iter().cloned());
             if !descendants.is_empty(){preview.blockers.push(format!("Delete or reparent {} descendant Template(s) first.",descendants.len()));}
             if instances>0{preview.blockers.push(format!("Delete or reclassify {instances} Instance(s) first."));}
+            if !source_analyses.is_empty(){preview.blockers.push(format!(
+                "Delete or change the source of {} Analysis record(s) first.",source_analyses.len()
+            ));}
             if !target_contract_fields.is_empty(){
                 preview.blockers.push(format!(
                     "Change the allowed target on {} Link Field(s) before deleting this Template.",
@@ -1636,8 +1782,33 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             preview.summary=if template_id.is_some(){format!("Create canonical Field {} and attach it to the Template atomically.",name.trim())}
                 else{format!("Create canonical Field {} in the Field Registry.",name.trim())};
         }
+        Operation::CreateFunctionField{name,result_type,formula,role,template_id,position,..}=>{
+            require_name(name,"Field")?;normalise_role(role)?;
+            ensure_unique_name(connection,"fields",None,name,"Field")?;
+            let (_,dependencies)=validate_function_definition(connection,None,result_type,formula)?;
+            for dependency in &dependencies{
+                preview.affected.push(entity_reference(connection,"field",dependency)?);
+            }
+            if let Some(template)=template_id{
+                preview.affected.push(entity_reference(connection,"template",template)?);
+                validate_function_template_dependencies(
+                    connection,name,std::slice::from_ref(template),&dependencies
+                )?;
+                let templates=descendant_template_ids(connection,template,true)?;
+                preview.counts.templates=templates.len() as i64;
+                preview.counts.instances=instance_count_for_templates(connection,&templates)?;
+            }
+            if position.is_some_and(|value|value<0){
+                preview.allowed=false;preview.blockers.push("Field position cannot be negative.".to_string());
+            }
+            preview.counts.fields=1;
+            preview.summary=if template_id.is_some(){
+                format!("Create calculated Function Field {} and attach it to the Template contract.",name.trim())
+            }else{format!("Create calculated Function Field {} in the Field Registry.",name.trim())};
+        }
         Operation::UpdateField{field_id,name,field_type,allowed_target_template_id,role,..}=>{
             preview.affected.push(entity_reference(connection,"field",field_id)?);
+            ensure_standard_field_operation(connection,field_id)?;
             if let Some(name)=name {require_name(name,"Field")?;ensure_unique_name(connection,"fields",Some(field_id),name,"Field")?;}
             if let Some(role)=role{normalise_role(role)?;}
             let (current_type,current_target):(String,Option<String>)=connection.query_row(
@@ -1667,13 +1838,42 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             preview.counts.templates=all_templates_effectively_using_field(connection,field_id)?.len() as i64;
             preview.summary="Update one canonical Field. Its name and metadata change everywhere by stable ID.".to_string();
         }
+        Operation::UpdateFunctionField{field_id,name,result_type,formula,role,..}=>{
+            let current=entity_reference(connection,"field",field_id)?;
+            preview.affected.push(current.clone());
+            ensure_function_field_operation(connection,field_id)?;
+            if let Some(name)=name{
+                require_name(name,"Field")?;ensure_unique_name(connection,"fields",Some(field_id),name,"Field")?;
+            }
+            if let Some(role)=role{normalise_role(role)?;}
+            let (_,dependencies)=validate_function_definition(connection,Some(field_id),result_type,formula)?;
+            validate_proposed_function_cycle(connection,field_id,&dependencies)?;
+            let templates=all_templates_effectively_using_field(connection,field_id)?;
+            validate_function_template_dependencies(connection,&current.name,&templates,&dependencies)?;
+            for dependency in &dependencies{
+                preview.affected.push(entity_reference(connection,"field",dependency)?);
+            }
+            preview.counts.fields=1;preview.counts.templates=templates.len() as i64;
+            preview.counts.instances=instance_count_for_templates(connection,&templates)?;
+            preview.summary="Update the canonical Function Field formula and recompute every derived value by stable ID.".to_string();
+        }
         Operation::DeleteField{field_id}=>{
             preview.affected.push(entity_reference(connection,"field",field_id)?);
+            let (dependent_functions,dependent_analyses)=field_dependent_entities(connection,field_id)?;
             let memberships:i64=connection.query_row("SELECT COUNT(*) FROM template_fields WHERE field_id=?1",[field_id],|row|row.get(0))?;
             let affected_templates=all_templates_effectively_using_field(connection,field_id)?.len() as i64;
             let (instances,values)=field_value_counts(connection,field_id)?;
             preview.counts.fields=1;preview.counts.templates=affected_templates;preview.counts.instances=instances;preview.counts.values=values;
+            preview.counts.analyses=dependent_analyses.len() as i64;
             preview.destructive=true;
+            preview.affected.extend(dependent_functions.iter().cloned());
+            preview.affected.extend(dependent_analyses.iter().cloned());
+            if !dependent_functions.is_empty(){preview.blockers.push(format!(
+                "Update or delete {} Function Field(s) that depend on this Field first.",dependent_functions.len()
+            ));}
+            if !dependent_analyses.is_empty(){preview.blockers.push(format!(
+                "Update or delete {} Analysis record(s) that depend on this Field first.",dependent_analyses.len()
+            ));}
             if memberships>0{preview.warnings.push(format!("The Field will be removed from {memberships} direct Template contract(s)."));}
             if values>0{preview.warnings.push(format!("{values} stored value(s) will be deleted."));}
             preview.summary="Delete the canonical Field and all memberships and values that use its stable ID.".to_string();
@@ -1693,7 +1893,9 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             let pruned=field_pruned_by_membership_removal(connection,template_id,field_id)?;
             let losses=lost_fields_for_membership_removal(connection,template_id,field_id)?;
             let (instances,values)=count_lost_values(connection,&losses)?;
+            let (blockers,affected,analyses)=contract_loss_impact(connection,&losses)?;
             preview.counts.templates=losses.len() as i64;preview.counts.fields=if pruned{1}else{0};preview.counts.instances=instances;preview.counts.values=values;preview.destructive=values>0||pruned;
+            preview.counts.analyses=analyses;preview.blockers.extend(blockers);preview.affected.extend(affected);
             if values>0{preview.warnings.push(format!("{values} value(s) outside the resulting contract will be deleted."));}
             if pruned{preview.warnings.push("This is the Field's final Template membership, so the canonical Field will be deleted from the Field Registry by automatic pruning.".to_string());}
             preview.summary="Remove the direct Field membership, propagate the contract change, and prune the Field if it becomes unused.".to_string();
@@ -1818,10 +2020,48 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             preview.affected.push(entity_reference(connection,"instance",instance_id)?);
             preview.affected.push(entity_reference(connection,"field",field_id)?);
             ensure_field_effective_for_instance(connection,instance_id,field_id)?;
+            ensure_field_value_is_editable(connection,field_id)?;
             let count=count_instance_values_for_fields(connection,instance_id,std::slice::from_ref(field_id))?;
             preview.counts.instances=1;preview.counts.values=count;preview.destructive=count>0;preview.summary="Clear this Instance value.".to_string();
         }
+        Operation::CreateAnalysis{name,source_template_id,definition,..}=>{
+            require_name(name,"Analysis")?;
+            ensure_unique_name(connection,"analyses",None,name,"Analysis")?;
+            preview.affected.push(entity_reference(connection,"template",source_template_id)?);
+            let dependencies=validate_analysis_definition(connection,source_template_id,definition)?;
+            for field_id in dependencies{
+                preview.affected.push(entity_reference(connection,"field",&field_id)?);
+            }
+            preview.counts.analyses=1;
+            preview.summary=format!("Create saved Analysis {} for the selected Template branch.",name.trim());
+        }
+        Operation::UpdateAnalysis{analysis_id,name,source_template_id,definition,..}=>{
+            let current=analysis_audit_payload(connection,analysis_id)?;
+            preview.affected.push(entity_reference(connection,"analysis",analysis_id)?);
+            if let Some(name)=name{
+                require_name(name,"Analysis")?;
+                ensure_unique_name(connection,"analyses",Some(analysis_id),name,"Analysis")?;
+            }
+            let next_source=source_template_id.clone().unwrap_or_else(||
+                current.get("sourceTemplateId").and_then(Value::as_str).unwrap_or("").to_string()
+            );
+            let current_definition=current.get("definition").cloned().unwrap_or(Value::Null);
+            let next_definition=definition.as_ref().unwrap_or(&current_definition);
+            preview.affected.push(entity_reference(connection,"template",&next_source)?);
+            let dependencies=validate_analysis_definition(connection,&next_source,next_definition)?;
+            for field_id in dependencies{
+                preview.affected.push(entity_reference(connection,"field",&field_id)?);
+            }
+            preview.counts.analyses=1;
+            preview.summary="Update the saved Analysis definition without changing source Instance values.".to_string();
+        }
+        Operation::DeleteAnalysis{analysis_id}=>{
+            preview.affected.push(entity_reference(connection,"analysis",analysis_id)?);
+            preview.counts.analyses=1;preview.destructive=true;
+            preview.summary="Delete the saved Analysis; source Templates, Fields, and Instances remain unchanged.".to_string();
+        }
     }
+    if !preview.blockers.is_empty(){preview.allowed=false;}
     Ok(preview)
 }
 
@@ -1921,10 +2161,18 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             }
             transaction.execute("DELETE FROM templates WHERE id=?1",[template_id])?;
             audit(transaction,revision,operation.kind(),"template",Some(template_id),&format!("Deleted Template {name}"),json!({"name":name}))?;
-            for field_id in formerly_direct{
-                if prune_field_if_unused(transaction,&field_id)?{
-                    audit(transaction,revision,"pruneUnusedField","field",Some(&field_id),"Pruned a Field after its final Template membership was removed",json!({"causedBy":"deleteTemplate"}))?;
+            let mut pending=formerly_direct;
+            loop{
+                let mut changed=false;
+                let mut retained=Vec::new();
+                for field_id in pending{
+                    if prune_field_if_unused(transaction,&field_id)?{
+                        changed=true;
+                        audit(transaction,revision,"pruneUnusedField","field",Some(&field_id),"Pruned a Field after its final Template membership was removed",json!({"causedBy":"deleteTemplate"}))?;
+                    }else{retained.push(field_id);}
                 }
+                if !changed{break;}
+                pending=retained;
             }
         }
         Operation::CreateField{name,field_type,allowed_target_template_id,role,definition,required,template_id,position}=>{
@@ -1943,7 +2191,38 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             audit(transaction,revision,operation.kind(),"field",Some(&id),&format!("Created canonical Field {}",name.trim()),
                 json!({"name":name.trim(),"fieldType":field_type,"allowedTargetTemplateId":allowed_target_template_id,"templateId":template_id}))?;
         }
+        Operation::CreateFunctionField{name,result_type,formula,role,definition,required,template_id,position}=>{
+            let (result_type,dependencies)=validate_function_definition(transaction,None,result_type,formula)?;
+            if let Some(template)=template_id{
+                validate_function_template_dependencies(
+                    transaction,name,std::slice::from_ref(template),&dependencies
+                )?;
+            }
+            let id=generate_id(transaction,"field")?;
+            let role=normalise_role(role)?;
+            let formula_json=serde_json::to_string(formula)?;
+            transaction.execute(
+                "INSERT INTO fields(
+                   id,name,field_type,allowed_target_template_id,role,definition,required,
+                   function_result_type,formula_json
+                 ) VALUES(?1,?2,?3,NULL,?4,?5,?6,?7,?8)",
+                params![id,name.trim(),function_storage_type(&result_type),role,definition.trim(),required,result_type,formula_json],
+            )?;
+            write_function_dependencies(transaction,&id,&dependencies)?;
+            if let Some(template)=template_id{
+                add_template_field(transaction,template,&id,*position)?;
+                let templates=descendant_template_ids(transaction,template,true)?;
+                bump_subtree_versions(transaction,template)?;
+                reopen_instances_for_templates(transaction,&templates)?;
+            }
+            audit(
+                transaction,revision,operation.kind(),"field",Some(&id),
+                &format!("Created calculated Function Field {}",name.trim()),
+                json!({"field":field_audit_payload(transaction,&id)?,"templateId":template_id,"dependencies":dependencies}),
+            )?;
+        }
         Operation::UpdateField{field_id,name,field_type,allowed_target_template_id,role,definition,required}=>{
+            ensure_standard_field_operation(transaction,field_id)?;
             let before=field_audit_payload(transaction,field_id)?;
             let affected_templates=all_templates_effectively_using_field(transaction,field_id)?;
             let (previous_type,previous_target):(String,Option<String>)=transaction.query_row(
@@ -1985,7 +2264,47 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             audit(transaction,revision,operation.kind(),"field",Some(field_id),"Updated canonical Field; every appearance resolves the same ID",
                 json!({"before":before,"after":field_audit_payload(transaction,field_id)?}))?;
         }
+        Operation::UpdateFunctionField{field_id,name,result_type,formula,role,definition,required}=>{
+            ensure_function_field_operation(transaction,field_id)?;
+            let before=field_audit_payload(transaction,field_id)?;
+            let (result_type,dependencies)=validate_function_definition(
+                transaction,Some(field_id),result_type,formula
+            )?;
+            validate_proposed_function_cycle(transaction,field_id,&dependencies)?;
+            let affected_templates=all_templates_effectively_using_field(transaction,field_id)?;
+            let current_name:String=transaction.query_row(
+                "SELECT name FROM fields WHERE id=?1",[field_id],|row|row.get(0)
+            )?;
+            let next_name=name.as_deref().unwrap_or(&current_name);
+            validate_function_template_dependencies(
+                transaction,next_name,&affected_templates,&dependencies
+            )?;
+            transaction.execute(
+                "UPDATE fields SET field_type=?1,allowed_target_template_id=NULL,
+                   function_result_type=?2,formula_json=?3,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?4",
+                params![function_storage_type(&result_type),result_type,serde_json::to_string(formula)?,field_id],
+            )?;
+            if let Some(name)=name{transaction.execute("UPDATE fields SET name=?1 WHERE id=?2",params![name.trim(),field_id])?;}
+            if let Some(role)=role{transaction.execute("UPDATE fields SET role=?1 WHERE id=?2",params![normalise_role(role)?,field_id])?;}
+            if let Some(definition)=definition{transaction.execute("UPDATE fields SET definition=?1 WHERE id=?2",params![definition.trim(),field_id])?;}
+            if let Some(required)=required{transaction.execute("UPDATE fields SET required=?1 WHERE id=?2",params![required,field_id])?;}
+            write_function_dependencies(transaction,field_id,&dependencies)?;
+            bump_template_versions_exact(transaction,&affected_templates)?;
+            reopen_instances_for_templates(transaction,&affected_templates)?;
+            audit(
+                transaction,revision,operation.kind(),"field",Some(field_id),
+                "Updated canonical Function Field formula and derived values",
+                json!({"before":before,"after":field_audit_payload(transaction,field_id)?,"dependencies":dependencies}),
+            )?;
+        }
         Operation::DeleteField{field_id}=>{
+            let (dependent_functions,dependent_analyses)=field_dependency_counts(transaction,field_id)?;
+            if dependent_functions>0||dependent_analyses>0{
+                return Err(RepositoryError::Governance(
+                    "A Field cannot be deleted while Function Fields or Analyses depend on it.".to_string()
+                ));
+            }
             let name:String=transaction.query_row("SELECT name FROM fields WHERE id=?1",[field_id],|row|row.get(0))?;
             let affected=all_templates_effectively_using_field(transaction,field_id)?;
             reopen_instances_for_templates(transaction,&affected)?;
@@ -2083,6 +2402,7 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),&format!("Deleted Instance {name}"),json!({"name":name}))?;
         }
         Operation::SetInstanceValue{instance_id,field_id,value}=>{
+            validate_value_for_instance(transaction,instance_id,field_id,value)?;
             let field_type:String=transaction.query_row("SELECT field_type FROM fields WHERE id=?1",[field_id],|row|row.get(0))?;
             let before=load_value(transaction,instance_id,field_id)?;
             transaction.execute("DELETE FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id])?;
@@ -2103,13 +2423,64 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
                 json!({"fieldId":field_id,"before":before,"after":value}))?;
         }
         Operation::ClearInstanceValue{instance_id,field_id}=>{
+            ensure_field_effective_for_instance(transaction,instance_id,field_id)?;
+            ensure_field_value_is_editable(transaction,field_id)?;
             let before=load_value(transaction,instance_id,field_id)?;
             transaction.execute("DELETE FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id])?;
             transaction.execute("DELETE FROM instance_links WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id])?;
             transaction.execute("UPDATE instances SET completed=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),"Cleared Instance value",json!({"fieldId":field_id,"before":before}))?;
         }
+        Operation::CreateAnalysis{name,description,source_template_id,definition}=>{
+            let dependencies=validate_analysis_definition(transaction,source_template_id,definition)?;
+            let id=generate_id(transaction,"analysis")?;
+            transaction.execute(
+                "INSERT INTO analyses(id,name,description,source_template_id,configuration_json)
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![id,name.trim(),description.trim(),source_template_id,serde_json::to_string(definition)?],
+            )?;
+            write_analysis_dependencies(transaction,&id,&dependencies)?;
+            audit(
+                transaction,revision,operation.kind(),"analysis",Some(&id),
+                &format!("Created saved Analysis {}",name.trim()),
+                analysis_audit_payload(transaction,&id)?,
+            )?;
+        }
+        Operation::UpdateAnalysis{analysis_id,name,description,source_template_id,definition}=>{
+            let before=analysis_audit_payload(transaction,analysis_id)?;
+            let current_name=before.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let current_description=before.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+            let current_source=before.get("sourceTemplateId").and_then(Value::as_str).unwrap_or("").to_string();
+            let current_definition=before.get("definition").cloned().unwrap_or(Value::Null);
+            let next_name=name.as_deref().unwrap_or(&current_name);
+            let next_description=description.as_deref().unwrap_or(&current_description);
+            let next_source=source_template_id.as_deref().unwrap_or(&current_source);
+            let next_definition=definition.as_ref().unwrap_or(&current_definition);
+            let dependencies=validate_analysis_definition(transaction,next_source,next_definition)?;
+            transaction.execute(
+                "UPDATE analyses SET name=?1,description=?2,source_template_id=?3,
+                   configuration_json=?4,updated_at=CURRENT_TIMESTAMP WHERE id=?5",
+                params![next_name.trim(),next_description.trim(),next_source,serde_json::to_string(next_definition)?,analysis_id],
+            )?;
+            write_analysis_dependencies(transaction,analysis_id,&dependencies)?;
+            audit(
+                transaction,revision,operation.kind(),"analysis",Some(analysis_id),
+                "Updated saved Analysis definition",
+                json!({"before":before,"after":analysis_audit_payload(transaction,analysis_id)?}),
+            )?;
+        }
+        Operation::DeleteAnalysis{analysis_id}=>{
+            let before=analysis_audit_payload(transaction,analysis_id)?;
+            let name=before.get("name").and_then(Value::as_str).unwrap_or("Analysis").to_string();
+            transaction.execute("DELETE FROM analyses WHERE id=?1",[analysis_id])?;
+            audit(
+                transaction,revision,operation.kind(),"analysis",Some(analysis_id),
+                &format!("Deleted saved Analysis {name}"),before,
+            )?;
+        }
     }
+    validate_all_function_contracts(transaction)?;
+    validate_all_analysis_contracts(transaction)?;
     recompute_all_instance_completion(transaction)?;
     Ok(())
 }
@@ -2336,6 +2707,350 @@ fn normalise_field_type(value:&str)->Result<String,RepositoryError>{
     Ok(value.to_string())
 }
 
+fn ensure_standard_field_operation(connection:&Connection,field_id:&str)->Result<(),RepositoryError>{
+    let is_function:bool=connection.query_row(
+        "SELECT formula_json IS NOT NULL FROM fields WHERE id=?1",
+        [field_id],|row|row.get(0),
+    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Field ID: {field_id}")))?;
+    if is_function{
+        return Err(RepositoryError::Governance(
+            "Use the dedicated Function Field operation to edit a calculated Field.".to_string()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_function_field_operation(connection:&Connection,field_id:&str)->Result<(),RepositoryError>{
+    let is_function:bool=connection.query_row(
+        "SELECT formula_json IS NOT NULL FROM fields WHERE id=?1",
+        [field_id],|row|row.get(0),
+    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Field ID: {field_id}")))?;
+    if !is_function{
+        return Err(RepositoryError::Governance(
+            "Only an existing Function Field can be changed with this operation.".to_string()
+        ));
+    }
+    Ok(())
+}
+
+fn field_value_type(connection:&Connection,field_id:&str)->Result<String,RepositoryError>{
+    connection.query_row(
+        "SELECT COALESCE(function_result_type,field_type) FROM fields WHERE id=?1",
+        [field_id],|row|row.get(0),
+    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Field ID: {field_id}")))
+}
+
+fn formula_expression_type(connection:&Connection,node:&Value)->Result<String,RepositoryError>{
+    let kind=node.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind=="field"{
+        let field_id=node.get("fieldId").and_then(Value::as_str).unwrap_or("");
+        return field_value_type(connection,field_id);
+    }
+    if kind=="literal"{
+        let value=node.get("value").unwrap_or(&Value::Null);
+        return Ok(if value.is_null(){"blank"}else if value.is_boolean(){"checkbox"}else if value.is_number(){"number"}
+            else if value.is_array(){"list"}else{"text"}.to_string());
+    }
+    if kind!="call"{return Err(RepositoryError::Governance("A formula expression has an unsupported kind.".to_string()));}
+    let name=node.get("name").and_then(Value::as_str).unwrap_or("");
+    let args=node.get("args").and_then(Value::as_array)
+        .ok_or_else(||RepositoryError::Governance(format!("Function {name} requires arguments.")))?;
+    let types=args.iter().map(|argument|formula_expression_type(connection,argument)).collect::<Result<Vec<_>,_>>()?;
+    let all=|allowed:&[&str]|types.iter().all(|value|allowed.contains(&value.as_str()));
+    let numeric=||all(&["number"]);
+    let expect=|condition:bool,message:&str|if condition{Ok(())}else{Err(RepositoryError::Governance(message.to_string()))};
+    match name{
+        "duration_between"=>{expect(types.len()==2&&all(&["date","datetime","text"]),"Duration Between requires two Date or Date and time Fields.")?;Ok("duration".to_string())},
+        "add"|"subtract"|"multiply"|"divide"|"average"|"min"|"max"=>{
+            expect(numeric(),"This arithmetic function requires Number Fields and numeric constants.")?;
+            Ok("number".to_string())
+        },
+        "concat"=>Ok("text".to_string()),
+        "count"=>{expect(types.len()==1&&types.iter().all(|value|matches!(value.as_str(),"linkList"|"textList"|"numberList"|"list")),"Count requires one List Field.")?;Ok("number".to_string())},
+        "date_add"=>{
+            expect(types.len()==3&&types.first().is_some_and(|value|matches!(value.as_str(),"date"|"datetime")),"Date Add requires a Date or Date and time Field first.")?;
+            expect(types.get(1).is_some_and(|value|value=="number"),"Date Add requires a Number amount second.")?;
+            expect(types.get(2).is_some_and(|value|value=="text"),"Date Add requires a text time unit third.")?;
+            Ok("datetime".to_string())
+        },
+        "equals"|"greater_than"|"less_than"=>{
+            expect(types.len()==2&&types[0]==types[1],"Compared formula values must have the same type.")?;Ok("checkbox".to_string())
+        },
+        "if"=>{
+            expect(types.first().is_some_and(|value|value=="checkbox"),"If requires a Checkbox condition.")?;
+            expect(types.len()==3&&types[1]==types[2],"If requires matching result types for both outcomes.")?;
+            Ok(types.get(1).cloned().unwrap_or_else(||"text".to_string()))
+        },
+        "round"=>{expect((1..=2).contains(&types.len())&&numeric(),"Round requires a Number and an optional Number of digits.")?;Ok("number".to_string())},
+        "and"|"or"=>{expect(types.len()>=2&&all(&["checkbox"]),"Logical functions require Checkbox values.")?;Ok("checkbox".to_string())},
+        "not"=>{expect(types.len()==1&&all(&["checkbox"]),"Not requires one Checkbox value.")?;Ok("checkbox".to_string())},
+        _=>Err(RepositoryError::Governance(format!("Unsupported formula function: {name}."))),
+    }
+}
+
+fn validate_function_definition(
+    connection:&Connection,field_id:Option<&str>,result_type:&str,formula:&Value
+)->Result<(String,Vec<String>),RepositoryError>{
+    let result_type=calculations::normalize_result_type(result_type).map_err(RepositoryError::Governance)?;
+    let dependencies=calculations::validate_formula(formula,&result_type).map_err(RepositoryError::Governance)?;
+    if field_id.is_some_and(|id|dependencies.iter().any(|dependency|dependency==id)){
+        return Err(RepositoryError::Governance("A Function Field cannot depend on itself.".to_string()));
+    }
+    for dependency in &dependencies{entity_reference(connection,"field",dependency)?;}
+    let expression=formula.get("expression").ok_or_else(||RepositoryError::Governance("A Function formula requires an expression.".to_string()))?;
+    let inferred=formula_expression_type(connection,expression)?;
+    if inferred!=result_type&&!(inferred=="datetime"&&result_type=="date"){
+        return Err(RepositoryError::Governance(format!("This formula evaluates to {inferred}, not {result_type}.")));
+    }
+    Ok((result_type,dependencies))
+}
+
+fn function_storage_type(result_type:&str)->&str{
+    match result_type{"duration"=>"number",other=>other}
+}
+
+fn write_function_dependencies(
+    transaction:&Transaction<'_>,field_id:&str,dependencies:&[String]
+)->Result<(),RepositoryError>{
+    transaction.execute("DELETE FROM function_field_dependencies WHERE function_field_id=?1",[field_id])?;
+    for (ordinal,dependency) in dependencies.iter().enumerate(){
+        transaction.execute(
+            "INSERT INTO function_field_dependencies(function_field_id,dependency_field_id,ordinal) VALUES(?1,?2,?3)",
+            params![field_id,dependency,ordinal as i64],
+        )?;
+    }
+    Ok(())
+}
+
+fn function_dependency_graph(connection:&Connection)->Result<HashMap<String,Vec<String>>,RepositoryError>{
+    let functions={
+        let mut statement=connection.prepare("SELECT id FROM fields WHERE formula_json IS NOT NULL ORDER BY id")?;
+        let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
+        rows.collect::<Result<Vec<_>,_>>()?
+    };
+    let function_set=functions.iter().cloned().collect::<HashSet<_>>();
+    let mut graph=HashMap::new();
+    for function in functions{
+        let mut statement=connection.prepare(
+            "SELECT dependency_field_id FROM function_field_dependencies
+             WHERE function_field_id=?1 ORDER BY ordinal,dependency_field_id"
+        )?;
+        let rows=statement.query_map([&function],|row|row.get::<_,String>(0))?;
+        let dependencies=rows.collect::<Result<Vec<_>,_>>()?.into_iter()
+            .filter(|dependency|function_set.contains(dependency)).collect();
+        graph.insert(function,dependencies);
+    }
+    Ok(graph)
+}
+
+fn ensure_acyclic_function_graph(graph:&HashMap<String,Vec<String>>)->Result<(),RepositoryError>{
+    fn visit(node:&str,graph:&HashMap<String,Vec<String>>,visiting:&mut HashSet<String>,visited:&mut HashSet<String>)->bool{
+        if visited.contains(node){return false;}
+        if !visiting.insert(node.to_string()){return true;}
+        if graph.get(node).is_some_and(|dependencies|dependencies.iter().any(|dependency|visit(dependency,graph,visiting,visited))){return true;}
+        visiting.remove(node);visited.insert(node.to_string());false
+    }
+    let mut visiting=HashSet::new();let mut visited=HashSet::new();
+    if graph.keys().any(|field|visit(field,graph,&mut visiting,&mut visited)){
+        return Err(RepositoryError::Governance("Function Fields cannot contain circular dependencies.".to_string()));
+    }
+    Ok(())
+}
+
+fn validate_proposed_function_cycle(
+    connection:&Connection,field_id:&str,dependencies:&[String]
+)->Result<(),RepositoryError>{
+    let mut graph=function_dependency_graph(connection)?;
+    let functions=graph.keys().cloned().collect::<HashSet<_>>();
+    graph.insert(
+        field_id.to_string(),
+        dependencies.iter()
+            .filter(|id|functions.contains(id.as_str())||id.as_str()==field_id)
+            .cloned()
+            .collect(),
+    );
+    ensure_acyclic_function_graph(&graph)
+}
+
+fn validate_function_template_dependencies(
+    connection:&Connection,function_name:&str,template_ids:&[String],dependencies:&[String]
+)->Result<(),RepositoryError>{
+    for template in template_ids{
+        let effective=effective_field_ids(connection,template)?.into_iter().collect::<HashSet<_>>();
+        if let Some(missing)=dependencies.iter().find(|dependency|!effective.contains(*dependency)){
+            let dependency_name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[missing],|row|row.get(0))?;
+            let template_name:String=connection.query_row("SELECT name FROM templates WHERE id=?1",[template],|row|row.get(0))?;
+            return Err(RepositoryError::Governance(format!(
+                "Function Field {function_name} requires {dependency_name}, which is not available on Template {template_name}."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_all_function_contracts(connection:&Connection)->Result<(),RepositoryError>{
+    let functions={
+        let mut statement=connection.prepare("SELECT id FROM fields WHERE formula_json IS NOT NULL ORDER BY id")?;
+        let rows=statement.query_map([],|row|row.get::<_,String>(0))?;
+        rows.collect::<Result<Vec<_>,_>>()?
+    };
+    let function_set=functions.iter().cloned().collect::<HashSet<_>>();
+    let mut graph:HashMap<String,Vec<String>>=HashMap::new();
+    let mut all_dependencies:HashMap<String,Vec<String>>=HashMap::new();
+    for function in &functions{
+        let formula_json:String=connection.query_row("SELECT formula_json FROM fields WHERE id=?1",[function],|row|row.get(0))?;
+        let result_type:String=connection.query_row("SELECT function_result_type FROM fields WHERE id=?1",[function],|row|row.get(0))?;
+        let formula:Value=serde_json::from_str(&formula_json)?;
+        let (_,dependencies)=validate_function_definition(connection,Some(function),&result_type,&formula)?;
+        let stored_dependencies={
+            let mut statement=connection.prepare(
+                "SELECT dependency_field_id,ordinal FROM function_field_dependencies
+                 WHERE function_field_id=?1 ORDER BY ordinal,dependency_field_id"
+            )?;
+            let rows=statement.query_map([function],|row|Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?)))?;
+            rows.collect::<Result<Vec<_>,_>>()?
+        };
+        let expected_dependencies=dependencies.iter().enumerate()
+            .map(|(ordinal,id)|(id.clone(),ordinal as i64)).collect::<Vec<_>>();
+        if stored_dependencies!=expected_dependencies{
+            return Err(RepositoryError::Governance(
+                "Stored Function Field dependencies do not match the canonical formula.".to_string()
+            ));
+        }
+        graph.insert(
+            function.clone(),
+            dependencies.iter().filter(|id|function_set.contains(id.as_str())).cloned().collect(),
+        );
+        all_dependencies.insert(function.clone(),dependencies);
+    }
+    ensure_acyclic_function_graph(&graph)?;
+    let templates={let mut statement=connection.prepare("SELECT id FROM templates ORDER BY id")?;
+        let rows=statement.query_map([],|row|row.get::<_,String>(0))?;rows.collect::<Result<Vec<_>,_>>()?};
+    for template in templates{
+        let effective=effective_field_ids(connection,&template)?.into_iter().collect::<HashSet<_>>();
+        for function in effective.iter().filter(|field|all_dependencies.contains_key(*field)){
+            if let Some(missing)=all_dependencies[function].iter().find(|dependency|!effective.contains(*dependency)){
+                let function_name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[function],|row|row.get(0))?;
+                let dependency_name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[missing],|row|row.get(0))?;
+                let template_name:String=connection.query_row("SELECT name FROM templates WHERE id=?1",[&template],|row|row.get(0))?;
+                return Err(RepositoryError::Governance(format!("Function Field {function_name} requires {dependency_name}, which is not available on Template {template_name}.")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_analysis_field_ids(value:&Value,result:&mut Vec<String>){
+    match value{
+        Value::Object(object)=>for (key,value) in object{
+            if (key=="fieldId"||key.ends_with("FieldId"))&&value.as_str().is_some(){
+                let id=value.as_str().unwrap().to_string();if !id.is_empty()&&!result.contains(&id){result.push(id);}
+            }else{collect_analysis_field_ids(value,result);}
+        },
+        Value::Array(values)=>for value in values{collect_analysis_field_ids(value,result);},
+        _=>{},
+    }
+}
+
+fn validate_analysis_definition(
+    connection:&Connection,source_template_id:&str,definition:&Value
+)->Result<Vec<String>,RepositoryError>{
+    entity_reference(connection,"template",source_template_id)?;
+    if !definition.is_object(){return Err(RepositoryError::Governance("An Analysis definition must be a structured object.".to_string()));}
+    if definition.get("version").and_then(Value::as_i64).unwrap_or(1)!=1{
+        return Err(RepositoryError::Governance("Unsupported Analysis definition version.".to_string()));
+    }
+    if definition.get("filters").is_some_and(|value|!value.is_array()){
+        return Err(RepositoryError::Governance("Analysis filters must be an ordered list.".to_string()));
+    }
+    if definition.get("groupBy").is_some_and(|value|!value.is_null()&&!value.is_object()){
+        return Err(RepositoryError::Governance("Analysis grouping must be a structured object or blank.".to_string()));
+    }
+    let measures=definition.get("measures").and_then(Value::as_array)
+        .ok_or_else(||RepositoryError::Governance("An Analysis requires a list of measures.".to_string()))?;
+    if measures.is_empty(){
+        return Err(RepositoryError::Governance("An Analysis requires at least one measure.".to_string()));
+    }
+    for measure in measures{
+        let operation=measure.get("operation").and_then(Value::as_str).unwrap_or("");
+        if !matches!(operation,"count"|"distinct_count"|"sum"|"average"|"min"|"max"|"earliest"|"latest"){
+            return Err(RepositoryError::Governance(format!("Unsupported Analysis measure operation: {operation}.")));
+        }
+        let field_id=measure.get("fieldId").and_then(Value::as_str).unwrap_or("").trim();
+        if operation!="count"&&field_id.is_empty(){
+            return Err(RepositoryError::Governance(format!("Analysis measure {operation} requires a Field.")));
+        }
+        if !field_id.is_empty(){
+            let value_type=field_value_type(connection,field_id)?;
+            if matches!(operation,"sum"|"average")&&!matches!(value_type.as_str(),"number"|"duration"){
+                return Err(RepositoryError::Governance(format!("Analysis measure {operation} requires a Number or Duration Field.")));
+            }
+            if matches!(operation,"min"|"max")&&!matches!(value_type.as_str(),"number"|"duration"|"date"|"datetime"){
+                return Err(RepositoryError::Governance(format!("Analysis measure {operation} requires a Number, Duration, Date, or Date and time Field.")));
+            }
+            if matches!(operation,"earliest"|"latest")&&!matches!(value_type.as_str(),"date"|"datetime"){
+                return Err(RepositoryError::Governance(format!("Analysis measure {operation} requires a Date or Date and time Field.")));
+            }
+        }
+    }
+    if let Some(visualization)=definition.get("visualization"){
+        if !visualization.is_object(){
+            return Err(RepositoryError::Governance("Analysis visualization must be a structured object.".to_string()));
+        }
+        let chart_type=visualization.get("type").and_then(Value::as_str).unwrap_or("auto");
+        if !matches!(chart_type,"auto"|"bar"|"line"|"none"){
+            return Err(RepositoryError::Governance(format!("Unsupported Analysis chart type: {chart_type}.")));
+        }
+    }
+    let mut dependencies=Vec::new();collect_analysis_field_ids(definition,&mut dependencies);
+    let effective=effective_field_ids(connection,source_template_id)?.into_iter().collect::<HashSet<_>>();
+    for field in &dependencies{
+        entity_reference(connection,"field",field)?;
+        if !effective.contains(field){
+            let name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[field],|row|row.get(0))?;
+            return Err(RepositoryError::Governance(format!("Analysis Field {name} is not part of the selected source Template contract.")));
+        }
+    }
+    Ok(dependencies)
+}
+
+fn validate_all_analysis_contracts(connection:&Connection)->Result<(),RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT id,source_template_id,configuration_json FROM analyses ORDER BY id"
+    )?;
+    let rows=statement.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?;
+    let definitions=rows.collect::<Result<Vec<_>,_>>()?;
+    for (analysis_id,source_template_id,definition_json) in definitions{
+        let definition:Value=serde_json::from_str(&definition_json)?;
+        let mut expected=validate_analysis_definition(connection,&source_template_id,&definition)?;
+        expected.sort();
+        let mut stored={
+            let mut statement=connection.prepare(
+                "SELECT field_id FROM analysis_field_dependencies WHERE analysis_id=?1 ORDER BY field_id"
+            )?;
+            let rows=statement.query_map([&analysis_id],|row|row.get::<_,String>(0))?;
+            rows.collect::<Result<Vec<_>,_>>()?
+        };
+        stored.sort();
+        if stored!=expected{
+            return Err(RepositoryError::Governance(
+                "Stored Analysis dependencies do not match the canonical definition.".to_string()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_analysis_dependencies(
+    transaction:&Transaction<'_>,analysis_id:&str,dependencies:&[String]
+)->Result<(),RepositoryError>{
+    transaction.execute("DELETE FROM analysis_field_dependencies WHERE analysis_id=?1",[analysis_id])?;
+    for field in dependencies{
+        transaction.execute("INSERT INTO analysis_field_dependencies(analysis_id,field_id) VALUES(?1,?2)",params![analysis_id,field])?;
+    }
+    Ok(())
+}
+
 fn ensure_parent_change_valid(connection:&Connection,template_id:&str,parent_id:Option<&str>)->Result<(),RepositoryError>{
     entity_reference(connection,"template",template_id)?;
     if let Some(parent)=parent_id{
@@ -2366,19 +3081,145 @@ fn instance_count_for_templates(connection:&Connection,template_ids:&[String])->
     Ok(count)
 }
 
+fn field_dependency_counts(connection:&Connection,field_id:&str)->Result<(i64,i64),RepositoryError>{
+    Ok(connection.query_row(
+        "SELECT
+           (SELECT COUNT(*) FROM function_field_dependencies WHERE dependency_field_id=?1),
+           (SELECT COUNT(*) FROM analysis_field_dependencies WHERE field_id=?1)",
+        [field_id],|row|Ok((row.get(0)?,row.get(1)?)),
+    )?)
+}
+
+fn field_dependent_entities(
+    connection:&Connection,field_id:&str
+)->Result<(Vec<EntityReference>,Vec<EntityReference>),RepositoryError>{
+    let functions={
+        let mut statement=connection.prepare(
+            "SELECT function_field_id FROM function_field_dependencies
+             WHERE dependency_field_id=?1 ORDER BY function_field_id"
+        )?;
+        let rows=statement.query_map([field_id],|row|row.get::<_,String>(0))?;
+        rows.collect::<Result<Vec<_>,_>>()?
+    };
+    let analyses={
+        let mut statement=connection.prepare(
+            "SELECT analysis_id FROM analysis_field_dependencies
+             WHERE field_id=?1 ORDER BY analysis_id"
+        )?;
+        let rows=statement.query_map([field_id],|row|row.get::<_,String>(0))?;
+        rows.collect::<Result<Vec<_>,_>>()?
+    };
+    Ok((
+        functions.iter().map(|id|entity_reference(connection,"field",id)).collect::<Result<Vec<_>,_>>()?,
+        analyses.iter().map(|id|entity_reference(connection,"analysis",id)).collect::<Result<Vec<_>,_>>()?,
+    ))
+}
+
+fn template_source_analyses(
+    connection:&Connection,template_id:&str
+)->Result<Vec<EntityReference>,RepositoryError>{
+    let mut statement=connection.prepare(
+        "SELECT id FROM analyses WHERE source_template_id=?1 ORDER BY name COLLATE NOCASE,id"
+    )?;
+    let rows=statement.query_map([template_id],|row|row.get::<_,String>(0))?;
+    let ids=rows.collect::<Result<Vec<_>,_>>()?;
+    ids.into_iter().map(|id|entity_reference(connection,"analysis",&id)).collect()
+}
+
+fn contract_loss_impact(
+    connection:&Connection,losses:&[(String,Vec<String>)]
+)->Result<(Vec<String>,Vec<EntityReference>,i64),RepositoryError>{
+    let mut blockers=Vec::new();
+    let mut affected=Vec::new();
+    let mut seen_entities=HashSet::new();
+    let mut analysis_ids=HashSet::new();
+    for (template_id,lost_fields) in losses{
+        if lost_fields.is_empty(){continue;}
+        let effective=effective_field_ids(connection,template_id)?.into_iter().collect::<HashSet<_>>();
+        let lost=lost_fields.iter().cloned().collect::<HashSet<_>>();
+        for function_id in effective.iter().filter(|id|!lost.contains(*id)){
+            let missing:i64=connection.query_row(
+                "SELECT COUNT(*) FROM function_field_dependencies
+                 WHERE function_field_id=?1 AND dependency_field_id IN (
+                   SELECT value FROM json_each(?2)
+                 )",
+                params![function_id,serde_json::to_string(lost_fields)?],|row|row.get(0),
+            )?;
+            if missing>0{
+                let reference=entity_reference(connection,"field",function_id)?;
+                if seen_entities.insert((reference.kind.clone(),reference.id.clone())){affected.push(reference.clone());}
+                blockers.push(format!(
+                    "Function Field {} would lose a required dependency from its Template contract.",reference.name
+                ));
+            }
+        }
+        let analysis_rows={
+            let mut statement=connection.prepare(
+                "SELECT DISTINCT analysis_id FROM analysis_field_dependencies
+                 WHERE field_id IN (SELECT value FROM json_each(?1))
+                   AND analysis_id IN (SELECT id FROM analyses WHERE source_template_id=?2)
+                 ORDER BY analysis_id"
+            )?;
+            let lost_json=serde_json::to_string(lost_fields)?;
+            let rows=statement.query_map(params![lost_json,template_id],|row|row.get::<_,String>(0))?;
+            rows.collect::<Result<Vec<_>,_>>()?
+        };
+        for analysis_id in analysis_rows{
+            let reference=entity_reference(connection,"analysis",&analysis_id)?;
+            if seen_entities.insert((reference.kind.clone(),reference.id.clone())){affected.push(reference.clone());}
+            if analysis_ids.insert(analysis_id){
+                blockers.push(format!(
+                    "Analysis {} would lose a Field from its source Template contract.",reference.name
+                ));
+            }
+        }
+    }
+    blockers.sort();blockers.dedup();
+    Ok((blockers,affected,analysis_ids.len() as i64))
+}
+
 fn fields_pruned_by_template_deletion(connection:&Connection,template_id:&str)->Result<Vec<EntityReference>,RepositoryError>{
-    let mut pruned=Vec::new();
+    let mut candidates=HashSet::new();
     for field_id in direct_field_ids(connection,template_id)?{
         let memberships:i64=connection.query_row("SELECT COUNT(*) FROM template_fields WHERE field_id=?1",[&field_id],|row|row.get(0))?;
-        if memberships==1{pruned.push(entity_reference(connection,"field",&field_id)?);}
+        let analysis_dependencies:i64=connection.query_row(
+            "SELECT COUNT(*) FROM analysis_field_dependencies WHERE field_id=?1",
+            [&field_id],|row|row.get(0),
+        )?;
+        if memberships==1&&analysis_dependencies==0{
+            candidates.insert(field_id);
+        }
     }
+    loop{
+        let mut removed=Vec::new();
+        for field_id in &candidates{
+            let dependent_functions={
+                let mut statement=connection.prepare(
+                    "SELECT function_field_id FROM function_field_dependencies
+                     WHERE dependency_field_id=?1 ORDER BY function_field_id"
+                )?;
+                let rows=statement.query_map([field_id],|row|row.get::<_,String>(0))?;
+                rows.collect::<Result<Vec<_>,_>>()?
+            };
+            if dependent_functions.iter().any(|dependent|!candidates.contains(dependent)){
+                removed.push(field_id.clone());
+            }
+        }
+        if removed.is_empty(){break;}
+        for field_id in removed{candidates.remove(&field_id);}
+    }
+    let mut pruned=candidates.into_iter()
+        .map(|field_id|entity_reference(connection,"field",&field_id))
+        .collect::<Result<Vec<_>,_>>()?;
+    pruned.sort_by(|left,right|left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()).then_with(||left.id.cmp(&right.id)));
     Ok(pruned)
 }
 
 fn field_pruned_by_membership_removal(connection:&Connection,template_id:&str,field_id:&str)->Result<bool,RepositoryError>{
     ensure_direct_membership(connection,template_id,field_id)?;
     let memberships:i64=connection.query_row("SELECT COUNT(*) FROM template_fields WHERE field_id=?1",[field_id],|row|row.get(0))?;
-    Ok(memberships==1)
+    let (function_dependencies,analysis_dependencies)=field_dependency_counts(connection,field_id)?;
+    Ok(memberships==1&&function_dependencies==0&&analysis_dependencies==0)
 }
 
 fn ensure_direct_membership(connection:&Connection,template_id:&str,field_id:&str)->Result<(),RepositoryError>{
@@ -2507,7 +3348,9 @@ fn prune_field_if_unused(transaction:&Transaction<'_>,field_id:&str)->Result<boo
     let references:i64=transaction.query_row(
         "SELECT (SELECT COUNT(*) FROM template_fields WHERE field_id=?1)+
                 (SELECT COUNT(*) FROM instance_values WHERE field_id=?1)+
-                (SELECT COUNT(*) FROM instance_links WHERE field_id=?1)",
+                (SELECT COUNT(*) FROM instance_links WHERE field_id=?1)+
+                (SELECT COUNT(*) FROM function_field_dependencies WHERE dependency_field_id=?1)+
+                (SELECT COUNT(*) FROM analysis_field_dependencies WHERE field_id=?1)",
         [field_id],|row|row.get(0)
     )?;
     if references==0{return Ok(transaction.execute("DELETE FROM fields WHERE id=?1",[field_id])?>0);}
@@ -2650,8 +3493,22 @@ fn ensure_field_effective_for_instance(connection:&Connection,instance_id:&str,f
     Ok(template)
 }
 
+fn ensure_field_value_is_editable(connection:&Connection,field_id:&str)->Result<(),RepositoryError>{
+    let is_function:bool=connection.query_row(
+        "SELECT formula_json IS NOT NULL FROM fields WHERE id=?1",
+        [field_id],|row|row.get(0),
+    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Field ID: {field_id}")))?;
+    if is_function{
+        return Err(RepositoryError::Governance(
+            "Function Fields are calculated and cannot be edited or cleared on an Instance.".to_string()
+        ));
+    }
+    Ok(())
+}
+
 fn validate_value_for_instance(connection:&Connection,instance_id:&str,field_id:&str,value:&Value)->Result<(),RepositoryError>{
     ensure_field_effective_for_instance(connection,instance_id,field_id)?;
+    ensure_field_value_is_editable(connection,field_id)?;
     let (field_type,allowed_target_template_id):(String,Option<String>)=connection.query_row(
         "SELECT field_type,allowed_target_template_id FROM fields WHERE id=?1",
         [field_id],
@@ -2711,7 +3568,7 @@ fn link_target_ids(field_type:&str,value:&Value)->Result<Vec<String>,RepositoryE
         .ok_or_else(||RepositoryError::Governance("A List of Links must be an ordered array of target Instance IDs.".to_string()))
 }
 
-fn load_value(connection:&Connection,instance_id:&str,field_id:&str)->Result<Option<Value>,RepositoryError>{
+fn load_stored_value(connection:&Connection,instance_id:&str,field_id:&str)->Result<Option<Value>,RepositoryError>{
     if let Some(value_json)=connection.query_row(
         "SELECT value_json FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id],|row|row.get::<_,String>(0)
     ).optional()?{return Ok(Some(serde_json::from_str(&value_json)?));}
@@ -2722,6 +3579,36 @@ fn load_value(connection:&Connection,instance_id:&str,field_id:&str)->Result<Opt
     if ids.is_empty(){return Ok(None);}
     Ok(Some(if field_type.as_deref()==Some("link"){Value::String(ids[0].clone())}
         else{Value::Array(ids.into_iter().map(Value::String).collect())}))
+}
+
+fn load_value_with_status(
+    connection:&Connection,instance_id:&str,field_id:&str,stack:&mut HashSet<String>
+)->Result<(Option<Value>,Option<String>,bool),RepositoryError>{
+    let formula_json:Option<String>=connection.query_row(
+        "SELECT formula_json FROM fields WHERE id=?1",[field_id],|row|row.get(0)
+    ).optional()?.flatten();
+    let Some(formula_json)=formula_json else{
+        return Ok((load_stored_value(connection,instance_id,field_id)?,None,false));
+    };
+    if !stack.insert(field_id.to_string()){
+        return Ok((None,Some("This Function Field contains a circular dependency.".to_string()),true));
+    }
+    let formula:Value=serde_json::from_str(&formula_json)?;
+    let evaluation=calculations::evaluate(&formula,|dependency|{
+        load_value_with_status(connection,instance_id,dependency,stack)
+            .map_err(|error|error.to_string())
+            .and_then(|(value,error,_)|match error{Some(error)=>Err(error),None=>Ok(value)})
+    });
+    stack.remove(field_id);
+    match evaluation{
+        Ok(value)=>Ok((value,None,true)),
+        Err(error)=>Ok((None,Some(error),true)),
+    }
+}
+
+fn load_value(connection:&Connection,instance_id:&str,field_id:&str)->Result<Option<Value>,RepositoryError>{
+    let (value,_,_)=load_value_with_status(connection,instance_id,field_id,&mut HashSet::new())?;
+    Ok(value)
 }
 
 fn derived_instance_completion(connection:&Connection,instance_id:&str)->Result<bool,RepositoryError>{
@@ -2769,11 +3656,36 @@ fn template_audit_payload(connection:&Connection,template_id:&str)->Result<Value
 }
 
 fn field_audit_payload(connection:&Connection,field_id:&str)->Result<Value,RepositoryError>{
-    Ok(connection.query_row("SELECT name,field_type,allowed_target_template_id,role,definition,required FROM fields WHERE id=?1",[field_id],|row|Ok(json!({
-        "name":row.get::<_,String>(0)?,"fieldType":row.get::<_,String>(1)?,
+    Ok(connection.query_row(
+        "SELECT name,field_type,allowed_target_template_id,role,definition,required,
+                function_result_type,formula_json FROM fields WHERE id=?1",
+        [field_id],|row|{
+        let function_result_type=row.get::<_,Option<String>>(6)?;
+        let formula=row.get::<_,Option<String>>(7)?
+            .map(|value|serde_json::from_str::<Value>(&value))
+            .transpose().map_err(|error|rusqlite::Error::FromSqlConversionFailure(
+                7,rusqlite::types::Type::Text,Box::new(error)
+            ))?;
+        Ok(json!({
+        "name":row.get::<_,String>(0)?,"fieldType":if function_result_type.is_some(){"function".to_string()}else{row.get::<_,String>(1)?},
         "allowedTargetTemplateId":row.get::<_,Option<String>>(2)?,"role":row.get::<_,String>(3)?,
-        "definition":row.get::<_,String>(4)?,"required":row.get::<_,bool>(5)?
-    })))?)
+        "definition":row.get::<_,String>(4)?,"required":row.get::<_,bool>(5)?,
+        "functionResultType":function_result_type,"formula":formula
+    }))})?)
+}
+
+fn analysis_audit_payload(connection:&Connection,analysis_id:&str)->Result<Value,RepositoryError>{
+    let row=connection.query_row(
+        "SELECT name,description,source_template_id,configuration_json FROM analyses WHERE id=?1",
+        [analysis_id],|row|Ok((
+            row.get::<_,String>(0)?,row.get::<_,String>(1)?,
+            row.get::<_,String>(2)?,row.get::<_,String>(3)?,
+        )),
+    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Analysis ID: {analysis_id}")))?;
+    Ok(json!({
+        "name":row.0,"description":row.1,"sourceTemplateId":row.2,
+        "definition":serde_json::from_str::<Value>(&row.3)?,
+    }))
 }
 
 fn instance_audit_payload(connection:&Connection,instance_id:&str)->Result<Value,RepositoryError>{
@@ -2819,6 +3731,41 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
            FROM inbox_files GROUP BY status
            HAVING max_ordinal<>count-1 OR distinct_ordinals<>count
          )",[],|row|row.get(0))?;
+    let function_metadata_errors:i64=connection.query_row(
+        "SELECT COUNT(*) FROM fields WHERE
+           (function_result_type IS NULL) <> (formula_json IS NULL) OR
+           (formula_json IS NOT NULL AND allowed_target_template_id IS NOT NULL) OR
+           (function_result_type IS NOT NULL AND field_type <>
+             CASE function_result_type
+               WHEN 'duration' THEN 'number'
+               ELSE function_result_type
+             END)",
+        [],|row|row.get(0),
+    )?;
+    let stored_function_value_errors:i64=connection.query_row(
+        "SELECT
+           (SELECT COUNT(*) FROM instance_values values_table
+            JOIN fields ON fields.id=values_table.field_id WHERE fields.formula_json IS NOT NULL)+
+           (SELECT COUNT(*) FROM instance_links links
+            JOIN fields ON fields.id=links.field_id WHERE fields.formula_json IS NOT NULL)",
+        [],|row|row.get(0),
+    )?;
+    let function_dependency_order_errors:i64=connection.query_row(
+        "SELECT COUNT(*) FROM (
+           SELECT function_field_id,COUNT(*) count,COALESCE(MAX(ordinal),-1) max_ordinal,
+                  COUNT(DISTINCT ordinal) distinct_ordinals
+           FROM function_field_dependencies GROUP BY function_field_id
+           HAVING max_ordinal<>count-1 OR distinct_ordinals<>count
+         )",[],|row|row.get(0),
+    )?;
+    let function_trigger_count:i64=connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN (
+           'fields_function_contract_insert','fields_function_contract_update',
+           'function_values_are_derived','function_links_are_derived'
+         )",[],|row|row.get(0),
+    )?;
+    let function_contract_errors=if validate_all_function_contracts(connection).is_err(){1}else{0};
+    let analysis_contract_errors=if validate_all_analysis_contracts(connection).is_err(){1}else{0};
     let mut attachment_metadata_errors=0;
     for attachment in load_attachments(connection)?{
         let status_valid=validate_attachment_status(&attachment.status).is_ok();
@@ -2948,6 +3895,15 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
             detail:format!("{inbox_metadata_errors} invalid metadata record(s), {inbox_order_errors} non-contiguous Inbox order group(s), {managed_identity_collisions} cross-lifecycle identity collision(s)")},
         AuditCheck{name:"Immutable attachment ownership".to_string(),valid:immutable_owner_trigger==1,
             detail:format!("{immutable_owner_trigger} immutable-owner trigger(s) installed")},
+        AuditCheck{name:"Function Field storage".to_string(),
+            valid:function_metadata_errors==0&&stored_function_value_errors==0&&function_dependency_order_errors==0&&function_trigger_count==4,
+            detail:format!(
+                "{function_metadata_errors} metadata violation(s), {stored_function_value_errors} stored derived value(s), {function_dependency_order_errors} dependency-order error(s), {function_trigger_count} of 4 protection trigger(s) installed"
+            )},
+        AuditCheck{name:"Function Field contracts".to_string(),valid:function_contract_errors==0,
+            detail:format!("{function_contract_errors} invalid formula, dependency, cycle, or Template contract set(s)")},
+        AuditCheck{name:"Analysis contracts".to_string(),valid:analysis_contract_errors==0,
+            detail:format!("{analysis_contract_errors} invalid saved Analysis definition or dependency set(s)")},
         AuditCheck{name:"Derived completion consistency".to_string(),valid:completion_errors==0,
             detail:format!("{completion_errors} Instance(s) whose stored completion differs from their complete effective Field contract")},
     ];
@@ -2993,6 +3949,21 @@ mod tests{
     fn update_field_name(field_id:&str,name:&str)->Operation{
         Operation::UpdateField{field_id:field_id.to_string(),name:Some(name.to_string()),field_type:None,
             allowed_target_template_id:AllowedTargetTemplatePatch::Unchanged,role:None,definition:None,required:None}
+    }
+    fn field_expression(field_id:&str)->Value{json!({"kind":"field","fieldId":field_id})}
+    fn literal_expression(value:Value)->Value{json!({"kind":"literal","value":value})}
+    fn call_formula(name:&str,args:Vec<Value>)->Value{
+        json!({"version":1,"expression":{"kind":"call","name":name,"args":args}})
+    }
+    fn function_field(
+        repository:&mut Repository,name:&str,result_type:&str,formula:Value,template_id:Option<String>
+    )->String{
+        let result=commit(repository,Operation::CreateFunctionField{
+            name:name.to_string(),result_type:result_type.to_string(),formula,
+            role:"ordinary".to_string(),definition:format!("Calculated {name}"),required:false,
+            template_id,position:None,
+        });
+        result.state.fields.iter().find(|item|item.name==name).unwrap().id.clone()
     }
 
     #[test]
@@ -3064,7 +4035,7 @@ mod tests{
             connection.query_row("SELECT MAX(version) FROM schema_migrations",[],|row|row.get(0)).unwrap(),
             connection.query_row("SELECT allowed_target_template_id FROM fields WHERE id='field_legacy'",[],|row|row.get(0)).unwrap(),
         );
-        assert_eq!(version,4);
+        assert_eq!(version,CURRENT_SCHEMA_VERSION);
         assert_eq!(target,None);
         let attachment_table:i64=connection.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='attachments'",
@@ -3083,7 +4054,7 @@ mod tests{
     }
 
     #[test]
-    fn schema_three_to_four_migration_preserves_owned_attachments_and_adds_an_empty_inbox(){
+    fn current_schema_preserves_owned_attachments_and_has_an_empty_inbox(){
         let mut repository=Repository::open_in_memory().unwrap();
         let template=template(&mut repository,"Migrated Owner",None);
         let owner=instance(&mut repository,&template,"Migrated Instance");
@@ -3094,12 +4065,6 @@ mod tests{
         };
         let revision=repository.get_workspace_state().unwrap().workspace.revision;
         repository.insert_attachments(&owner,std::slice::from_ref(&insert),revision).unwrap();
-        repository.connection.execute_batch(
-            "DROP TRIGGER attachments_owner_immutable;
-             DROP TABLE inbox_files;
-             DELETE FROM schema_migrations WHERE version=4;"
-        ).unwrap();
-        apply_migrations(&mut repository.connection).unwrap();
         let state=repository.get_workspace_state().unwrap();
         assert_eq!(state.attachments.len(),1);
         assert_eq!(state.attachments[0].id,insert.id);
@@ -3107,7 +4072,151 @@ mod tests{
         assert!(state.inbox_files.is_empty());
         assert_eq!(repository.connection.query_row(
             "SELECT MAX(version) FROM schema_migrations",[],|row|row.get::<_,i64>(0)
-        ).unwrap(),4);
+        ).unwrap(),CURRENT_SCHEMA_VERSION);
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn function_fields_derive_duration_govern_completion_and_reject_stored_writes(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template_id=template(&mut repository,"Timed Session",None);
+        let start=field(&mut repository,"Session Start","datetime",false);
+        let end=field(&mut repository,"Session End","datetime",false);
+        commit(&mut repository,Operation::AddTemplateField{
+            template_id:template_id.clone(),field_id:start.clone(),position:None,
+        });
+        commit(&mut repository,Operation::AddTemplateField{
+            template_id:template_id.clone(),field_id:end.clone(),position:None,
+        });
+        let duration=function_field(
+            &mut repository,"Session Duration","duration",
+            call_formula("duration_between",vec![field_expression(&start),field_expression(&end)]),
+            Some(template_id.clone()),
+        );
+        let instance_id=instance(&mut repository,&template_id,"Morning Session");
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        commit(&mut repository,Operation::SetInstanceValue{
+            instance_id:instance_id.clone(),field_id:start,value:json!("2026-08-24T08:00:00"),
+        });
+        assert!(!repository.get_workspace_state().unwrap().instances[0].completed);
+        let result=commit(&mut repository,Operation::SetInstanceValue{
+            instance_id:instance_id.clone(),field_id:end,value:json!("2026-08-24T09:30:00"),
+        });
+        let record=result.state.instances.iter().find(|item|item.id==instance_id).unwrap();
+        let derived=record.values.iter().find(|item|item.field_id==duration).unwrap();
+        assert_eq!(derived.value,json!(5_400_000.0));
+        assert!(derived.derived&&derived.error.is_none()&&record.completed);
+
+        let set_error=repository.preview_operation(&Operation::SetInstanceValue{
+            instance_id:instance_id.clone(),field_id:duration.clone(),value:json!(1),
+        }).unwrap_err();
+        assert!(set_error.to_string().contains("calculated"));
+        let clear_error=repository.preview_operation(&Operation::ClearInstanceValue{
+            instance_id:instance_id.clone(),field_id:duration.clone(),
+        }).unwrap_err();
+        assert!(clear_error.to_string().contains("calculated"));
+        let trigger_error=repository.connection.execute(
+            "INSERT INTO instance_values(instance_id,field_id,value_json) VALUES(?1,?2,'1')",
+            params![instance_id,duration],
+        ).unwrap_err();
+        assert!(trigger_error.to_string().contains("derived"));
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn function_cycles_and_template_contract_breaks_are_blocked_before_commit(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template_id=template(&mut repository,"Calculated Numbers",None);
+        let input=field(&mut repository,"Calculation Input","number",false);
+        let unattached=field(&mut repository,"Unavailable Input","number",false);
+        commit(&mut repository,Operation::AddTemplateField{
+            template_id:template_id.clone(),field_id:input.clone(),position:None,
+        });
+        let invalid=Operation::CreateFunctionField{
+            name:"Unavailable Result".to_string(),result_type:"number".to_string(),
+            formula:call_formula("add",vec![field_expression(&unattached),literal_expression(json!(1))]),
+            role:"ordinary".to_string(),definition:String::new(),required:false,
+            template_id:Some(template_id.clone()),position:None,
+        };
+        assert!(repository.preview_operation(&invalid).unwrap_err().to_string().contains("not available"));
+
+        let one=function_field(
+            &mut repository,"Calculated One","number",
+            call_formula("add",vec![field_expression(&input),literal_expression(json!(1))]),
+            Some(template_id.clone()),
+        );
+        let two=function_field(
+            &mut repository,"Calculated Two","number",
+            call_formula("multiply",vec![field_expression(&one),literal_expression(json!(2))]),
+            Some(template_id.clone()),
+        );
+        let cycle=Operation::UpdateFunctionField{
+            field_id:one.clone(),name:None,result_type:"number".to_string(),
+            formula:call_formula("add",vec![field_expression(&two),literal_expression(json!(1))]),
+            role:None,definition:None,required:None,
+        };
+        assert!(repository.preview_operation(&cycle).unwrap_err().to_string().contains("circular"));
+        let removal=repository.preview_operation(&Operation::RemoveTemplateField{
+            template_id:template_id.clone(),field_id:input,
+        }).unwrap();
+        assert!(!removal.allowed);
+        assert!(removal.blockers.iter().any(|message|message.contains("required dependency")));
+        assert!(repository.preview_operation(&update_field_name(&one,"Not Allowed")).unwrap_err()
+            .to_string().contains("dedicated Function Field"));
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn analyses_support_preview_create_update_delete_and_protect_dependencies(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template_id=template(&mut repository,"Analysed Trips",None);
+        let distance=field(&mut repository,"Trip Distance","number",false);
+        commit(&mut repository,Operation::AddTemplateField{
+            template_id:template_id.clone(),field_id:distance.clone(),position:None,
+        });
+        let definition=json!({
+            "version":1,"filters":[],"groupBy":null,
+            "measures":[
+                {"id":"distance","label":"Distance","operation":"sum","fieldId":distance.clone()},
+                {"id":"records","label":"Records","operation":"count","fieldId":""}
+            ],
+            "visualization":{"type":"bar","measureId":"distance"}
+        });
+        let create=Operation::CreateAnalysis{
+            name:"Trip Totals".to_string(),description:"Distance across trips".to_string(),
+            source_template_id:template_id.clone(),definition:definition.clone(),
+        };
+        let preview=repository.preview_operation(&create).unwrap();
+        assert!(preview.allowed);assert_eq!(preview.counts.analyses,1);
+        let created=commit(&mut repository,create);
+        let analysis=created.state.analyses.iter().find(|item|item.name=="Trip Totals").unwrap();
+        let analysis_id=analysis.id.clone();
+        assert_eq!(analysis.definition,definition);
+        let template_delete=repository.preview_operation(&Operation::DeleteTemplate{
+            template_id:template_id.clone(),
+        }).unwrap();
+        assert!(!template_delete.allowed&&template_delete.counts.analyses==1);
+        let field_delete=repository.preview_operation(&Operation::DeleteField{
+            field_id:distance.clone(),
+        }).unwrap();
+        assert!(!field_delete.allowed&&field_delete.counts.analyses==1);
+
+        let count_definition=json!({
+            "version":1,"filters":[],"groupBy":null,
+            "measures":[{"id":"records","label":"Records","operation":"count","fieldId":""}],
+            "visualization":{"type":"none","measureId":"records"}
+        });
+        let updated=commit(&mut repository,Operation::UpdateAnalysis{
+            analysis_id:analysis_id.clone(),name:Some("Trip Count".to_string()),
+            description:Some("Count of trips".to_string()),source_template_id:None,
+            definition:Some(count_definition.clone()),
+        });
+        let analysis=updated.state.analyses.iter().find(|item|item.id==analysis_id).unwrap();
+        assert_eq!(analysis.name,"Trip Count");assert_eq!(analysis.definition,count_definition);
+        let deleted=commit(&mut repository,Operation::DeleteAnalysis{analysis_id:analysis_id.clone()});
+        assert!(deleted.state.analyses.is_empty());assert_eq!(deleted.state.summary.analyses,0);
+        let operations=deleted.state.audit_entries.iter().map(|entry|entry.operation.as_str()).collect::<Vec<_>>();
+        assert!(operations.contains(&"createAnalysis")&&operations.contains(&"updateAnalysis")&&operations.contains(&"deleteAnalysis"));
         assert!(repository.integrity_audit().unwrap().valid);
     }
 

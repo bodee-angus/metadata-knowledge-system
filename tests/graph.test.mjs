@@ -507,6 +507,54 @@ test("clicking a node smoothly centres the camera while the force simulation kee
   });
 });
 
+test("wheel zoom persists while a selected moving node remains the camera target", async () => {
+  await withAnimationHarness(async (frames) => {
+    const surface = fakeGraphSurface();
+    const view = createKnowledgeGraphView(surface.canvas, relationalWorkspace());
+    let hit = null;
+    let point = null;
+    for (let y = 0; y <= 600 && !hit; y += 8) {
+      for (let x = 0; x <= 800 && !hit; x += 8) {
+        hit = view.hitTest(x, y, 10);
+        if (hit) point = { x, y };
+      }
+    }
+    assert.ok(hit && point, "A visible node should be available for wheel-focus interaction.");
+
+    const runFrame = (timestamp) => {
+      const next = frames.entries().next().value;
+      assert.ok(next, "The live graph should retain an animation frame.");
+      const [frameId, callback] = next;
+      frames.delete(frameId);
+      callback(timestamp);
+    };
+    const preventDefault = () => {};
+    surface.handlers.get("pointerdown")({
+      pointerId: 17,
+      clientX: point.x,
+      clientY: point.y,
+      button: 0,
+      shiftKey: false,
+      preventDefault,
+    });
+    surface.handlers.get("pointerup")({ pointerId: 17, clientX: point.x, clientY: point.y });
+    runFrame(0);
+    runFrame(500);
+
+    const focusedDistance = view.camera.distance;
+    surface.handlers.get("wheel")({ deltaY: -260, preventDefault });
+    const zoomedDistance = view.camera.distance;
+    assert.ok(zoomedDistance < focusedDistance, "A negative wheel delta should zoom towards the selected node.");
+
+    runFrame(750);
+    assert.equal(view.camera.distance, zoomedDistance,
+      "Persistent camera focus must not overwrite a manual wheel zoom on the next frame.");
+    assert.deepEqual(view.camera.target, view.selected.position,
+      "Wheel zoom must preserve the selected moving node as the camera target.");
+    view.destroy();
+  });
+});
+
 test("the graph module explicitly requires WebGL2 and a requestAnimationFrame render loop", () => {
   const source = fs.readFileSync(new URL("../src/graph.js", import.meta.url), "utf8");
   const build = fs.readFileSync(new URL("../scripts/build-preview.mjs", import.meta.url), "utf8");

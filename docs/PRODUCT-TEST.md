@@ -1,10 +1,10 @@
-# Clade 0.6.5 Windows product test
+# Clade 0.7.0 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Clade-Windows-Product-Test-0.6.5` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.7.0` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Clade_0.6.5_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.7.0_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,13 +23,14 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - product `Clade` and version `0.6.5`;
+   - product `Clade` and version `0.7.0`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
    - one user-selected Workspace Files root per workspace, with imports blocked until it is configured;
    - the readable `Inbox`, `Templates/<lineage>/Instances/<instance>`, and `Archive` hierarchy with stable-ID suffixes;
    - workspace deletion does not remove the selected external Workspace Files root;
    - cohesive 14px rounded collection shells;
+   - guided Function Fields and saved Analytics with charts and exact-value tables;
    - fresh and newly created workspace counts `0 / 0 / 0`;
    - no data shared between workspaces;
    - no Snapshot or demonstration data bundled;
@@ -54,7 +55,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.6.5, note which of these files exist:
+Before installing 0.7.0, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -81,7 +82,7 @@ Also prepare a small set of same-named files in different source directories, pl
 If `workspace-catalog.json` exists:
 
 1. Before installation, record recognizable objects, values, Links, workspace names, revisions, Inbox files, attachments, and the hashes of managed bytes in two workspaces. Record any existing `workspace_<id>.attachments` directories.
-2. Install and launch Clade 0.6.5.
+2. Install and launch Clade 0.7.0.
 3. If the active workspace has no configured Workspace Files root, confirm Clade explains the hierarchy before any native folder picker appears. Choose **Not Now** first. Confirm metadata remains intact and import actions stay disabled.
 4. Open Files setup again, choose `Clade Upgrade Files A`, and confirm every recorded Inbox file and attachment is copied into the readable hierarchy with matching size and SHA-256 before the configured path changes.
 5. Confirm the prior internal `.attachments` directory still exists as a retained backup. Clade must not delete it after migration.
@@ -89,14 +90,14 @@ If `workspace-catalog.json` exists:
 7. Edit one existing Link Field. Confirm the application requires an allowed target Template before committing the edited definition. Cancel if you do not want to alter the test data.
 8. Close and relaunch. Confirm the metadata migration is not repeated and no duplicate records or history entries appear.
 
-This proves migration through schema v4 preserves existing metadata while adding Link-target constraints, the Files Inbox, and immutable attachment ownership.
+This proves migration through schema v5 preserves existing metadata while adding Function Fields and saved Analytics on top of the existing Link, Inbox, and attachment model.
 
 ### Uncataloged 0.3 database
 
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch Clade 0.6.5.
+2. Install and launch Clade 0.7.0.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. If prompted for Workspace Files, choose **Not Now** and confirm the recognizable metadata remains usable. Then configure `Clade Upgrade Files A` from Files.
 5. Confirm any legacy managed files are copied and verified in the selected root while the private internal `.attachments` directory remains as a backup.
@@ -415,7 +416,7 @@ Do not delete the preserved 0.3 workspace during product testing.
 8. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
 9. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.6.5 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.7.0 does not provide end-user undo for an operation that already committed successfully.
 
 ## 20. Prove navigation, accessibility, and honest status
 
@@ -426,7 +427,19 @@ This proves transaction rollback. Version 0.6.5 does not provide end-user undo f
 5. Use searchable pickers, inline rename, Field-introduction movement, attachment controls, workspace manager, sidebar separator, and Base value editor entirely by keyboard where the native Windows file dialog permits.
 6. Run the integrity audit only now. Confirm it lists checks actually executed, including attachment verification, and reports measured counts. It must not display invented success before the run.
 
-## 21. Cleanup and recovery
+## 21. Prove Function Fields and Analytics
+
+1. On a disposable Template, create `Start Time` and `End Time` Date and time Fields and populate both on at least three Instances.
+2. Define a Function Field named `Duration`. Choose **Duration between**, then select `Start Time` and `End Time` in the guided Field pickers. Confirm the inferred result is Duration and the formula preview uses the canonical Field names.
+3. Commit. Confirm every matching Instance and Base shows a read-only **Calculated** value, changing an input recalculates immediately, and no ordinary value editor is offered for `Duration`.
+4. Clear one input. Confirm the Function Field honestly reports that it is waiting for inputs and the Instance becomes incomplete. Restore the input and confirm completion returns automatically.
+5. Attempt to make a Function depend on itself, create a dependency cycle, or reference a Field outside one of its Template contracts. Confirm preview or commit rejects the entire change without partial formula or derived-value writes.
+6. Open **Analytics** and create `Average Duration by Exact Template` using the disposable root Template, Exact Template grouping, Average of `Duration`, and a bar chart.
+7. Confirm descendant Instances are included, each exact Template receives its own group, the headline result matches a manual calculation, bars extend in the correct direction for signed data, and the exact-value table matches the chart.
+8. Edit the Analysis to use a line chart, rename it inline, navigate away and back, and relaunch Clade. Confirm the saved definition and chart preference persist by stable ID.
+9. Delete the disposable Analysis. Confirm impact review names the Analysis and no Instance value or Function definition changes.
+
+## 22. Cleanup and recovery
 
 Archive and permanently delete only disposable attachment copies. Use the workspace manager to switch away from and delete only disposable workspaces created for this test. Confirm their external Workspace Files roots remain, then remove those disposable roots manually only after verifying that they contain no needed files. Preserve the original application-data backup, every legacy internal migration backup, and the root-level 0.3 rollback database.
 

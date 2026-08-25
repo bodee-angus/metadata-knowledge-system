@@ -1174,7 +1174,12 @@ class WebGLKnowledgeGraph {
         if (releasedDraggedNode) this.reheat(1.25);
       },
       wheel: (event) => {
-        this.camera.distance = Math.max(2.5, Math.min(500, this.camera.distance * Math.exp(event.deltaY * 0.0012)));
+        const distance = Math.max(2.5, Math.min(500, this.camera.distance * Math.exp(event.deltaY * 0.0012)));
+        this.camera.distance = distance;
+        if (this.cameraFocus) {
+          this.cameraFocus.startDistance = distance;
+          this.cameraFocus.endDistance = distance;
+        }
         if (!this.running) this.renderOnce();
         event.preventDefault();
       },

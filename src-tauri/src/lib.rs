@@ -1,4 +1,5 @@
 mod attachment_storage;
+mod calculations;
 mod repository;
 mod workspace_manager;
 

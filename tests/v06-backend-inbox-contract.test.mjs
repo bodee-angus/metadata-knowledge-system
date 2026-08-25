@@ -17,9 +17,9 @@ test("native file selection uses the Tauri dialog plugin without PowerShell", as
   assert.doesNotMatch(`${library}\n${manager}`, /powershell\.exe|System\.Windows\.Forms|OpenFileDialog/);
 });
 
-test("schema v4 models a separate unowned Inbox and immutable owned attachments", async () => {
+test("schema v5 preserves a separate unowned Inbox and immutable owned attachments", async () => {
   const repository = await source("src-tauri/src/repository.rs");
-  assert.match(repository, /CURRENT_SCHEMA_VERSION:\s*i64\s*=\s*4/);
+  assert.match(repository, /CURRENT_SCHEMA_VERSION:\s*i64\s*=\s*5/);
   assert.match(repository, /CREATE TABLE inbox_files/);
   assert.match(repository, /status IN \('inbox','archived'\)/);
   assert.match(repository, /CREATE TRIGGER attachments_owner_immutable/);

@@ -108,7 +108,7 @@ jobs:
             "Data shared between workspaces: false"
             "Snapshot or demonstration data bundled: false"
             "Attachment ownership shared between Instances: false"
-            "Interface: Apple-inspired native system visual language; cohesive 14px rounded collection shells; searchable selectors; resizable connector tree; collapsible Inspector; global accent; recursive and embedded Bases; Files Inbox; WebGL2 Graph"
+            "Interface: Apple-inspired native system visual language; cohesive 14px rounded collection shells; searchable selectors; resizable connector tree; collapsible Inspector; global accent; recursive and embedded Bases; Files Inbox; Function Fields; Analytics charts; WebGL2 Graph"
           ) | Set-Content "$stage/RELEASE-MANIFEST.txt" -Encoding utf8
           "artifact_name=$artifactName" | Add-Content $env:GITHUB_OUTPUT
           "stage=$stage" | Add-Content $env:GITHUB_OUTPUT

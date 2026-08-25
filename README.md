@@ -2,9 +2,14 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.6.5
+## Version 0.7.0
 
-Version 0.6.5 adds user-selected Workspace Files roots and rounds the application's collection surfaces consistently while preserving the complete 0.6 feature set:
+Version 0.7.0 adds guided Function Fields and saved Analytics while preserving the complete Workspace Files and knowledge-system feature set:
+
+- read-only **Function Fields** built with a guided calculation editor that references stable Field IDs, validates Template contracts, rejects dependency cycles, and recalculates every affected Instance atomically;
+- duration calculations between Date or Date and time Fields, numeric and text operations, comparisons, list counts, typed results, human-readable duration display, and explicit calculation errors;
+- a first-class **Analytics** workspace for saved aggregate questions across a Template and all descendants, with optional grouping, typed measures, summary results, accessible bar or line charts, and exact-value tables;
+- schema-v5 persistence for formula definitions, dependencies, derived values, saved Analyses, Analysis dependencies, transactional previews, audits, and migration from every supported older workspace;
 
 - plain section headings throughout the application, without inline helper or exponent-style text;
 - click-to-centre Graph selection that reorients the 3D view around the chosen node;
@@ -63,6 +68,8 @@ The application provides:
 - a global Field Registry with definitions, types, direct introductions, allowed Link targets, reverse usage, and deterministic newest-first creation order;
 - Instance creation from both the global Instances page and every specific Template page;
 - typed value editing and ID-backed single and ordered-list Links;
+- guided Function Fields whose derived values remain read-only and participate in automatic completion;
+- saved Analytics that aggregate a Template branch into summaries, charts, and exact-value tables;
 - a workspace-wide grouped Instance index, live recursive Template Bases, and derived inbound relationship views;
 - clickable structured labels, stable-ID routes, Back and Forward history, and `Ctrl+K` search;
 - a searchable, navigable 3D force graph whose nodes and edges are projected from the same live workspace state;
@@ -159,7 +166,7 @@ Workspace display names are editable, but storage never depends on those names. 
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\<opaque-workspace-id>.sqlite3
 ```
 
-The catalog records each workspace's selected Workspace Files root. A pre-0.6.5 `<opaque-workspace-id>.attachments` directory may remain beside the database as a retained migration backup, but it is not the configured root after migration.
+The catalog records each workspace's selected Workspace Files root. A pre-0.7.0 `<opaque-workspace-id>.attachments` directory may remain beside the database as a retained migration backup, but it is not the configured root after migration.
 
 Each workspace owns a separate SQLite database, selected file root, revision history, Templates, Fields, Instances, values, and Links. Switching replaces the active repository; it never merges or shares records or files. Selected roots cannot overlap one another or Clade's private application-data directory.
 
@@ -167,9 +174,9 @@ Deleting a workspace is blocked when it is active or is the final workspace. An 
 
 Theme, accent colour, and sidebar width are application presentation preferences and intentionally remain the same when switching workspaces. They are not workspace domain data.
 
-## Upgrade preservation and schema v4
+## Upgrade preservation and schema v5
 
-Version 0.6.5 uses workspace schema version 4. Existing managed workspaces retain their Templates, Fields, Instances, values, Links, and history. When the user selects a Workspace Files root, legacy internally stored managed files are copied into it and verified before configuration commits. The legacy internal folder remains as a backup.
+Version 0.7.0 uses workspace schema version 5. Existing managed workspaces retain their Templates, Fields, Instances, values, Links, files, and history. Migration 5 adds Function Field definitions and dependencies, derived-value state, and saved Analytics without rewriting ordinary values. When the user selects a Workspace Files root, legacy internally stored managed files are copied into it and verified before configuration commits. The legacy internal folder remains as a backup.
 
 A configured external root may be temporarily missing, offline, or unavailable without blocking metadata startup. Clade continues to open the workspace database and reports file actions as unavailable until the root returns or the user selects another verified destination.
 
@@ -179,7 +186,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.6.5`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.7.0`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -189,7 +196,7 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.6.5_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.7.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
 Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install, metadata and legacy-file migration, Workspace Files setup and root safety, visual, adaptive-selector, hierarchy, Field-movement, completion, Link-constraint, workspace-Instance, grouped-Base, embedded-Base, Files Inbox, attachment, 3D Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 
@@ -213,7 +220,7 @@ npm ci
 npm test
 ```
 
-Run the governed SQLite, schema-v4, managed-file-storage, and workspace-manager tests:
+Run the governed SQLite, schema-v5, calculation, Analytics, managed-file-storage, and workspace-manager tests:
 
 ```bash
 cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -225,7 +232,7 @@ Build the Windows installer on a configured Windows machine:
 npm run tauri:build -- --bundles nsis -- --locked
 ```
 
-The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, derived completion, full-height global collections, cohesive 14-pixel rounded collection shells, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, exact-Template inbound embedded Bases, click-to-centre WebGL2 graph projection and simulation, stable Template-tree refresh after deletion, Workspace Files setup and import gating, readable collision-safe file paths, verified root changes, missing-root metadata startup, Inbox and attachment ownership lifecycles, external-root retention on workspace deletion, sidebar/Inspector/accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v4 migration, package-version consistency, and locked release provenance.
+The acceptance suite verifies blank creation, absence of Snapshot data, stable-ID propagation, searchable and keyboard-accessible selectors, adaptive picker-dialog sizing, constrained Links, safe Field-introduction moves, Function evaluation and cycle rejection, saved Analytics and chart data, derived completion, full-height global collections, cohesive rounded collection shells, the recursive workspace-wide Instances forest, recursive newest-first Template Base projections, exact-Template inbound embedded Bases, click-to-centre WebGL2 graph projection and simulation, stable Template-tree refresh after deletion, Workspace Files setup and import gating, readable collision-safe file paths, verified root changes, missing-root metadata startup, Inbox and attachment ownership lifecycles, external-root retention on workspace deletion, sidebar/Inspector/accent persistence, workspace isolation, safe path derivation, deletion crash reconciliation, 0.3 copy-and-retain migration, schema-v5 migration, package-version consistency, and locked release provenance.
 
 ## Current limits
 

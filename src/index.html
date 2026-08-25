@@ -52,14 +52,23 @@
           <a class="nav-item" href="#/fields" data-route data-view="fields"><span>Fields</span><span class="count" id="field-count">0</span></a>
           <a class="nav-item" href="#/instances" data-route data-view="instances"><span>Instances</span><span class="count" id="instance-count">0</span></a>
           <a class="nav-item" href="#/bases" data-route data-view="bases"><span>Bases</span><span class="count" id="base-count">0</span></a>
+          <a class="nav-item" href="#/analytics" data-route data-view="analytics"><span>Analytics</span><span class="count" id="analysis-count">0</span></a>
           <a class="nav-item" href="#/files" data-route data-view="files"><span>Files</span><span class="count" id="file-count">0</span></a>
           <a class="nav-item" href="#/graph" data-route data-view="graph"><span>Graph</span></a>
           <a class="nav-item" href="#/history" data-route data-view="history"><span>History</span></a>
         </nav>
 
         <section class="hierarchy-navigation" aria-labelledby="hierarchy-label">
-          <div class="nav-label-row"><p class="nav-label" id="hierarchy-label">Template hierarchy</p><button class="tiny-button" id="new-root-template" type="button" aria-label="Create root Template" title="Create root Template"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg></button></div>
-          <div id="template-tree" class="template-tree" role="tree" aria-label="Template hierarchy"></div>
+          <div class="nav-label-row">
+            <p class="nav-label" id="hierarchy-label">Template Hierarchy</p>
+            <div class="nav-label-actions">
+              <button class="tiny-button" id="toggle-template-tree" type="button" aria-label="Expand all Templates" title="Expand all Templates" aria-pressed="false">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 5 4 4 4-4"/><path d="m4 9 4 4 4-4"/></svg>
+              </button>
+              <button class="tiny-button" id="new-root-template" type="button" aria-label="Create root Template" title="Create root Template"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg></button>
+            </div>
+          </div>
+          <div id="template-tree" class="template-tree" role="tree" aria-label="Template Hierarchy"></div>
         </section>
 
         <footer class="sidebar-footer">

@@ -4,7 +4,7 @@
 
 Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.6.5 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
+Version 0.7.0 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. The Snapshot informed application behavior only. The user defines each new system from inside the application.
 
 ## Current stack
 
@@ -18,7 +18,7 @@ Version 0.6.5 does not bundle or import the user's Snapshot, Templates, Fields, 
 
 ## Visual and interaction system
 
-The 0.6.5 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+The 0.7.0 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
 
 Major collection shells share a 14-pixel radius token and a complete boundary. Table headers and rows are clipped by that outer shell, so Field Registry, Instances, Bases, lists, cards, hierarchy canvases, managed-file lists, fact grids, and related collection surfaces do not expose sharp outer corners. A table nested inside an already rounded parent can remain borderless to avoid a doubled frame.
 
@@ -73,7 +73,7 @@ The installed application stores its catalog and managed data under:
 %APPDATA%\com.bodeeangus.metadataknowledgesystem\workspaces\workspace_<32-hex-character-id>.sqlite3
 ```
 
-The catalog contains a schema version, one active workspace ID, an ordered list of registered workspace IDs, and an optional validated Workspace Files root for each workspace. Names, summaries, revisions, and file records are read from the workspace databases, so the catalog cannot become an alternate source of truth for domain metadata. A pre-0.6.5 `workspace_<id>.attachments` directory may remain beside a database as a retained migration backup.
+The catalog contains a schema version, one active workspace ID, an ordered list of registered workspace IDs, and an optional validated Workspace Files root for each workspace. Names, summaries, revisions, and file records are read from the workspace databases, so the catalog cannot become an alternate source of truth for domain metadata. A pre-0.7.0 `workspace_<id>.attachments` directory may remain beside a database as a retained migration backup.
 
 Workspace IDs are opaque, immutable identities. An internal database path is derived only after validating the exact `workspace_` plus 32 hexadecimal-character format. Editable display names, including names containing spaces, slashes, dots, or other filename-sensitive characters, never determine those private paths.
 
@@ -96,9 +96,9 @@ Workspace deletion is a governed application-level operation:
 
 Startup reconciliation covers both crash boundaries. If the catalog still references staged private data, the database family and any staged active legacy directory are restored. If the catalog no longer references them, staged private data is removed. Deletion never resolves a target from a display name or arbitrary path. The user-selected external Workspace Files root, and any legacy internal migration backup retained after that root was configured, are outside the deletion staging protocol and are never deleted with the workspace.
 
-## Schema v4 migration and rollback backup
+## Schema v5 migration and rollback backup
 
-The current workspace schema version is 4. Migration 3 adds:
+The current workspace schema version is 5. Migration 3 adds:
 
 - `fields.allowed_target_template_id`, referencing the one allowed Template branch for a Link or List of Links Field;
 - the `attachments` table, including immutable owner, original and managed names, MIME type, size, checksum, display order, status, and timestamps;
@@ -107,6 +107,8 @@ The current workspace schema version is 4. Migration 3 adds:
 Existing schema-v2 managed databases are upgraded transactionally. Existing non-Link Fields remain unaffected. Legacy Link Fields can temporarily have a null target in stored migration data, but the application requires a valid target Template before a new Link Field is created or an edited Link Field is committed. Existing Link values remain preserved.
 
 Migration 4 adds the workspace-scoped `inbox_files` table, lifecycle ordering and status index, and the unowned Inbox-to-exclusive-attachment claiming boundary. Existing schema-v3 workspaces are upgraded transactionally without changing their Templates, Fields, Instances, values, attachments, or audit history.
+
+Migration 5 adds canonical Function Field metadata, stable-ID formula dependencies, derived-value state, saved `analyses`, and Analysis dependencies. Existing ordinary Fields and values remain unchanged. Formula definitions and Analysis definitions are validated before commit, and every migration runs inside the same repository transaction and integrity boundary.
 
 When the application starts without a workspace catalog, it looks for the 0.3 database:
 
@@ -129,10 +131,12 @@ Every durable domain object has an immutable internal identifier. Names and defi
 | Workspace | Workspace ID | name and active selection |
 | Template | Template ID | name, definition, parent, naming convention, ordered Field contract |
 | Field | Field ID | name, definition, type, role, required marker, allowed Link target Template |
+| Function Field | Field ID | result type and stable-ID formula AST; dependency rows and values are derived |
 | Field introduction | Template ID + Field ID | direct position and inherited reach |
 | Instance | Instance ID | name, Template association, Field values, Notes; completion is derived |
 | Link value | source Instance ID + Field ID + ordinal | target Instance ID; target display name is resolved live |
 | Base | selected Template ID and a live query | hierarchy groups, columns, and rows are derived live |
+| Analysis | Analysis ID | name, description, source Template, grouping, measures, and chart preference |
 | Attachment | Attachment ID | immutable owning Instance, metadata, order, active/archive status; bytes live in managed storage |
 
 A Field label in the Registry, a Template contract, an Instance editor, a Base column, a validation message, or a search result is another view of the same Field row. Renaming any editable appearance invokes one canonical operation by Field ID. When the transaction commits, the workspace is re-read and every view displays the new name without rewriting values or changing routes.
@@ -186,7 +190,15 @@ The allowed target Template is also linkable metadata on the Field detail page. 
 
 An Instance is complete when every Field in its effective Template contract has a nonblank value. An empty contract satisfies that condition and is complete.
 
-Blank text, `null`, and empty lists are incomplete. Numeric zero and checkbox `false` are populated. Completion is recomputed after value, contract, Field-introduction, and classification changes and when an older workspace opens under schema v4. Adding an unfilled inherited Field reopens affected Instances; filling the final value completes them automatically.
+Blank text, `null`, and empty lists are incomplete. Numeric zero and checkbox `false` are populated. A Function Field is populated only when its typed calculation succeeds; a missing input or calculation error keeps the Instance incomplete. Completion is recomputed after value, formula, contract, Field-introduction, and classification changes and when an older workspace opens under schema v5. Adding an unfilled inherited Field reopens affected Instances; filling the final blank input completes them automatically after derived values recalculate.
+
+## Function Fields
+
+A Function Field is a canonical Field with `field_type = function`, a declared result type, and a versioned formula abstract syntax tree. Formula Field references use immutable Field IDs rather than names, so renaming an input does not alter the calculation. Derived values are read-only projections and cannot be written through ordinary value operations.
+
+The guided editor exposes typed operations for date and time duration, arithmetic, aggregation across list values, text combination, and comparisons. Creation and edits validate operation arity, input types, result type, dependency existence, every Template contract in which the Function Field appears, and the complete Function dependency graph. Cycles and dependencies outside any effective contract are rejected before mutation.
+
+After a permitted change, derived values are recalculated in dependency order for every affected Instance within the transaction. A calculation failure is stored as derived error state for honest display and completion, not converted into an invented value.
 
 ## Bases
 
@@ -211,6 +223,14 @@ The global `#/instances` destination is a Base-like projection across every root
 A workspace-wide forest cannot safely expose arbitrary Field columns because unrelated roots may have no common contract. Its universal columns are therefore **Instance**, **Exact Template**, **Completion**, **Created**, and **Edited**. Instance and Template cells retain canonical navigation. **Created** uses the immutable creation timestamp rather than last-modified time. Dedicated `#/base/<template-id>` views continue to expose the selected Template's effective Fields and typed cell editors.
 
 Every dedicated and embedded Base also appends **Created** and **Edited** as universal system metadata. Those columns are not part of the selected Template's Field contract and therefore do not allow descendant-only user Fields to leak into ancestor Bases. Exact-group ordering continues to use **Created**; changing an Instance updates **Edited** without reordering it.
+
+## Saved Analytics
+
+An Analysis is a saved aggregate definition, not a copied result set. It selects one source Template branch, optional exact-Template or Field-value grouping, and a typed measure such as count, distinct count, sum, average, minimum, maximum, earliest, or latest. The source branch always includes the selected Template and every descendant Template.
+
+Analysis definitions reference Templates and Fields by immutable ID. The repository validates source reachability, measure compatibility, and dependencies before commit. Deleting or changing a Field or Template reports dependent Analyses in impact preview and cannot silently leave a saved definition pointing at missing metadata.
+
+The renderer evaluates each Analysis from the same normalized Instance and derived Function values used elsewhere in the workspace. Its detail view presents the headline result, an accessible native SVG bar or line chart when selected, and an exact-value table. Charts are a presentation of the aggregate result; they are never a second source of truth.
 
 ## Automatic embedded inbound Bases
 
@@ -334,15 +354,15 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.6.5. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
+Snapshot import is deliberately absent from 0.7.0. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace; it may not seed first run.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.6.5 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.7.0 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.6.5 does not provide:
+Version 0.7.0 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;
