@@ -519,6 +519,31 @@ impl WorkspaceManager {
             return self.lifecycle_result();
         }
         let state = self.repository.get_workspace_state()?;
+        let existing_vault = self
+            .attachment_storage
+            .existing_portable_vault(&canonical_root, workspace_id)
+            .map_err(WorkspaceManagerError::Governance)?;
+        if let Some(info) = existing_vault.as_ref() {
+            if let Some(observed) = self.observed_vault_heads.get(workspace_id) {
+                if observed != &info.head.snapshot_sha256 {
+                    return Err(WorkspaceManagerError::Governance(
+                        "This portable Clade vault changed on another installation. Open it before reconnecting; no data was overwritten."
+                            .to_string(),
+                    ));
+                }
+            } else if state.workspace.revision != info.head.workspace_revision {
+                return Err(WorkspaceManagerError::Governance(
+                    "Open this existing Clade vault before reconnecting it so Clade can compare both revisions safely."
+                        .to_string(),
+                ));
+            }
+            if state.workspace.revision < info.head.workspace_revision {
+                return Err(WorkspaceManagerError::Governance(
+                    "This portable Clade vault contains a newer revision. Open it before reconnecting; no data was overwritten."
+                        .to_string(),
+                ));
+            }
+        }
         let previous_root = self
             .catalog
             .workspace_file_roots
@@ -559,22 +584,31 @@ impl WorkspaceManager {
                 None => error,
             }));
         }
-        let publication = match self.attachment_storage.publish_vault_snapshot_at(
-            &prepared.canonical_root,
-            workspace_id,
-            &state.workspace.name,
-            state.workspace.revision,
-            &self.writer_id,
-            None,
-            |path| self.repository.snapshot_to(path).map_err(|error| error.to_string()),
-        ) {
-            Ok(publication) => publication,
-            Err(error) => {
-                let _ = self
-                    .attachment_storage
-                    .rollback_prepared_workspace_root(&prepared);
-                return Err(WorkspaceManagerError::Governance(error));
-            }
+        let existing_head = existing_vault.as_ref().map(|info| &info.head);
+        let (publication, next_head_sha256) = if existing_head
+            .is_some_and(|head| head.workspace_revision == state.workspace.revision)
+        {
+            (None, existing_head.unwrap().snapshot_sha256.clone())
+        } else {
+            let publication = match self.attachment_storage.publish_vault_snapshot_at(
+                &prepared.canonical_root,
+                workspace_id,
+                &state.workspace.name,
+                state.workspace.revision,
+                &self.writer_id,
+                existing_head.map(|head| head.snapshot_sha256.as_str()),
+                |path| self.repository.snapshot_to(path).map_err(|error| error.to_string()),
+            ) {
+                Ok(publication) => publication,
+                Err(error) => {
+                    let _ = self
+                        .attachment_storage
+                        .rollback_prepared_workspace_root(&prepared);
+                    return Err(WorkspaceManagerError::Governance(error));
+                }
+            };
+            let next_head_sha256 = publication.head.snapshot_sha256.clone();
+            (Some(publication), next_head_sha256)
         };
         let mut next_catalog = self.catalog.clone();
         next_catalog.workspace_file_roots.insert(
@@ -593,11 +627,17 @@ impl WorkspaceManager {
         #[cfg(not(test))]
         let persist_result = persist_catalog(&self.catalog_path, &next_catalog);
         if let Err(error) = persist_result {
-            if let Err(rollback) = rollback_unpublished_catalog_vault(
-                &self.attachment_storage,
-                &publication,
-                &prepared,
-            ) {
+            let rollback_result = match publication.as_ref() {
+                Some(publication) => rollback_unpublished_catalog_vault(
+                    &self.attachment_storage,
+                    publication,
+                    &prepared,
+                ),
+                None => self
+                    .attachment_storage
+                    .rollback_prepared_workspace_root(&prepared),
+            };
+            if let Err(rollback) = rollback_result {
                 // Another writer may now rely on both the immutable child and
                 // the human-readable payload. The ordered helper preserves it
                 // when the shared head can no longer be rolled back safely.
@@ -624,7 +664,7 @@ impl WorkspaceManager {
             .map_err(WorkspaceManagerError::Governance)?;
         self.observed_vault_heads.insert(
             workspace_id.to_string(),
-            publication.head.snapshot_sha256,
+            next_head_sha256,
         );
         self.vault_warnings.remove(workspace_id);
         self.lifecycle_result_with_warnings(vec![format!(

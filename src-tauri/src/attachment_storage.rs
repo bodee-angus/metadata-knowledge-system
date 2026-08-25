@@ -180,6 +180,35 @@ impl AttachmentStorage {
         inspect_portable_vault_root(&canonical_root)
     }
 
+    pub(crate) fn existing_portable_vault(
+        &self,
+        selected_root: &Path,
+        workspace_id: &str,
+    ) -> Result<Option<PortableVaultInfo>, String> {
+        validate_workspace_id(workspace_id)?;
+        let canonical_root = validate_selected_root(selected_root, workspace_id)?;
+        if fs::read_dir(&canonical_root)
+            .map_err(storage_error)?
+            .next()
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let marker_path = canonical_root.join(PRIVATE_DIRECTORY).join(MARKER_FILE);
+        let marker = parse_workspace_marker(&fs::read(&marker_path).map_err(storage_error)?)?;
+        if marker.version == LEGACY_EXTERNAL_LAYOUT_VERSION {
+            if marker.head.is_some() {
+                return Err("The legacy Clade workspace marker contains an unexpected portable head.".to_string());
+            }
+            return Ok(None);
+        }
+        let info = inspect_portable_vault_root(&canonical_root)?;
+        if info.workspace_id != workspace_id {
+            return Err("The selected vault belongs to a different workspace.".to_string());
+        }
+        Ok(Some(info))
+    }
+
     pub(crate) fn current_vault_head(
         &self,
         workspace_id: &str,
