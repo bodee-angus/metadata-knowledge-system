@@ -3130,7 +3130,7 @@ mod tests {
                 |path| fs::write(path, b"initial database image").map_err(storage_error),
             )
             .unwrap();
-        let importing = vault.join(PRIVATE_DIRECTORY).join(IMPORT_DIRECTORY);
+        let importing = private_subdirectory(&vault, IMPORT_DIRECTORY);
         fs::create_dir_all(&importing).unwrap();
         let owned = importing.join(format!(
             "portable_snapshot_{}_orphan.sqlite3",

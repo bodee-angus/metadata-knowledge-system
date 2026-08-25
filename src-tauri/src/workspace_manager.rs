@@ -4524,7 +4524,11 @@ mod tests {
         let stale_relative = stale_path.strip_prefix(&canonical_original).unwrap().to_path_buf();
 
         fs::rename(&canonical_original, &moved_root).unwrap();
-        manager
+        // Simulate metadata recovered from a newer local cache while the old
+        // configured root is offline. Normal governed writes correctly refuse
+        // to proceed until the portable vault is reconnected.
+        let result = manager
+            .repository
             .commit_operation(
                 Operation::UpdateInstance {
                     instance_id,
@@ -4535,6 +4539,10 @@ mod tests {
                 },
                 state.workspace.revision,
             )
+            .unwrap();
+        manager
+            .attachment_storage
+            .set_workspace_layout(&workspace_id, &result.state)
             .unwrap();
         let moved_stale_path = moved_root.join(&stale_relative);
         assert!(moved_stale_path.is_file());
