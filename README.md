@@ -2,9 +2,17 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.8.0
+## Version 0.9.0
 
-Version 0.8.0 turns each chosen Workspace Folder into a complete portable Clade vault while preserving the Function Fields, Analytics, managed files, and knowledge-system feature set:
+Version 0.9.0 adds deterministic intrinsic structure while preserving every user-defined Template and the portable-vault, Function Field, Analytics, managed-file, and knowledge-system feature set:
+
+- a separate, read-only **Intrinsic Templates** system for Year, Quarter, Month, Date, Country, State / Province, City, and Address, identified independently from display names so similarly named user Templates remain untouched;
+- authoritative **Temporal Fields** that create and reuse canonical Year → Quarter → Month → Date Instances without adding redundant user-facing Fields;
+- provider-ready **Location Fields** that accept precise or broad structured locations and create and reuse the available Country → State / Province → City → Address structure without selecting or embedding an external geocoder;
+- first-class intrinsic Instances and derived relationships in Bases, navigation, search, Embedded Bases, and the 3D Graph;
+- cycle-safe, unlimited incoming Embedded Base traversal grouped by shortest relationship depth, with one appearance per reachable Instance and an explainable source-to-target path;
+- schema-v6 migration that preserves existing user-defined `Time`, `Location`, `Date`, `Address`, `City`, `State`, and similarly named structures exactly as user data, with no inferred conversion or merge;
+- safe inspection and restoration of supported older portable vault snapshots through a migrated copy, leaving immutable synchronized revisions untouched;
 
 - complete portable Workspace Folders containing verified knowledge-database revisions, history, and attachments, suitable for a user-managed iCloud Drive, OneDrive, Dropbox, or other synchronized location;
 - **Open Existing Folder** and **Refresh** flows that reconstruct the same workspace on another Clade installation without opening a live SQLite database inside a cloud-sync folder;
@@ -18,7 +26,7 @@ Version 0.8.0 turns each chosen Workspace Folder into a complete portable Clade 
 - read-only **Function Fields** built with a guided calculation editor that references stable Field IDs, validates Template contracts, rejects dependency cycles, and recalculates every affected Instance atomically;
 - duration calculations between Date or Date and time Fields, numeric and text operations, comparisons, list counts, typed results, human-readable duration display, and explicit calculation errors;
 - a first-class **Analytics** workspace for saved aggregate questions across a Template and all descendants, with optional grouping, typed measures, summary results, accessible bar or line charts, and exact-value tables;
-- schema-v5 persistence for formula definitions, dependencies, derived values, saved Analyses, Analysis dependencies, transactional previews, audits, and migration from every supported older workspace;
+- schema-v6 persistence for intrinsic identity, canonical keys, derived relationships, formula definitions, dependencies, saved Analyses, transactional previews, audits, and migration from every supported older workspace;
 
 - plain section headings throughout the application, without inline helper or exponent-style text;
 - click-to-centre Graph selection that reorients the 3D view around the chosen node;
@@ -57,12 +65,14 @@ A genuinely fresh installation creates a removable **Example Workspace** and a s
 
 Every newly created workspace begins with exactly:
 
-- 0 Templates;
+- 0 user-defined Templates;
 - 0 Fields;
-- 0 Instances;
+- 0 user-defined Instances;
 - 0 attachments;
 - no imported Snapshot;
 - no predefined ontology.
+
+Clade also provides eight protected Intrinsic Templates in their own interface. They are system vocabulary rather than a predefined user ontology, and their canonical Instances appear only when a Temporal or Location value requires them.
 
 The supplied Snapshot informed application behavior only. None of its Templates, Fields, Instances, Notes, documents, or files are bundled.
 
@@ -116,7 +126,17 @@ The global **Instances** destination applies the same pruning, exact-Template gr
 
 **Created** and **Edited** are universal system columns on the Field Registry and every full or embedded Base. They do not become user-defined Fields or weaken the shared-contract rule. Sorting follows **Created**; an edit refreshes **Edited** without moving the row.
 
-When an Instance is the actual target of one or more Link values, its detail page automatically shows nonempty embedded inbound Bases. Each exact source Template receives its own panel containing only linked Instances created from that Template. Multiple linking Fields from the same exact Template share the panel, and a source Instance linked through more than one of them appears once. The authoritative relationship remains the outbound Link value; no second backlink is stored or edited.
+When an Instance is the actual target of one or more Link or derived intrinsic relationships, its detail page automatically shows nonempty embedded inbound Bases. Direct incoming relationships remain the nearest level. Clade then follows incoming relationships to any depth with breadth-first traversal, prevents cycles from recursing forever, displays each reachable Instance at its shortest depth only, and retains the relationship path that explains why it appears. Panels remain separated by exact source Template and relationship depth rather than being limited to primary, secondary, and tertiary hard-coded levels. The authoritative relationship remains the outbound Link or the Temporal/Location value; no separately editable backlink is stored.
+
+## Intrinsic structure and authoritative values
+
+Intrinsic Templates are protected system concepts with stable intrinsic keys. Their display names do not participate in the uniqueness rules for user Templates, so a user-defined `Date` or `Location` can coexist with the system concept of the same name. Intrinsic Templates are independent concepts rather than members of the user Template inheritance tree; their containment is represented by canonical Instance relationships.
+
+A Temporal Field stores one authoritative ISO temporal value and its precision. When needed, Clade resolves and reuses the corresponding canonical chain—for example `August 25, 2026 → August 2026 → Q3 2026 → 2026`. Date-time functions consume the authoritative value directly.
+
+A Location Field stores a structured authoritative value containing any available label, street address, city, region, postal code, country, country code, coordinates, and provider identity. Clade derives the geographic levels that the supplied information can support. Provider-backed search and geocoding remain an explicit future integration decision; version 0.9.0 does not send location data to an external service.
+
+Intrinsic Instances cannot be created, renamed, reclassified, assigned values, or deleted through ordinary operations. Canonical uniqueness is enforced per Intrinsic Template. Changing or clearing an authoritative Field replaces only that Field's source-to-intrinsic resolution edge; shared canonical Instances and their deterministic containment relationships remain available for reuse.
 
 ## Files and managed attachments
 
@@ -166,11 +186,12 @@ Removing an attachment from an Instance sends it to the application-wide **Archi
 
 ## 3D knowledge graph
 
-Graph is a first-class workspace destination. It renders every current Template and Instance without fixture data, with three relationship families:
+Graph is a first-class workspace destination. It renders every current Template and Instance without fixture data, with four relationship families:
 
 - Template inheritance;
 - Template-to-Instance governance;
 - Instance-to-Instance Link and List of Links values.
+- automatically derived Temporal and Location relationships.
 
 The view uses a WebGL2 renderer with a high-performance GPU preference and a continuously active deterministic force simulation. Every visible node has a projected text label. Nodes strongly repel one another, short high-strength links pull connected nodes together, and dragging one node lets the rest of the graph respond. Clicking a node selects it and reorients the 3D view so that node becomes the centre of the visible space. The view also supports orbit, pan, zoom, pause/resume, reset, search, focus, selection, hit testing, and direct navigation to the selected Template or Instance. If WebGL2 is unavailable, Clade shows a clear unsupported-hardware state rather than a broken canvas.
 
@@ -191,9 +212,9 @@ Removing or deleting a workspace is blocked when it is active or is the final wo
 
 Theme, accent colour, and sidebar width are application presentation preferences and intentionally remain the same when switching workspaces. They are not workspace domain data.
 
-## Upgrade preservation, portable vaults, and schema v5
+## Upgrade preservation, portable vaults, and schema v6
 
-Version 0.8.0 continues to use workspace schema version 5. Existing managed workspaces retain their Templates, Fields, Instances, values, Links, files, Functions, Analytics, and history. On first 0.8 open, a previously selected attachment-only folder is upgraded to portable vault version 2. The populated 0.7 local database is authoritative: Clade checkpoints it, copies and verifies a complete image into the existing chosen folder, then publishes the portable head. The original local database and prior attachment layout remain available as rollback backups.
+Version 0.9.0 upgrades managed working copies to schema version 6. Existing managed workspaces retain their user Templates, Fields, Instances, values, Links, files, Functions, Analytics, and history. New intrinsic records use reserved IDs and protected display-name columns, so same-named user-defined temporal or geographic structures remain unchanged. Supported schema-v5 portable snapshots are migrated only after being copied into an in-memory inspection database or private working copy; immutable synchronized snapshots are never rewritten. A previously selected attachment-only folder still follows the preservation-first portable-vault upgrade: the populated local database is authoritative, is checkpointed and verified before publication, and its original database and prior attachment layout remain rollback backups.
 
 A configured portable folder may be temporarily missing, offline, or unavailable without erasing its local working copy. Clade reports the disconnected state and prevents synchronization-dependent changes until the folder returns, refreshes, or is safely reconnected. A newer local recovery revision and a newer remote head are both preserved; neither is silently overwritten.
 
@@ -203,7 +224,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.8.0`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.9.0`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -213,7 +234,7 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.8.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.9.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
 Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install Example Workspace behavior, no-loss 0.7 migration, cross-install portable-vault refresh and stale-writer protection, managed-file Open/Reveal, visual, hierarchy, Field-reordering, date/time display, Function, Analytics, Base, Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 
@@ -237,7 +258,7 @@ npm ci
 npm test
 ```
 
-Run the governed SQLite, schema-v5, calculation, Analytics, managed-file-storage, and workspace-manager tests:
+Run the governed SQLite, schema-v6, intrinsic-resolution, calculation, Analytics, managed-file-storage, and workspace-manager tests:
 
 ```bash
 cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -249,13 +270,14 @@ Build the Windows installer on a configured Windows machine:
 npm run tauri:build -- --bundles nsis -- --locked
 ```
 
-The acceptance suite verifies the fresh-only removable Example Workspace, blank creation, absence of Snapshot data, stable-ID propagation, drag-and-drop Field ordering, human-readable dates and times, Functions, Analytics, recursive Bases, Graph behavior, portable vault publication and refresh, stale/divergent revision refusal, preservation-first 0.7 migration, readable collision-safe file paths, Inbox and attachment lifecycles, native Open/Reveal, portable-folder retention, workspace isolation, crash recovery, schema-v5 migration, package-version consistency, and locked release provenance.
+The acceptance suite verifies the fresh-only removable Example Workspace, blank user ontology, absence of Snapshot data, stable-ID propagation, drag-and-drop Field ordering, human-readable dates and times, Function Fields, Analytics, intrinsic canonical reuse, migration collision safety, unlimited relationship-depth Bases with provenance, derived Graph edges, portable vault publication and refresh, stale/divergent revision refusal, preservation-first 0.7 and schema-v5 migration, readable collision-safe file paths, Inbox and attachment lifecycles, native Open/Reveal, portable-folder retention, workspace isolation, crash recovery, package-version consistency, and locked release provenance.
 
 ## Current limits
 
 - No Snapshot or Obsidian-vault importer.
 - JSON export exists in the backend but has no interface.
 - No saved custom Base filters, user-defined groupings, or layouts beyond the canonical hierarchy projection.
+- No provider-backed location search/geocoding or automatic mapping of an existing user-designed temporal/geographic ontology into Intrinsic Templates.
 - No end-user undo for a committed operation.
 - No simultaneous multi-user editing, automatic semantic merge of divergent revisions, or multi-window live subscription. Portable vault transport is provided by the user's local or cloud-synchronized filesystem; Clade verifies revisions and refuses unsafe overwrites.
 - No workspace duplicate, archive, export, or restore interface, and no automatic backup scheduler.

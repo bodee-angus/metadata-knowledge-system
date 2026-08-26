@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
+mod intrinsics;
+
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, Error)]
 pub enum RepositoryError {
@@ -35,8 +37,10 @@ pub struct WorkspaceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSummary {
     pub templates: i64,
+    pub intrinsic_templates: i64,
     pub fields: i64,
     pub instances: i64,
+    pub intrinsic_instances: i64,
     pub analyses: i64,
     pub attachments: i64,
     pub attachment_bytes: i64,
@@ -49,6 +53,8 @@ pub struct WorkspaceSummary {
 pub struct TemplateRecord {
     pub id: String,
     pub name: String,
+    pub kind: String,
+    pub intrinsic_key: Option<String>,
     pub definition: String,
     pub parent_template_id: Option<String>,
     /// The effective convention inherited from this Template's root.
@@ -103,11 +109,22 @@ pub struct InstanceRecord {
     pub id: String,
     pub name: String,
     pub template_id: String,
+    pub canonical_key: Option<String>,
     pub notes: String,
     pub completed: bool,
     pub values: Vec<InstanceValueRecord>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedRelationshipRecord {
+    pub source_instance_id: String,
+    pub target_instance_id: String,
+    pub relation_kind: String,
+    pub field_id: Option<String>,
+    pub provenance: Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -178,6 +195,7 @@ pub struct WorkspaceState {
     pub templates: Vec<TemplateRecord>,
     pub fields: Vec<FieldRecord>,
     pub instances: Vec<InstanceRecord>,
+    pub derived_relationships: Vec<DerivedRelationshipRecord>,
     pub analyses: Vec<AnalysisRecord>,
     pub attachments: Vec<AttachmentRecord>,
     pub inbox_files: Vec<InboxFileRecord>,
@@ -473,6 +491,7 @@ impl Repository {
              PRAGMA busy_timeout = 5000;",
         )?;
         apply_migrations(&mut connection)?;
+        intrinsics::seed_templates(&connection)?;
         {
             let transaction=connection.transaction()?;
             recompute_all_instance_completion(&transaction)?;
@@ -976,10 +995,8 @@ impl Repository {
         Ok(())
     }
 
-    /// Reads a portable image without opening it through the migration path or
-    /// changing either the image or the current local working copy. Callers use
-    /// this before restore so a validly hashed but foreign/mislabelled database
-    /// can never replace user data.
+    /// Validates a portable image without mutating it. Supported older images
+    /// are copied into memory and migrated there before their state is read.
     pub(crate) fn inspect_portable_image(source: &Path) -> Result<WorkspaceState, RepositoryError> {
         let connection = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.execute_batch(
@@ -1014,17 +1031,24 @@ impl Repository {
             [CURRENT_SCHEMA_VERSION],
             |row| row.get(0),
         )?;
-        if schema_version != CURRENT_SCHEMA_VERSION
-            || migration_count != CURRENT_SCHEMA_VERSION
-            || unexpected_migrations != 0
-        {
+        if schema_version < 1 || schema_version > CURRENT_SCHEMA_VERSION
+            || migration_count != schema_version || unexpected_migrations != 0 {
             return Err(RepositoryError::Governance(format!(
-                "Portable workspace schema {schema_version} is not the expected schema {CURRENT_SCHEMA_VERSION}."
+                "Portable workspace schema {schema_version} is not supported by this Clade release."
             )));
         }
-        validate_storage_integrity(&connection)?;
+        let mut migrated=Connection::open_in_memory()?;
+        {
+            let backup=Backup::new(&connection,&mut migrated)?;
+            backup.run_to_completion(64,Duration::from_millis(10),None)?;
+        }
+        migrated.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        apply_migrations(&mut migrated)?;
+        intrinsics::seed_templates(&migrated)?;
+        recompute_all_instance_completion(&migrated)?;
+        validate_storage_integrity(&migrated)?;
         let path_text = source.to_string_lossy().into_owned();
-        load_workspace_state(&connection, &path_text)
+        load_workspace_state(&migrated, &path_text)
     }
 
     /// Replaces this installation's private working copy from a verified
@@ -1040,6 +1064,9 @@ impl Repository {
              PRAGMA synchronous=NORMAL;
              PRAGMA busy_timeout=5000;",
         )?;
+        apply_migrations(&mut self.connection)?;
+        intrinsics::seed_templates(&self.connection)?;
+        recompute_all_instance_completion(&self.connection)?;
         Ok(())
     }
 }
@@ -1290,6 +1317,47 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), RepositoryError> 
         transaction.commit()?;
         applied = 5;
     }
+    if applied < 6 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE templates ADD COLUMN template_kind TEXT NOT NULL DEFAULT 'user'
+               CHECK (template_kind IN ('user','intrinsic'));
+             ALTER TABLE templates ADD COLUMN intrinsic_key TEXT;
+             ALTER TABLE templates ADD COLUMN intrinsic_display_name TEXT;
+             CREATE UNIQUE INDEX idx_templates_intrinsic_key
+               ON templates(intrinsic_key) WHERE intrinsic_key IS NOT NULL;
+             ALTER TABLE fields ADD COLUMN semantic_type TEXT
+               CHECK (semantic_type IS NULL OR semantic_type IN ('temporal','location'));
+             ALTER TABLE instances ADD COLUMN canonical_key TEXT;
+             ALTER TABLE instances ADD COLUMN intrinsic_display_name TEXT;
+             CREATE UNIQUE INDEX idx_instances_intrinsic_canonical
+               ON instances(template_id,canonical_key) WHERE canonical_key IS NOT NULL;
+             CREATE TABLE derived_relationships (
+               id TEXT PRIMARY KEY,
+               source_instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+               target_instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE RESTRICT,
+               relation_kind TEXT NOT NULL CHECK (relation_kind IN ('temporal','location')),
+               field_id TEXT REFERENCES fields(id) ON DELETE CASCADE,
+               provenance_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(provenance_json)),
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               CHECK (source_instance_id <> target_instance_id)
+             );
+             CREATE INDEX idx_derived_relationships_source
+               ON derived_relationships(source_instance_id);
+             CREATE INDEX idx_derived_relationships_target
+               ON derived_relationships(target_instance_id);
+             CREATE INDEX idx_derived_relationships_field
+               ON derived_relationships(field_id) WHERE field_id IS NOT NULL;",
+        )?;
+        intrinsics::seed_templates(&transaction)?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version,name) VALUES (6,'intrinsic-templates-and-derived-values')",
+            [],
+        )?;
+        transaction.commit()?;
+        applied = 6;
+    }
     if applied != CURRENT_SCHEMA_VERSION {
         return Err(RepositoryError::Governance(format!(
             "Unsupported workspace schema version {applied}. Expected {CURRENT_SCHEMA_VERSION}."
@@ -1500,7 +1568,7 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
     )?;
     let fields = {
         let mut statement = connection.prepare(
-            "SELECT id,name,field_type,allowed_target_template_id,role,definition,required,
+            "SELECT id,name,COALESCE(semantic_type,field_type),allowed_target_template_id,role,definition,required,
                     function_result_type,formula_json,created_at,updated_at
              FROM fields ORDER BY name COLLATE NOCASE,id"
         )?;
@@ -1519,44 +1587,53 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
     };
     let template_rows = {
         let mut statement = connection.prepare(
-            "SELECT id,name,definition,parent_template_id,version,created_at,updated_at
-             FROM templates ORDER BY name COLLATE NOCASE,id"
+            "SELECT id,COALESCE(intrinsic_display_name,name),template_kind,intrinsic_key,
+                    definition,parent_template_id,version,created_at,updated_at
+             FROM templates
+             ORDER BY CASE template_kind WHEN 'user' THEN 0 ELSE 1 END,
+                      COALESCE(intrinsic_display_name,name) COLLATE NOCASE,id"
         )?;
         let rows=statement.query_map([], |row| Ok((
             row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?,
-            row.get::<_,Option<String>>(3)?, row.get::<_,i64>(4)?,
-            row.get::<_,String>(5)?, row.get::<_,String>(6)?,
+            row.get::<_,Option<String>>(3)?, row.get::<_,String>(4)?,
+            row.get::<_,Option<String>>(5)?, row.get::<_,i64>(6)?,
+            row.get::<_,String>(7)?, row.get::<_,String>(8)?,
         )))?;
         let collected=rows.collect::<Result<Vec<_>,_>>()?;
         collected
     };
     let mut templates = Vec::with_capacity(template_rows.len());
-    for (id,name,definition,parent_template_id,version,created_at,updated_at) in template_rows {
+    for (id,name,kind,intrinsic_key,definition,parent_template_id,version,created_at,updated_at) in template_rows {
         templates.push(TemplateRecord {
             naming_convention: effective_naming_convention(connection,&id)?,
             direct_field_ids: direct_field_ids(connection,&id)?,
             effective_field_ids: effective_field_ids(connection,&id)?,
-            id,name,definition,parent_template_id,version,created_at,updated_at,
+            id,name,kind,intrinsic_key,definition,parent_template_id,version,created_at,updated_at,
         });
     }
     let instance_rows = {
         let mut statement = connection.prepare(
-            "SELECT id,name,template_id,notes,completed,created_at,updated_at
-             FROM instances ORDER BY name COLLATE NOCASE,id"
+            "SELECT id,COALESCE(intrinsic_display_name,name),template_id,canonical_key,
+                    notes,completed,created_at,updated_at
+             FROM instances
+             ORDER BY CASE WHEN canonical_key IS NULL THEN 0 ELSE 1 END,
+                      COALESCE(intrinsic_display_name,name) COLLATE NOCASE,id"
         )?;
         let rows=statement.query_map([], |row| Ok((
             row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?,
-            row.get::<_,String>(3)?, row.get::<_,bool>(4)?, row.get::<_,String>(5)?, row.get::<_,String>(6)?,
+            row.get::<_,Option<String>>(3)?, row.get::<_,String>(4)?, row.get::<_,bool>(5)?,
+            row.get::<_,String>(6)?, row.get::<_,String>(7)?,
         )))?;
         let collected=rows.collect::<Result<Vec<_>,_>>()?;
         collected
     };
     let mut instances = Vec::with_capacity(instance_rows.len());
-    for (id,name,template_id,notes,completed,created_at,updated_at) in instance_rows {
+    for (id,name,template_id,canonical_key,notes,completed,created_at,updated_at) in instance_rows {
         instances.push(InstanceRecord {
-            values: load_instance_values(connection,&id)?, id,name,template_id,notes,completed,created_at,updated_at,
+            values: load_instance_values(connection,&id)?, id,name,template_id,canonical_key,notes,completed,created_at,updated_at,
         });
     }
+    let derived_relationships=intrinsics::load_relationships(connection)?;
     let attachments=load_attachments(connection)?;
     let inbox_files=load_inbox_files(connection)?;
     let analyses=load_analyses(connection)?;
@@ -1565,16 +1642,18 @@ fn load_workspace_state(connection: &Connection, database_path: &str) -> Result<
     let audit_entries=load_audit_entries(connection,Some(250))?;
     Ok(WorkspaceState {
         summary: WorkspaceSummary {
-            templates:templates.len() as i64,
+            templates:templates.iter().filter(|template|template.kind=="user").count() as i64,
+            intrinsic_templates:templates.iter().filter(|template|template.kind=="intrinsic").count() as i64,
             fields:fields.len() as i64,
-            instances:instances.len() as i64,
+            instances:instances.iter().filter(|instance|instance.canonical_key.is_none()).count() as i64,
+            intrinsic_instances:instances.iter().filter(|instance|instance.canonical_key.is_some()).count() as i64,
             analyses:analyses.len() as i64,
             attachments:attachments.len() as i64,
             attachment_bytes,
             inbox_files:inbox_files.len() as i64,
             inbox_file_bytes,
         },
-        workspace,templates,fields,instances,analyses,attachments,inbox_files,audit_entries,
+        workspace,templates,fields,instances,derived_relationships,analyses,attachments,inbox_files,audit_entries,
     })
 }
 
@@ -1729,7 +1808,8 @@ fn descendant_template_ids(connection:&Connection,template_id:&str,include_self:
 fn entity_reference(connection:&Connection,kind:&str,id:&str)->Result<EntityReference,RepositoryError>{
     let table=match kind{"template"=>"templates","field"=>"fields","instance"=>"instances","analysis"=>"analyses",_
         =>return Err(RepositoryError::Governance(format!("Unknown entity kind: {kind}")))};
-    let name=connection.query_row(&format!("SELECT name FROM {table} WHERE id=?1"),[id],|row|row.get(0))
+    let name_column=if matches!(kind,"template"|"instance"){"COALESCE(intrinsic_display_name,name)"}else{"name"};
+    let name=connection.query_row(&format!("SELECT {name_column} FROM {table} WHERE id=?1"),[id],|row|row.get(0))
         .optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown {kind} ID: {id}")))?;
     Ok(EntityReference{id:id.to_string(),kind:kind.to_string(),name})
 }
@@ -1741,7 +1821,52 @@ fn base_preview(connection:&Connection,operation:&Operation)->Result<ImpactPrevi
     })
 }
 
+fn validate_system_operation_boundaries(
+    connection:&Connection,
+    operation:&Operation,
+)->Result<(),RepositoryError>{
+    let user_template=|id:&str|intrinsics::ensure_user_template(connection,id);
+    let user_instance=|id:&str|intrinsics::ensure_user_instance(connection,id);
+    match operation{
+        Operation::CreateTemplate{parent_template_id,..}=>{
+            if let Some(id)=parent_template_id{user_template(id)?;}
+        }
+        Operation::UpdateTemplate{template_id,parent_template_id,..}=>{
+            user_template(template_id)?;
+            if let ParentPatch::Set(id)=parent_template_id{user_template(id)?;}
+        }
+        Operation::SetTemplateParent{template_id,parent_template_id}=>{
+            user_template(template_id)?;
+            if let Some(id)=parent_template_id{user_template(id)?;}
+        }
+        Operation::DeleteTemplate{template_id}=>user_template(template_id)?,
+        Operation::CreateField{template_id,..}|Operation::CreateFunctionField{template_id,..}=>{
+            if let Some(id)=template_id{user_template(id)?;}
+        }
+        Operation::AddTemplateField{template_id,..}
+        |Operation::RemoveTemplateField{template_id,..}
+        |Operation::ReorderTemplateField{template_id,..}=>user_template(template_id)?,
+        Operation::MoveFieldIntroduction{from_template_id,to_template_id,..}=>{
+            user_template(from_template_id)?;user_template(to_template_id)?;
+        }
+        Operation::CreateInstance{template_id,..}=>user_template(template_id)?,
+        Operation::UpdateInstance{instance_id,template_id,..}=>{
+            user_instance(instance_id)?;
+            if let Some(id)=template_id{user_template(id)?;}
+        }
+        Operation::ReclassifyInstance{instance_id,template_id}=>{
+            user_instance(instance_id)?;user_template(template_id)?;
+        }
+        Operation::DeleteInstance{instance_id}
+        |Operation::SetInstanceValue{instance_id,..}
+        |Operation::ClearInstanceValue{instance_id,..}=>user_instance(instance_id)?,
+        _=>{}
+    }
+    Ok(())
+}
+
 fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<ImpactPreview,RepositoryError>{
+    validate_system_operation_boundaries(connection,operation)?;
     let mut preview=base_preview(connection,operation)?;
     match operation {
         Operation::RenameWorkspace{name}=>{
@@ -1896,7 +2021,7 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
             if let Some(name)=name {require_name(name,"Field")?;ensure_unique_name(connection,"fields",Some(field_id),name,"Field")?;}
             if let Some(role)=role{normalise_role(role)?;}
             let (current_type,current_target):(String,Option<String>)=connection.query_row(
-                "SELECT field_type,allowed_target_template_id FROM fields WHERE id=?1",
+                "SELECT COALESCE(semantic_type,field_type),allowed_target_template_id FROM fields WHERE id=?1",
                 [field_id],
                 |row|Ok((row.get(0)?,row.get(1)?)),
             )?;
@@ -2150,6 +2275,7 @@ fn preview_operation_on(connection:&Connection,operation:&Operation)->Result<Imp
 }
 
 fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i64)->Result<(),RepositoryError>{
+    validate_system_operation_boundaries(transaction,operation)?;
     match operation {
         Operation::RenameWorkspace{name}=>{
             let name=name.trim();
@@ -2228,7 +2354,7 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
                 json!({"parentTemplateId":parent_template_id}))?;
         }
         Operation::DeleteTemplate{template_id}=>{
-            let name:String=transaction.query_row("SELECT name FROM templates WHERE id=?1",[template_id],|row|row.get(0))?;
+            let name:String=transaction.query_row("SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",[template_id],|row|row.get(0))?;
             let formerly_direct=direct_field_ids(transaction,template_id)?;
             for field_id in &formerly_direct{
                 let memberships:i64=transaction.query_row(
@@ -2262,10 +2388,12 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
         Operation::CreateField{name,field_type,allowed_target_template_id,role,definition,required,template_id,position}=>{
             let id=generate_id(transaction,"field")?;
             let field_type=normalise_field_type(field_type)?; let role=normalise_role(role)?;
+            let (storage_type,semantic_type)=field_storage_contract(&field_type);
             validate_allowed_target_contract(transaction,&field_type,allowed_target_template_id.as_deref(),true)?;
             transaction.execute(
-                "INSERT INTO fields(id,name,field_type,allowed_target_template_id,role,definition,required) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![id,name.trim(),field_type,allowed_target_template_id.as_deref().map(str::trim),role,definition.trim(),required]
+                "INSERT INTO fields(id,name,field_type,semantic_type,allowed_target_template_id,role,definition,required)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![id,name.trim(),storage_type,semantic_type,allowed_target_template_id.as_deref().map(str::trim),role,definition.trim(),required]
             )?;
             if let Some(template)=template_id {
                 add_template_field(transaction,template,&id,*position)?;
@@ -2310,7 +2438,7 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             let before=field_audit_payload(transaction,field_id)?;
             let affected_templates=all_templates_effectively_using_field(transaction,field_id)?;
             let (previous_type,previous_target):(String,Option<String>)=transaction.query_row(
-                "SELECT field_type,allowed_target_template_id FROM fields WHERE id=?1",
+                "SELECT COALESCE(semantic_type,field_type),allowed_target_template_id FROM fields WHERE id=?1",
                 [field_id],
                 |row|Ok((row.get(0)?,row.get(1)?)),
             )?;
@@ -2329,7 +2457,14 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
                 ||role.is_some()||definition.is_some()||required.is_some();
             if let Some(next_type)=field_type {
                 let next_type=normalise_field_type(next_type)?;
-                if next_type!=previous_type{clear_field_values(transaction,field_id)?;transaction.execute("UPDATE fields SET field_type=?1 WHERE id=?2",params![next_type,field_id])?;}
+                if next_type!=previous_type{
+                    clear_field_values(transaction,field_id)?;
+                    let (storage_type,semantic_type)=field_storage_contract(&next_type);
+                    transaction.execute(
+                        "UPDATE fields SET field_type=?1,semantic_type=?2 WHERE id=?3",
+                        params![storage_type,semantic_type,field_id],
+                    )?;
+                }
             }
             transaction.execute(
                 "UPDATE fields SET allowed_target_template_id=?1 WHERE id=?2",
@@ -2364,7 +2499,7 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
                 transaction,next_name,&affected_templates,&dependencies
             )?;
             transaction.execute(
-                "UPDATE fields SET field_type=?1,allowed_target_template_id=NULL,
+                "UPDATE fields SET field_type=?1,semantic_type=NULL,allowed_target_template_id=NULL,
                    function_result_type=?2,formula_json=?3,updated_at=CURRENT_TIMESTAMP
                  WHERE id=?4",
                 params![function_storage_type(&result_type),result_type,serde_json::to_string(formula)?,field_id],
@@ -2481,30 +2616,33 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),"Reclassified Instance",json!({"fromTemplateId":previous,"toTemplateId":template_id}))?;
         }
         Operation::DeleteInstance{instance_id}=>{
-            let name:String=transaction.query_row("SELECT name FROM instances WHERE id=?1",[instance_id],|row|row.get(0))?;
+            let name:String=transaction.query_row("SELECT COALESCE(intrinsic_display_name,name) FROM instances WHERE id=?1",[instance_id],|row|row.get(0))?;
             transaction.execute("DELETE FROM instances WHERE id=?1",[instance_id])?;
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),&format!("Deleted Instance {name}"),json!({"name":name}))?;
         }
         Operation::SetInstanceValue{instance_id,field_id,value}=>{
             validate_value_for_instance(transaction,instance_id,field_id,value)?;
-            let field_type:String=transaction.query_row("SELECT field_type FROM fields WHERE id=?1",[field_id],|row|row.get(0))?;
+            let field_type:String=transaction.query_row("SELECT COALESCE(semantic_type,field_type) FROM fields WHERE id=?1",[field_id],|row|row.get(0))?;
             let before=load_value(transaction,instance_id,field_id)?;
+            let stored_value=intrinsics::normalize_authoritative_value(&field_type,value)?;
             transaction.execute("DELETE FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id])?;
             transaction.execute("DELETE FROM instance_links WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id])?;
-            if !is_blank(value) {
+            intrinsics::clear_field_resolution(transaction,instance_id,field_id)?;
+            if !is_blank(&stored_value) {
                 if matches!(field_type.as_str(),"link"|"linkList") {
-                    for (ordinal,target) in link_target_ids(&field_type,value)?.iter().enumerate(){
+                    for (ordinal,target) in link_target_ids(&field_type,&stored_value)?.iter().enumerate(){
                         transaction.execute("INSERT INTO instance_links(instance_id,field_id,ordinal,target_instance_id) VALUES(?1,?2,?3,?4)",
                             params![instance_id,field_id,ordinal as i64,target])?;
                     }
                 }else{
                     transaction.execute("INSERT INTO instance_values(instance_id,field_id,value_json) VALUES(?1,?2,?3)",
-                        params![instance_id,field_id,serde_json::to_string(value)?])?;
+                        params![instance_id,field_id,serde_json::to_string(&stored_value)?])?;
+                    intrinsics::resolve_authoritative_value(transaction,instance_id,field_id,&field_type,&stored_value)?;
                 }
             }
             transaction.execute("UPDATE instances SET completed=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),"Set typed Instance value",
-                json!({"fieldId":field_id,"before":before,"after":value}))?;
+                json!({"fieldId":field_id,"before":before,"after":stored_value}))?;
         }
         Operation::ClearInstanceValue{instance_id,field_id}=>{
             ensure_field_effective_for_instance(transaction,instance_id,field_id)?;
@@ -2512,6 +2650,7 @@ fn apply_operation(transaction:&Transaction<'_>,operation:&Operation,revision:i6
             let before=load_value(transaction,instance_id,field_id)?;
             transaction.execute("DELETE FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id])?;
             transaction.execute("DELETE FROM instance_links WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id])?;
+            intrinsics::clear_field_resolution(transaction,instance_id,field_id)?;
             transaction.execute("UPDATE instances SET completed=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;
             audit(transaction,revision,operation.kind(),"instance",Some(instance_id),"Cleared Instance value",json!({"fieldId":field_id,"before":before}))?;
         }
@@ -2673,7 +2812,7 @@ fn validate_link_targets_after_parent_change(
     next_parent_template_id:Option<&str>,
 )->Result<(),RepositoryError>{
     let mut statement=connection.prepare(
-        "SELECT DISTINCT field.name,target.name,target.template_id,field.allowed_target_template_id
+        "SELECT DISTINCT field.name,COALESCE(target.intrinsic_display_name,target.name),target.template_id,field.allowed_target_template_id
          FROM instance_links links
          JOIN fields field ON field.id=links.field_id
          JOIN instances target ON target.id=links.target_instance_id
@@ -2729,7 +2868,7 @@ fn validate_existing_link_targets(
     allowed_target_template_id:&str,
 )->Result<(),RepositoryError>{
     let mut statement=connection.prepare(
-        "SELECT DISTINCT target.id,target.name,target.template_id
+        "SELECT DISTINCT target.id,COALESCE(target.intrinsic_display_name,target.name),target.template_id
          FROM instance_links links
          JOIN instances target ON target.id=links.target_instance_id
          WHERE links.field_id=?1
@@ -2742,7 +2881,7 @@ fn validate_existing_link_targets(
         let (_id,name,template_id)=row?;
         if !template_is_same_or_descendant(connection,&template_id,allowed_target_template_id)?{
             let allowed_name:String=connection.query_row(
-                "SELECT name FROM templates WHERE id=?1",
+                "SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",
                 [allowed_target_template_id],
                 |row|row.get(0),
             )?;
@@ -2786,9 +2925,18 @@ fn normalise_field_type(value:&str)->Result<String,RepositoryError>{
     let value=match compact.as_str(){
         "text"=>"text","number"=>"number","checkbox"|"boolean"|"bool"=>"checkbox","date"=>"date","datetime"=>"datetime",
         "link"=>"link","linklist"|"listoflinks"=>"linkList","textlist"|"listoftext"=>"textList","numberlist"|"listofnumbers"=>"numberList",
+        "temporal"|"temporalfield"=>"temporal","location"|"locationfield"=>"location",
         _=>return Err(RepositoryError::Governance(format!("Unsupported Field Type: {value}."))),
     };
     Ok(value.to_string())
+}
+
+fn field_storage_contract(field_type:&str)->(String,Option<String>){
+    match field_type{
+        "temporal"=>("datetime".to_string(),Some("temporal".to_string())),
+        "location"=>("text".to_string(),Some("location".to_string())),
+        other=>(other.to_string(),None),
+    }
 }
 
 fn ensure_standard_field_operation(connection:&Connection,field_id:&str)->Result<(),RepositoryError>{
@@ -2818,10 +2966,11 @@ fn ensure_function_field_operation(connection:&Connection,field_id:&str)->Result
 }
 
 fn field_value_type(connection:&Connection,field_id:&str)->Result<String,RepositoryError>{
-    connection.query_row(
-        "SELECT COALESCE(function_result_type,field_type) FROM fields WHERE id=?1",
+    let value:String=connection.query_row(
+        "SELECT COALESCE(function_result_type,semantic_type,field_type) FROM fields WHERE id=?1",
         [field_id],|row|row.get(0),
-    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Field ID: {field_id}")))
+    ).optional()?.ok_or_else(||RepositoryError::Governance(format!("Unknown Field ID: {field_id}")))?;
+    Ok(if value=="temporal"{"datetime".to_string()}else{value})
 }
 
 fn formula_expression_type(connection:&Connection,node:&Value)->Result<String,RepositoryError>{
@@ -2963,7 +3112,7 @@ fn validate_function_template_dependencies(
         let effective=effective_field_ids(connection,template)?.into_iter().collect::<HashSet<_>>();
         if let Some(missing)=dependencies.iter().find(|dependency|!effective.contains(*dependency)){
             let dependency_name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[missing],|row|row.get(0))?;
-            let template_name:String=connection.query_row("SELECT name FROM templates WHERE id=?1",[template],|row|row.get(0))?;
+            let template_name:String=connection.query_row("SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",[template],|row|row.get(0))?;
             return Err(RepositoryError::Governance(format!(
                 "Function Field {function_name} requires {dependency_name}, which is not available on Template {template_name}."
             )));
@@ -3016,7 +3165,7 @@ fn validate_all_function_contracts(connection:&Connection)->Result<(),Repository
             if let Some(missing)=all_dependencies[function].iter().find(|dependency|!effective.contains(*dependency)){
                 let function_name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[function],|row|row.get(0))?;
                 let dependency_name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[missing],|row|row.get(0))?;
-                let template_name:String=connection.query_row("SELECT name FROM templates WHERE id=?1",[&template],|row|row.get(0))?;
+                let template_name:String=connection.query_row("SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",[&template],|row|row.get(0))?;
                 return Err(RepositoryError::Governance(format!("Function Field {function_name} requires {dependency_name}, which is not available on Template {template_name}.")));
             }
         }
@@ -3146,7 +3295,7 @@ fn ensure_parent_change_valid(connection:&Connection,template_id:&str,parent_id:
         let inherited:HashSet<_>=effective_field_ids(connection,parent)?.into_iter().collect();
         for moved_template_id in descendant_template_ids(connection,template_id,true)?{
             for duplicate in direct_field_ids(connection,&moved_template_id)?.iter().filter(|id|inherited.contains(*id)){
-                let template_name:String=connection.query_row("SELECT name FROM templates WHERE id=?1",[&moved_template_id],|row|row.get(0))?;
+                let template_name:String=connection.query_row("SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",[&moved_template_id],|row|row.get(0))?;
                 let field_name:String=connection.query_row("SELECT name FROM fields WHERE id=?1",[duplicate],|row|row.get(0))?;
                 return Err(RepositoryError::Governance(format!(
                     "Template {template_name} directly declares Field {field_name}, which the proposed parent chain already supplies."
@@ -3332,7 +3481,7 @@ fn move_field_destination_conflict(
     for introduction in direct_template_ids_for_field(connection,field_id)?{
         if introduction==from_template_id{continue;}
         let introduction_name:String=connection.query_row(
-            "SELECT name FROM templates WHERE id=?1",
+            "SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",
             [&introduction],
             |row|row.get(0),
         )?;
@@ -3507,6 +3656,12 @@ fn clear_instance_fields(transaction:&Transaction<'_>,instance_id:&str,field_ids
     for field in field_ids{
         changed|=transaction.execute("DELETE FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance_id,field])?>0;
         changed|=transaction.execute("DELETE FROM instance_links WHERE instance_id=?1 AND field_id=?2",params![instance_id,field])?>0;
+        let derived_before:i64=transaction.query_row(
+            "SELECT COUNT(*) FROM derived_relationships WHERE source_instance_id=?1 AND field_id=?2",
+            params![instance_id,field],|row|row.get(0),
+        )?;
+        intrinsics::clear_field_resolution(transaction,instance_id,field)?;
+        changed|=derived_before>0;
     }
     if changed{transaction.execute("UPDATE instances SET completed=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[instance_id])?;}
     Ok(())
@@ -3520,6 +3675,7 @@ fn clear_field_values(transaction:&Transaction<'_>,field_id:&str)->Result<(),Rep
         collected};
     transaction.execute("DELETE FROM instance_values WHERE field_id=?1",[field_id])?;
     transaction.execute("DELETE FROM instance_links WHERE field_id=?1",[field_id])?;
+    intrinsics::clear_all_field_resolutions(transaction,field_id)?;
     for id in ids{transaction.execute("UPDATE instances SET completed=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[id])?;}
     Ok(())
 }
@@ -3556,7 +3712,7 @@ fn reopen_instances_missing_field(transaction:&Transaction<'_>,field_id:&str)->R
 fn next_generated_name(transaction:&Transaction<'_>,template_id:&str)->Result<String,RepositoryError>{
     let root=root_template_id(transaction,template_id)?;
     transaction.execute("INSERT INTO naming_sequences(root_template_id) VALUES(?1) ON CONFLICT(root_template_id) DO NOTHING",[&root])?;
-    let root_name:String=transaction.query_row("SELECT name FROM templates WHERE id=?1",[&root],|row|row.get(0))?;
+    let root_name:String=transaction.query_row("SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",[&root],|row|row.get(0))?;
     let stem=root_name.trim_end_matches(" Template").trim();
     loop{
         let number:i64=transaction.query_row("SELECT next_value FROM naming_sequences WHERE root_template_id=?1",[&root],|row|row.get(0))?;
@@ -3594,7 +3750,7 @@ fn validate_value_for_instance(connection:&Connection,instance_id:&str,field_id:
     ensure_field_effective_for_instance(connection,instance_id,field_id)?;
     ensure_field_value_is_editable(connection,field_id)?;
     let (field_type,allowed_target_template_id):(String,Option<String>)=connection.query_row(
-        "SELECT field_type,allowed_target_template_id FROM fields WHERE id=?1",
+        "SELECT COALESCE(semantic_type,field_type),allowed_target_template_id FROM fields WHERE id=?1",
         [field_id],
         |row|Ok((row.get(0)?,row.get(1)?)),
     )?;
@@ -3608,13 +3764,13 @@ fn validate_value_for_instance(connection:&Connection,instance_id:&str,field_id:
             if !seen.insert(target.clone()){return Err(RepositoryError::Governance("A List of Links cannot contain the same target twice.".to_string()));}
             entity_reference(connection,"instance",&target)?;
             let (target_name,target_template_id):(String,String)=connection.query_row(
-                "SELECT name,template_id FROM instances WHERE id=?1",
+                "SELECT COALESCE(intrinsic_display_name,name),template_id FROM instances WHERE id=?1",
                 [&target],
                 |row|Ok((row.get(0)?,row.get(1)?)),
             )?;
             if !template_is_same_or_descendant(connection,&target_template_id,&allowed_target_template_id)?{
                 let allowed_name:String=connection.query_row(
-                    "SELECT name FROM templates WHERE id=?1",
+                    "SELECT COALESCE(intrinsic_display_name,name) FROM templates WHERE id=?1",
                     [&allowed_target_template_id],
                     |row|row.get(0),
                 )?;
@@ -3629,6 +3785,9 @@ fn validate_value_for_instance(connection:&Connection,instance_id:&str,field_id:
 
 fn validate_typed_value(field_type:&str,value:&Value)->Result<(),RepositoryError>{
     if is_blank(value){return Ok(());}
+    if matches!(field_type,"temporal"|"location"){
+        return intrinsics::validate_authoritative_value(field_type,value);
+    }
     let valid=match field_type{
         "text"|"date"|"datetime"|"link"=>value.is_string(),"number"=>value.is_number(),"checkbox"=>value.is_boolean(),
         "linkList"|"textList"=>value.as_array().is_some_and(|values|values.iter().all(Value::is_string)),
@@ -3656,7 +3815,7 @@ fn load_stored_value(connection:&Connection,instance_id:&str,field_id:&str)->Res
     if let Some(value_json)=connection.query_row(
         "SELECT value_json FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance_id,field_id],|row|row.get::<_,String>(0)
     ).optional()?{return Ok(Some(serde_json::from_str(&value_json)?));}
-    let field_type=connection.query_row("SELECT field_type FROM fields WHERE id=?1",[field_id],|row|row.get::<_,String>(0)).optional()?;
+    let field_type=connection.query_row("SELECT COALESCE(semantic_type,field_type) FROM fields WHERE id=?1",[field_id],|row|row.get::<_,String>(0)).optional()?;
     let mut statement=connection.prepare("SELECT target_instance_id FROM instance_links WHERE instance_id=?1 AND field_id=?2 ORDER BY ordinal")?;
     let rows=statement.query_map(params![instance_id,field_id],|row|row.get::<_,String>(0))?;
     let ids=rows.collect::<Result<Vec<_>,_>>()?;
@@ -3679,9 +3838,16 @@ fn load_value_with_status(
     }
     let formula:Value=serde_json::from_str(&formula_json)?;
     let evaluation=calculations::evaluate(&formula,|dependency|{
+        let dependency_type=connection.query_row(
+            "SELECT COALESCE(semantic_type,field_type) FROM fields WHERE id=?1",
+            [dependency],|row|row.get::<_,String>(0),
+        ).map_err(|error|error.to_string())?;
         load_value_with_status(connection,instance_id,dependency,stack)
             .map_err(|error|error.to_string())
-            .and_then(|(value,error,_)|match error{Some(error)=>Err(error),None=>Ok(value)})
+            .and_then(|(value,error,_)|match error{
+                Some(error)=>Err(error),
+                None=>Ok(value.map(|item|intrinsics::calculation_value(&dependency_type,item))),
+            })
     });
     stack.remove(field_id);
     match evaluation{
@@ -3741,7 +3907,7 @@ fn template_audit_payload(connection:&Connection,template_id:&str)->Result<Value
 
 fn field_audit_payload(connection:&Connection,field_id:&str)->Result<Value,RepositoryError>{
     Ok(connection.query_row(
-        "SELECT name,field_type,allowed_target_template_id,role,definition,required,
+        "SELECT name,COALESCE(semantic_type,field_type),allowed_target_template_id,role,definition,required,
                 function_result_type,formula_json FROM fields WHERE id=?1",
         [field_id],|row|{
         let function_result_type=row.get::<_,Option<String>>(6)?;
@@ -3850,6 +4016,8 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
     )?;
     let function_contract_errors=if validate_all_function_contracts(connection).is_err(){1}else{0};
     let analysis_contract_errors=if validate_all_analysis_contracts(connection).is_err(){1}else{0};
+    let (reserved_intrinsic_errors,canonical_intrinsic_errors,derived_relationship_errors)=
+        intrinsics::integrity_errors(connection)?;
     let mut attachment_metadata_errors=0;
     for attachment in load_attachments(connection)?{
         let status_valid=validate_attachment_status(&attachment.status).is_ok();
@@ -3905,7 +4073,7 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
     let mut field_target_contract_errors=0;
     {
         let mut statement=connection.prepare(
-            "SELECT field_type,allowed_target_template_id FROM fields ORDER BY id"
+            "SELECT COALESCE(semantic_type,field_type),allowed_target_template_id FROM fields ORDER BY id"
         )?;
         let rows=statement.query_map([],|row|Ok((
             row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?
@@ -3932,7 +4100,7 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
             collected};
         for field in stored{
             if !effective.contains(&field){contract_errors+=1;continue;}
-            let field_type:String=connection.query_row("SELECT field_type FROM fields WHERE id=?1",[&field],|row|row.get(0))?;
+            let field_type:String=connection.query_row("SELECT COALESCE(semantic_type,field_type) FROM fields WHERE id=?1",[&field],|row|row.get(0))?;
             let primitive:i64=connection.query_row("SELECT COUNT(*) FROM instance_values WHERE instance_id=?1 AND field_id=?2",params![instance,field],|row|row.get(0))?;
             let links:i64=connection.query_row("SELECT COUNT(*) FROM instance_links WHERE instance_id=?1 AND field_id=?2",params![instance,field],|row|row.get(0))?;
             if matches!(field_type.as_str(),"link"|"linkList"){
@@ -3988,6 +4156,11 @@ fn integrity_audit_on(connection:&Connection)->Result<AuditReport,RepositoryErro
             detail:format!("{function_contract_errors} invalid formula, dependency, cycle, or Template contract set(s)")},
         AuditCheck{name:"Analysis contracts".to_string(),valid:analysis_contract_errors==0,
             detail:format!("{analysis_contract_errors} invalid saved Analysis definition or dependency set(s)")},
+        AuditCheck{name:"Intrinsic identity and derivation".to_string(),
+            valid:reserved_intrinsic_errors==0&&canonical_intrinsic_errors==0&&derived_relationship_errors==0,
+            detail:format!(
+                "{reserved_intrinsic_errors} reserved Template error(s), {canonical_intrinsic_errors} canonical record error(s), {derived_relationship_errors} invalid derived relationship(s)"
+            )},
         AuditCheck{name:"Derived completion consistency".to_string(),valid:completion_errors==0,
             detail:format!("{completion_errors} Instance(s) whose stored completion differs from their complete effective Field contract")},
     ];
@@ -4012,6 +4185,28 @@ mod tests{
         let _=std::fs::remove_file(path.with_extension("sqlite3-wal"));
         let _=std::fs::remove_file(path.with_extension("sqlite3-shm"));
         let _=std::fs::remove_file(path.with_extension("sqlite3-journal"));
+    }
+
+    fn make_snapshot_schema_v5(path:&Path){
+        let connection=Connection::open(path).unwrap();
+        connection.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             DROP TABLE derived_relationships;
+             DELETE FROM naming_sequences WHERE root_template_id IN (
+               SELECT id FROM templates WHERE template_kind='intrinsic'
+             );
+             DELETE FROM templates WHERE template_kind='intrinsic';
+             DROP INDEX idx_templates_intrinsic_key;
+             DROP INDEX idx_instances_intrinsic_canonical;
+             ALTER TABLE templates DROP COLUMN intrinsic_display_name;
+             ALTER TABLE templates DROP COLUMN intrinsic_key;
+             ALTER TABLE templates DROP COLUMN template_kind;
+             ALTER TABLE fields DROP COLUMN semantic_type;
+             ALTER TABLE instances DROP COLUMN intrinsic_display_name;
+             ALTER TABLE instances DROP COLUMN canonical_key;
+             DELETE FROM schema_migrations WHERE version=6;
+             PRAGMA foreign_keys=ON;"
+        ).unwrap();
     }
 
     fn commit(repository:&mut Repository,operation:Operation)->OperationResult{
@@ -4064,12 +4259,18 @@ mod tests{
         });
         result.state.fields.iter().find(|item|item.name==name).unwrap().id.clone()
     }
+    fn intrinsic_template_id(state:&WorkspaceState,key:&str)->String{
+        state.templates.iter().find(|item|item.intrinsic_key.as_deref()==Some(key)).unwrap().id.clone()
+    }
 
     #[test]
     fn first_run_has_exactly_zero_domain_records_and_no_prepassed_audit(){
         let repository=Repository::open_in_memory().unwrap();let state=repository.get_workspace_state().unwrap();
         assert_eq!((state.summary.templates,state.summary.fields,state.summary.instances),(0,0,0));
-        assert!(state.templates.is_empty()&&state.fields.is_empty()&&state.instances.is_empty()&&state.audit_entries.is_empty());
+        assert_eq!(state.summary.intrinsic_templates,8);
+        assert_eq!(state.summary.intrinsic_instances,0);
+        assert!(state.templates.iter().all(|template|template.kind=="intrinsic"));
+        assert!(state.fields.is_empty()&&state.instances.is_empty()&&state.audit_entries.is_empty());
         assert_eq!(state.workspace.revision,0);
     }
 
@@ -4103,32 +4304,40 @@ mod tests{
     }
 
     #[test]
-    fn portable_image_inspection_rejects_an_old_schema_without_upgrading_it(){
+    fn portable_image_inspection_migrates_a_v5_copy_without_mutating_the_snapshot(){
         let live=temporary_database_path("portable-old-schema-live");
         let snapshot=temporary_database_path("portable-old-schema-snapshot");
         {
-            let repository=Repository::open(live.clone()).unwrap();
+            let mut repository=Repository::open(live.clone()).unwrap();
+            let user_date=template(&mut repository,"Date",None);
+            instance(&mut repository,&user_date,"August 2026");
             repository.snapshot_to(&snapshot).unwrap();
         }
-        {
-            let connection=Connection::open(&snapshot).unwrap();
-            connection.execute(
-                "DELETE FROM schema_migrations WHERE version=?1",
-                [CURRENT_SCHEMA_VERSION],
-            ).unwrap();
-        }
+        make_snapshot_schema_v5(&snapshot);
 
-        let error=Repository::inspect_portable_image(&snapshot).unwrap_err();
-        assert!(error.to_string().contains("schema"));
+        let inspected=Repository::inspect_portable_image(&snapshot).unwrap();
+        assert!(inspected.templates.iter().any(|template|template.kind=="user"&&template.name=="Date"));
+        assert!(inspected.templates.iter().any(|template|template.kind=="intrinsic"&&template.name=="Date"));
+        assert!(inspected.instances.iter().any(|instance|instance.canonical_key.is_none()&&instance.name=="August 2026"));
         let connection=Connection::open_with_flags(
             &snapshot,
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         ).unwrap();
         assert_eq!(connection.query_row(
             "SELECT MAX(version) FROM schema_migrations",[],|row|row.get::<_,i64>(0)
-        ).unwrap(),CURRENT_SCHEMA_VERSION-1);
+        ).unwrap(),5);
 
         drop(connection);
+        let restored_path=temporary_database_path("portable-old-schema-restored");
+        let mut restored=Repository::open(restored_path.clone()).unwrap();
+        restored.restore_from_portable_image(&snapshot).unwrap();
+        let restored_state=restored.get_workspace_state().unwrap();
+        assert!(restored_state.templates.iter().any(|template|template.kind=="user"&&template.name=="Date"));
+        assert_eq!(restored.connection.query_row(
+            "SELECT MAX(version) FROM schema_migrations",[],|row|row.get::<_,i64>(0)
+        ).unwrap(),CURRENT_SCHEMA_VERSION);
+        drop(restored);
+        remove_test_database_family(&restored_path);
         remove_test_database_family(&snapshot);
         remove_test_database_family(&live);
     }
@@ -4164,6 +4373,143 @@ mod tests{
 
         remove_test_database_family(&snapshot);
         remove_test_database_family(&live);
+    }
+
+    #[test]
+    fn intrinsic_names_coexist_with_preserved_user_ontology_and_instances(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let user_year=template(&mut repository,"Year",None);
+        let user_date=template(&mut repository,"Date",None);
+        let user_time=template(&mut repository,"Time",None);
+        let user_location=template(&mut repository,"Location",None);
+        let user_address=template(&mut repository,"Address",None);
+        let august=instance(&mut repository,&user_time,"August 2026");
+        let utah=instance(&mut repository,&user_location,"Utah");
+        let state=repository.get_workspace_state().unwrap();
+        for id in [&user_year,&user_date,&user_time,&user_location,&user_address]{
+            let record=state.templates.iter().find(|item|&item.id==id).unwrap();
+            assert_eq!(record.kind,"user");assert!(record.intrinsic_key.is_none());
+        }
+        assert!(state.templates.iter().any(|item|item.kind=="intrinsic"&&item.name=="Year"));
+        assert!(state.templates.iter().any(|item|item.kind=="intrinsic"&&item.name=="Date"));
+        assert!(state.templates.iter().any(|item|item.kind=="intrinsic"&&item.name=="Address"));
+        assert!(state.instances.iter().any(|item|item.id==august&&item.canonical_key.is_none()));
+        assert!(state.instances.iter().any(|item|item.id==utah&&item.canonical_key.is_none()));
+        assert_eq!(state.summary.templates,5);
+        assert_eq!(state.summary.intrinsic_templates,8);
+    }
+
+    #[test]
+    fn temporal_fields_reuse_canonical_chain_and_owned_edges_clear_independently(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let movement=template(&mut repository,"Temporal Movement",None);
+        let occurred=field(&mut repository,"Occurred At","temporal",false);
+        commit(&mut repository,Operation::AddTemplateField{
+            template_id:movement.clone(),field_id:occurred.clone(),position:None,
+        });
+        let first=instance(&mut repository,&movement,"Temporal Movement One");
+        let second=instance(&mut repository,&movement,"Temporal Movement Two");
+        for instance_id in [&first,&second]{
+            commit(&mut repository,Operation::SetInstanceValue{
+                instance_id:(*instance_id).clone(),field_id:occurred.clone(),
+                value:json!({"value":"2026-08-25T09:30:00","precision":"datetime"}),
+            });
+        }
+        let state=repository.get_workspace_state().unwrap();
+        assert_eq!(state.summary.intrinsic_instances,4);
+        for key in ["2026","2026-Q3","2026-08","2026-08-25"]{
+            assert_eq!(state.instances.iter().filter(|item|item.canonical_key.as_deref()==Some(key)).count(),1);
+        }
+        assert_eq!(state.derived_relationships.iter().filter(|edge|edge.field_id.as_deref()==Some(occurred.as_str())).count(),2);
+        assert_eq!(state.derived_relationships.iter().filter(|edge|edge.field_id.is_none()&&edge.relation_kind=="temporal").count(),3);
+        commit(&mut repository,Operation::ClearInstanceValue{instance_id:first,field_id:occurred.clone()});
+        let state=repository.get_workspace_state().unwrap();
+        assert_eq!(state.derived_relationships.iter().filter(|edge|edge.field_id.as_deref()==Some(occurred.as_str())).count(),1);
+        assert_eq!(state.summary.intrinsic_instances,4);
+        commit(&mut repository,Operation::UpdateField{
+            field_id:occurred.clone(),name:None,field_type:Some("text".to_string()),
+            allowed_target_template_id:AllowedTargetTemplatePatch::Unchanged,role:None,definition:None,required:None,
+        });
+        assert!(repository.get_workspace_state().unwrap().derived_relationships.iter().all(|edge|edge.field_id.as_deref()!=Some(occurred.as_str())));
+    }
+
+    #[test]
+    fn location_fields_build_and_reuse_country_region_city_address_chain(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let legacy_location=template(&mut repository,"Legacy Location",None);
+        let user_utah=instance(&mut repository,&legacy_location,"Utah");
+        let movement=template(&mut repository,"Located Movement",None);
+        let place=field(&mut repository,"Starting Location","location",false);
+        commit(&mut repository,Operation::AddTemplateField{
+            template_id:movement.clone(),field_id:place.clone(),position:None,
+        });
+        let first=instance(&mut repository,&movement,"Located Movement One");
+        let second=instance(&mut repository,&movement,"Located Movement Two");
+        let value=json!({
+            "label":"Dwight D. Eisenhower Highway, Summit County, Utah",
+            "addressLine":"Dwight D. Eisenhower Highway","city":"Coalville","region":"Utah",
+            "postalCode":"84017","country":"United States","countryCode":"US"
+        });
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:first,field_id:place.clone(),value:value.clone()});
+        commit(&mut repository,Operation::SetInstanceValue{instance_id:second,field_id:place.clone(),value});
+        let state=repository.get_workspace_state().unwrap();
+        assert_eq!(state.summary.intrinsic_instances,4);
+        for key in ["location.country","location.region","location.city","location.address"]{
+            let template_id=intrinsic_template_id(&state,key);
+            assert_eq!(state.instances.iter().filter(|item|item.template_id==template_id).count(),1);
+        }
+        assert!(state.instances.iter().any(|item|item.canonical_key.is_some()&&item.name=="Utah"));
+        assert!(state.instances.iter().any(|item|item.id==user_utah&&item.canonical_key.is_none()&&item.name=="Utah"));
+        assert_eq!(state.derived_relationships.iter().filter(|edge|edge.field_id.as_deref()==Some(place.as_str())).count(),2);
+        assert_eq!(state.derived_relationships.iter().filter(|edge|edge.field_id.is_none()&&edge.relation_kind=="location").count(),3);
+    }
+
+    #[test]
+    fn intrinsic_templates_and_instances_reject_ordinary_mutation(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let year_template=intrinsic_template_id(&repository.get_workspace_state().unwrap(),"temporal.year");
+        let revision=repository.get_workspace_state().unwrap().workspace.revision;
+        let create_error=repository.commit_operation(Operation::CreateInstance{
+            template_id:year_template.clone(),name:"Manual Year".to_string(),notes:String::new(),
+        },revision).unwrap_err();
+        assert!(create_error.to_string().contains("Intrinsic Templates"));
+        let source_template=template(&mut repository,"Mutation Source",None);
+        let temporal=field(&mut repository,"Mutation Date","temporal",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:source_template.clone(),field_id:temporal.clone(),position:None});
+        let source=instance(&mut repository,&source_template,"Mutation Source One");
+        let result=commit(&mut repository,Operation::SetInstanceValue{
+            instance_id:source,field_id:temporal,value:json!("2026-08-25"),
+        });
+        let year=result.state.instances.iter().find(|item|item.canonical_key.as_deref()==Some("2026")).unwrap().id.clone();
+        let error=repository.preview_operation(&Operation::DeleteInstance{instance_id:year}).unwrap_err();
+        assert!(error.to_string().contains("Intrinsic Instances"));
+        let error=repository.preview_operation(&Operation::DeleteTemplate{template_id:year_template}).unwrap_err();
+        assert!(error.to_string().contains("Intrinsic Templates"));
+    }
+
+    #[test]
+    fn temporal_objects_feed_function_field_date_calculations(){
+        let mut repository=Repository::open_in_memory().unwrap();
+        let template_id=template(&mut repository,"Intrinsic Timed Session",None);
+        let start=field(&mut repository,"Intrinsic Session Start","temporal",false);
+        let end=field(&mut repository,"Intrinsic Session End","temporal",false);
+        commit(&mut repository,Operation::AddTemplateField{template_id:template_id.clone(),field_id:start.clone(),position:None});
+        commit(&mut repository,Operation::AddTemplateField{template_id:template_id.clone(),field_id:end.clone(),position:None});
+        let duration=function_field(
+            &mut repository,"Intrinsic Session Duration","duration",
+            call_formula("duration_between",vec![field_expression(&start),field_expression(&end)]),
+            Some(template_id.clone()),
+        );
+        let record=instance(&mut repository,&template_id,"Intrinsic Morning Session");
+        commit(&mut repository,Operation::SetInstanceValue{
+            instance_id:record.clone(),field_id:start,value:json!({"value":"2026-08-25T08:00:00","precision":"datetime"}),
+        });
+        let result=commit(&mut repository,Operation::SetInstanceValue{
+            instance_id:record.clone(),field_id:end,value:json!({"value":"2026-08-25T09:30:00","precision":"datetime"}),
+        });
+        let value=result.state.instances.iter().find(|item|item.id==record).unwrap().values.iter()
+            .find(|item|item.field_id==duration).unwrap();
+        assert_eq!(value.value,json!(5_400_000.0));
     }
 
     #[test]
@@ -4208,7 +4554,19 @@ mod tests{
             "PRAGMA foreign_keys=ON;
              CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
              INSERT INTO schema_migrations(version,name) VALUES(1,'canonical-workspace'),(2,'workspace-indexes');
-             CREATE TABLE templates(id TEXT PRIMARY KEY,name TEXT NOT NULL);
+             CREATE TABLE templates(
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+               definition TEXT NOT NULL DEFAULT '',
+               parent_template_id TEXT REFERENCES templates(id) ON DELETE RESTRICT,
+               naming_convention TEXT CHECK (naming_convention IN ('Unique','Generated')),
+               version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               CHECK (parent_template_id IS NULL OR parent_template_id <> id),
+               CHECK ((parent_template_id IS NULL AND naming_convention IS NOT NULL) OR
+                      (parent_template_id IS NOT NULL AND naming_convention IS NULL))
+             );
              CREATE TABLE fields(
                id TEXT PRIMARY KEY,
                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -4219,7 +4577,15 @@ mod tests{
                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
-             CREATE TABLE instances(id TEXT PRIMARY KEY);
+             CREATE TABLE instances(
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+               template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+               notes TEXT NOT NULL DEFAULT '',
+               completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0,1)),
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
              CREATE TABLE instance_values(
                instance_id TEXT NOT NULL,
                field_id TEXT NOT NULL,
@@ -4233,7 +4599,8 @@ mod tests{
                target_instance_id TEXT NOT NULL,
                PRIMARY KEY(instance_id,field_id,ordinal)
              );
-             INSERT INTO templates(id,name) VALUES('template_target','Target');
+             INSERT INTO templates(id,name,naming_convention)
+             VALUES('template_target','Target','Unique');
              INSERT INTO fields(id,name,field_type) VALUES('field_legacy','Legacy Link','link');"
         ).unwrap();
         apply_migrations(&mut connection).unwrap();

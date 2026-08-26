@@ -134,6 +134,40 @@ test("the calculation engine implements the supported typed formula calls", () =
   }
 });
 
+test("Temporal Fields are authoritative date-time inputs for Functions and Analytics", () => {
+  const state = {
+    templates: [{ id: "trip", parentId: "" }],
+    fields: [
+      { id: "start", type: "temporal" },
+      { id: "end", type: "temporal" },
+      { id: "duration", type: "function", resultType: "duration", formula: formula(call("duration_between", field("start"), field("end"))) },
+    ],
+    templateFields: ["start", "end", "duration"].map((fieldId, position) => ({ templateId: "trip", fieldId, position })),
+    instances: [{ id: "movement", templateId: "trip", name: "Movement" }],
+    values: [
+      { instanceId: "movement", fieldId: "start", value: { value: "2026-08-25T08:00", precision: "datetime" } },
+      { instanceId: "movement", fieldId: "end", value: { value: "2026-08-25T09:30", precision: "datetime" } },
+    ],
+  };
+  const derived = evaluateFunctionFields(state).values.find((entry) => entry.fieldId === "duration");
+  assert.equal(derived.error, undefined);
+  assert.equal(derived.value, 5_400_000);
+
+  const analysis = {
+    id: "by-day",
+    name: "Movements by day",
+    sourceTemplateId: "trip",
+    definition: {
+      version: 1,
+      filters: [],
+      groupBy: { kind: "field", fieldId: "start", dateBucket: "day" },
+      measures: [{ id: "count", label: "Count", operation: "count", fieldId: "" }],
+      visualization: { type: "bar", measureId: "count" },
+    },
+  };
+  assert.deepEqual(evaluateAnalysis(state, analysis).groups.map((group) => [group.key, group.count]), [["2026-08-25", 1]]);
+});
+
 test("Duration results remain milliseconds and carry human-readable display metadata", () => {
   assert.deepEqual(FUNCTION_RESULT_TYPE_METADATA.duration, {
     label: "Duration", storageType: "number", displayFormat: "duration", unit: "milliseconds",

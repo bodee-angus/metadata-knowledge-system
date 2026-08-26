@@ -160,7 +160,7 @@ test("the active workspace descriptor stays live after ordinary commits and inli
   assert.match(normalizer, /state\.instances\.length/);
 });
 
-test("multi-workspace code remains blank-by-default and contains no Snapshot-derived domain model", async () => {
+test("multi-workspace code contains no imported Snapshot-derived user model", async () => {
   const [rust, application, desktop] = await Promise.all([
     rustApplicationSource(),
     source("src/app.js"),
@@ -169,11 +169,13 @@ test("multi-workspace code remains blank-by-default and contains no Snapshot-der
   const combined = `${rust}\n${application}\n${desktop}`;
 
   for (const forbidden of [
-    /Snapshot\s*\(/i,
+    /\bSnapshot\s*\(/i,
     /import[_ -]?snapshot/i,
-    /seed[_ -]?(?:demo|template|field|instance|workspace)/i,
+    /seed[_ -]?(?:demo|field|instance|workspace)\b/i,
     /fixture[_ -]?(?:template|field|instance|workspace)/i,
   ]) {
     assert.doesNotMatch(combined, forbidden);
   }
+  assert.match(rust, /intrinsics::seed_templates/,
+    "Built-in Intrinsic Template identities may be seeded without importing user ontology or data.");
 });

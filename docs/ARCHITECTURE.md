@@ -4,7 +4,7 @@
 
 Clade is a dedicated, local Windows application for designing and operating a governed knowledge system. It is not a Markdown editor and does not depend on an Obsidian vault.
 
-Version 0.8.0 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. A genuinely fresh install creates a removable generic Example Workspace, authored specifically to teach Clade, plus a separate blank workspace. Existing or recovered installations are never seeded.
+Version 0.9.0 does not bundle or import the user's Snapshot, Templates, Fields, Instances, Notes, documents, or attachments. A genuinely fresh install creates a removable generic Example Workspace, authored specifically to teach Clade, plus a separate blank workspace. Existing or recovered installations are never seeded.
 
 ## Current stack
 
@@ -18,7 +18,7 @@ Version 0.8.0 does not bundle or import the user's Snapshot, Templates, Fields, 
 
 ## Visual and interaction system
 
-The 0.8.0 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
+The 0.9.0 renderer uses an Apple-inspired, platform-native visual language: native system fonts, restrained hierarchy, 15-pixel body text, connected collection surfaces, light and dark themes, contrast-corrected accents, visible keyboard focus, and reduced-motion support. “Apple-inspired” describes the interaction and visual direction; Clade is a Windows product and is not an Apple product.
 
 Major collection shells share a 14-pixel radius token and a complete boundary. Table headers and rows are clipped by that outer shell, so Field Registry, Instances, Bases, lists, cards, hierarchy canvases, managed-file lists, fact grids, and related collection surfaces do not expose sharp outer corners. A table nested inside an already rounded parent can remain borderless to avoid a doubled frame.
 
@@ -53,19 +53,19 @@ Theme and accent settings are opened from the application chrome. The user can c
 
 A genuinely fresh installation is detected only when no catalog, managed workspace database, or legacy v3 database exists. It creates:
 
-- an active, removable **Example Workspace** containing a generic Person and Activity model, child Templates, reusable ordinary Fields, a Link-list Field, a calculated Duration Function Field, populated Instances, Notes, audit history, and a saved Analytics bar chart;
+- an active, removable **Example Workspace** containing a generic Person and Activity model, child Templates, reusable ordinary Fields, Temporal and Location Fields, a Link-list Field, a calculated Duration Function Field, populated Instances, intrinsic relationships, Notes, audit history, and a saved Analytics bar chart;
 - a separate blank **My Workspace**, allowing the example to be switched away from and deleted through the ordinary governed workspace-removal flow.
 
 Existing, upgraded, recovered, or already cataloged installations never receive example records. Reopening a fresh installation does not duplicate them. Every later **New Workspace** action creates an independent blank database whose first state reports:
 
 | Object | Count |
 |---|---:|
-| Templates | 0 |
+| User-defined Templates | 0 |
 | Fields | 0 |
-| Instances | 0 |
+| User-defined Instances | 0 |
 | Attachments | 0 |
 
-The Example Workspace has no privileged behavior and may be edited or deleted like any other workspace. There are no implicit root Templates, universal Fields, Snapshot records, bundled user attachments, or hidden navigation targets. A normal new workspace remains exactly blank.
+The Example Workspace has no privileged behavior and may be edited or deleted like any other workspace. There are no implicit user root Templates, universal Fields, Snapshot records, bundled user attachments, or hidden navigation targets. Every workspace has the same eight protected Intrinsic Templates in a separate interface; they are system vocabulary, are excluded from user counts and inheritance trees, and initially have no Instances. A normal new workspace remains exactly blank from the user's ontology perspective.
 
 An upgrade is intentionally different from a fresh installation: existing data is preserved in its own workspace rather than replaced with an empty state. Creating another workspace still produces the exact blank state.
 
@@ -101,9 +101,9 @@ Workspace deletion is a governed application-level operation:
 
 Startup reconciliation covers both crash boundaries. If the catalog still references staged private data, the database family and any staged active legacy directory are restored. If the catalog no longer references them, staged private data is removed. Deletion never resolves a target from a display name or arbitrary path. A portable Workspace Folder and any legacy migration backup are outside the deletion staging protocol and are never deleted with the local registration.
 
-## Schema v5 migration and rollback backup
+## Schema v6 migration and rollback backup
 
-The current workspace schema version is 5. Migration 3 adds:
+The current workspace schema version is 6. Migration 3 adds:
 
 - `fields.allowed_target_template_id`, referencing the one allowed Template branch for a Link or List of Links Field;
 - the `attachments` table, including immutable owner, original and managed names, MIME type, size, checksum, display order, status, and timestamps;
@@ -114,6 +114,10 @@ Existing schema-v2 managed databases are upgraded transactionally. Existing non-
 Migration 4 adds the workspace-scoped `inbox_files` table, lifecycle ordering and status index, and the unowned Inbox-to-exclusive-attachment claiming boundary. Existing schema-v3 workspaces are upgraded transactionally without changing their Templates, Fields, Instances, values, attachments, or audit history.
 
 Migration 5 adds canonical Function Field metadata, stable-ID formula dependencies, derived-value state, saved `analyses`, and Analysis dependencies. Existing ordinary Fields and values remain unchanged. Formula definitions and Analysis definitions are validated before commit, and every migration runs inside the same repository transaction and integrity boundary.
+
+Migration 6 adds Template kind and intrinsic key metadata, Field semantic type, canonical intrinsic Instance keys, protected display names, and the `derived_relationships` table. It seeds eight reserved Intrinsic Template identities using internal storage names, so the globally unique stored names of existing user Templates are never rewritten and a user-defined `Time`, `Location`, `Date`, `Address`, `City`, or `State` remains unambiguous and untouched. No existing user Template or Instance is converted, merged, renamed, reparented, deleted, or reinterpreted.
+
+Portable snapshots from supported older schemas are opened read-only, copied into an in-memory or private working database, migrated there, and integrity checked. The immutable portable source is not modified. Restoring a verified older snapshot applies the same migrations to the installed private working copy before it is exposed to the renderer.
 
 When the application starts without a workspace catalog, it looks for the 0.3 database:
 
@@ -135,7 +139,7 @@ Before any mutation in a connected workspace, Clade compares the current marker 
 
 Opening an existing folder verifies the marker, safe snapshot name, checksum, workspace identity, and revision before atomically installing a local working copy and catalog entry. Refresh applies the same checks before replacing the current cache. A local recovery revision newer than the portable head is preserved and blocks overwrite. A portable folder may therefore be transported by iCloud Drive, OneDrive, Dropbox, removable storage, or an ordinary filesystem copy without making cloud-specific APIs part of Clade's trust boundary.
 
-When 0.8 first opens a workspace whose configured folder still has the 0.7 attachment-only marker, the populated local database is authoritative. Clade lays out the recorded files, checkpoints and verifies a portable database image, and upgrades the marker only after both are complete. The original database family and old attachment layout remain rollback material. Existing catalogs, recovered databases, and legacy v3 workspaces never trigger fresh-install example creation.
+When 0.8 or later first opens a workspace whose configured folder still has the 0.7 attachment-only marker, the populated local database is authoritative. Clade lays out the recorded files, checkpoints and verifies a portable database image, and upgrades the marker only after both are complete. The original database family and old attachment layout remain rollback material. Existing catalogs, recovered databases, and legacy v3 workspaces never trigger fresh-install example creation.
 
 ## Canonical object model
 
@@ -144,12 +148,15 @@ Every durable domain object has an immutable internal identifier. Names and defi
 | Object | Canonical identity | Mutable or derived content |
 |---|---|---|
 | Workspace | Workspace ID | name and active selection |
-| Template | Template ID | name, definition, parent, naming convention, ordered Field contract |
+| User Template | Template ID | name, definition, parent, naming convention, ordered Field contract |
+| Intrinsic Template | reserved Template ID + intrinsic key | protected display name and definition; never a user-inheritance parent or child |
 | Field | Field ID | name, definition, type, role, required marker, allowed Link target Template |
 | Function Field | Field ID | result type and stable-ID formula AST; dependency rows and values are derived |
 | Field introduction | Template ID + Field ID | direct position and inherited reach |
-| Instance | Instance ID | name, Template association, Field values, Notes; completion is derived |
+| User Instance | Instance ID | name, Template association, Field values, Notes; completion is derived |
+| Intrinsic Instance | Instance ID + Template-scoped canonical key | protected display name; created and reused from authoritative values |
 | Link value | source Instance ID + Field ID + ordinal | target Instance ID; target display name is resolved live |
+| Derived relationship | source Instance ID + target Instance ID + relation kind + optional Field ID | provenance explaining intrinsic containment or Field resolution |
 | Base | selected Template ID and a live query | hierarchy groups, columns, and rows are derived live |
 | Analysis | Analysis ID | name, description, source Template, grouping, measures, and chart preference |
 | Attachment | Attachment ID | immutable owning Instance, metadata, order, active/archive status; bytes live in managed storage |
@@ -176,6 +183,16 @@ Parent relationships must be acyclic. A Template with child Templates or Instanc
 
 After a successful Template deletion, the renderer discards the deleted stable ID from route and expansion state, re-reads the committed workspace, and rebuilds both Template trees from that current projection. The sidebar therefore cannot retain a stale branch or enter an invalid expansion state after deletion.
 
+## Intrinsic Templates and derived structure
+
+Intrinsic Templates represent deterministic structure inherent in particular datatypes. Version 0.9.0 provides independent Year, Quarter, Month, Date, Country, State / Province, City, and Address concepts. They are first-class Template records for routing, Bases, search, Graph governance, and Link target contracts, but they do not participate in the user Template hierarchy and cannot be changed through ordinary create, edit, reparent, Field-membership, Instance-create, rename, reclassify, value-write, or delete operations.
+
+Reserved IDs and `intrinsic_key` values establish identity. Internal stored names keep SQLite's pre-existing global name constraints intact, while protected display-name columns allow same-named user and intrinsic records to coexist. A unique `(template_id, canonical_key)` index prevents duplicate intrinsic entities within a workspace.
+
+The containment sequence is represented by Instance relationships, not Template inheritance. A canonical Month Instance points to its Quarter, which points to its Year; an Address points to its City, then region, then country when those components are known. Each source Field resolution points from the user Instance to the most precise intrinsic leaf it resolved. Relationship rows retain their source Field and structured provenance.
+
+Clearing or replacing a Temporal or Location value removes that Field's resolution edge transactionally. Shared canonical Instances and deterministic hierarchy edges are retained for safe reuse. Ordinary user data that resembles an intrinsic concept is never inferred as intrinsic or migrated automatically.
+
 ## Field introductions and movement
 
 A Field may have one or more direct introductions on independent Template branches. Each introduction determines where that Field enters a lineage and which descendant Templates inherit it. The Field detail page shows both direct introductions and full reverse usage.
@@ -193,6 +210,10 @@ If allowed, the source declaration is removed, the Field is inserted into the de
 
 The storage layer validates values according to Field Type. Ordered values retain order. Link and List of Links values are stored as target Instance IDs in `instance_links`; ordinary typed values are stored by `(instance_id, field_id)`.
 
+A Temporal Field stores an ISO year, quarter, month, date, or date-time plus explicit precision. The authoritative value remains in the ordinary `(instance_id, field_id)` value record. One transaction validates and normalizes it, upserts the required canonical Year → Quarter → Month → Date Instances, and writes the source-to-leaf derived relationship. Function Fields treat Temporal input as date-time input without replacing the authoritative object.
+
+A Location Field stores a structured value with any available label, address line, city, region, postal code, country, country code, coordinates, provider, and provider ID. Partial locations are valid; Clade materializes only the geographic levels justified by the supplied data. Stable normalized keys enable deterministic offline reuse. The provider fields form a future integration seam, but version 0.9.0 performs no external geocoding and sends no location data outside the workspace.
+
 A Link or List of Links Field must choose exactly one `allowed_target_template_id`. An eligible target Instance is one whose exact Template is that target or any recursive descendant. The renderer's searchable value picker is filtered to the same set enforced by the repository. A crafted request cannot bypass the constraint.
 
 Retargeting a Link Field is validated against every existing Link value and is blocked if any target would become ineligible. Reclassifying a linked target Instance is likewise blocked if its new Template would violate an incoming Field constraint.
@@ -205,7 +226,7 @@ The allowed target Template is also linkable metadata on the Field detail page. 
 
 An Instance is complete when every Field in its effective Template contract has a nonblank value. An empty contract satisfies that condition and is complete.
 
-Blank text, `null`, and empty lists are incomplete. Numeric zero and checkbox `false` are populated. A Function Field is populated only when its typed calculation succeeds; a missing input or calculation error keeps the Instance incomplete. Completion is recomputed after value, formula, contract, Field-introduction, and classification changes and when an older workspace opens under schema v5. Adding an unfilled inherited Field reopens affected Instances; filling the final blank input completes them automatically after derived values recalculate.
+Blank text, `null`, and empty lists are incomplete. Numeric zero and checkbox `false` are populated. A Function Field is populated only when its typed calculation succeeds; a missing input or calculation error keeps the Instance incomplete. Completion is recomputed after value, formula, contract, Field-introduction, and classification changes and when an older workspace opens under schema v6. Adding an unfilled inherited Field reopens affected Instances; filling the final blank input completes them automatically after derived values recalculate.
 
 ## Function Fields
 
@@ -247,13 +268,13 @@ Analysis definitions reference Templates and Fields by immutable ID. The reposit
 
 The renderer evaluates each Analysis from the same normalized Instance and derived Function values used elsewhere in the workspace. Its detail view presents the headline result, an accessible native SVG bar or line chart when selected, and an exact-value table. Charts are a presentation of the aggregate result; they are never a second source of truth.
 
-## Automatic embedded inbound Bases
+## Relationship-depth Embedded Bases
 
-An Instance page derives contextual inbound Bases by scanning actual Link and List of Links values that target that Instance. No backlink row or embedded-Base configuration is stored.
+An Instance page derives contextual inbound Bases from actual Link/List of Links values and derived intrinsic relationships that point toward that Instance. No backlink row or embedded-Base configuration is stored.
 
-For each matching source value, the renderer uses the source Instance's exact Template as the panel identity. Every represented exact source Template receives a separate embedded Base. Multiple linking Fields from that exact Template share the panel, and a source Instance linked through more than one of those Fields appears once.
+Traversal is an incoming breadth-first search with no hard-coded maximum. It records the shortest depth at which each Instance is reached, prevents cycles from re-entering the traversal, deduplicates the same Instance across converging paths, retains every equally short provenance path, and chooses a deterministic canonical path for the primary explanation. Direct relationships remain depth one.
 
-Each embedded Base contains only source Instances created from its exact Template, ordered newest first, and uses that exact Template's effective Field columns plus universal system metadata. It does not render an ancestor-to-descendant pseudo-hierarchy inside a combined panel. Panels with no matching rows do not exist. Removing the final authoritative Link removes the corresponding panel on refresh.
+Results are grouped by relationship depth and exact source Template. Each embedded Base contains only source Instances created from that exact Template, ordered newest first, and uses that exact Template's effective Field columns plus universal system metadata. The UI exposes a source-to-target path with relationship provenance, so indirect results remain explainable. Panels with no matching rows do not exist. Removing an authoritative Link or derived Field resolution removes that route on refresh.
 
 ## Files Inbox, Instances, and attachments
 
@@ -261,7 +282,7 @@ An Instance belongs to one Template by ID. The editor derives Fields from the ef
 
 Every Instance can own zero or more attachments. There is no separate wrapper class: adding the first file gives an ordinary Instance managed file content without changing its Template identity.
 
-Each workspace has an optional `filesDirectory` in its catalog descriptor. In 0.8 this path identifies a complete portable Workspace Folder, not merely an attachment directory. The renderer explains preservation before opening the native picker. **New Workspace** creates a blank database and portable vault only after a destination is selected. **Open Existing Folder** verifies and imports an existing vault. Cancelling a native picker returns no lifecycle result and leaves the current workspace and catalog unchanged.
+Each workspace has an optional `filesDirectory` in its catalog descriptor. In 0.8 and later this path identifies a complete portable Workspace Folder, not merely an attachment directory. The renderer explains preservation before opening the native picker. **New Workspace** creates a blank database and portable vault only after a destination is selected. **Open Existing Folder** verifies and imports an existing vault. Cancelling a native picker returns no lifecycle result and leaves the current workspace and catalog unchanged.
 
 An unconfigured workspace remains available for metadata work, but all direct import entry points are disabled or route back to setup. The backend also rejects imports without a configured folder. After connection, Files exposes **Copy Path**, **Open Folder**, **Refresh**, **Move Folder**, and **Disconnect**. Disconnect removes only the local association and preserves the vault and local recovery cache.
 
@@ -334,11 +355,11 @@ Structured objects use typed stable-ID routes:
 #/base/<template-id>
 ```
 
-Workspace-level destinations include Overview, Templates, Bases, Fields, Instances, Graph, Files, and History. Files contains Inbox, Attached, and Archive sections. Clickable labels never infer identity from display text. Navigation history and search retain object kind and ID, so renames do not invalidate routes. Switching workspaces returns to Overview rather than retaining a route that may not exist in the newly active database.
+Workspace-level destinations include Overview, Templates, Intrinsic Templates, Bases, Fields, Instances, Analytics, Graph, Files, and History. The ordinary Templates tree and global Instances projection include user-defined records only; Intrinsic Templates and canonical Instances have their own protected views and Bases. Files contains Inbox, Attached, and Archive sections. Clickable labels never infer identity from display text. Navigation history and search retain object kind and ID, so renames do not invalidate routes. Switching workspaces returns to Overview rather than retaining a route that may not exist in the newly active database.
 
 ## Hardware-accelerated graph
 
-`#/graph` projects the current workspace into Template and Instance nodes. Edges represent Template inheritance, Template-to-Instance governance, and populated Instance Link/List of Links values. The projection deduplicates identical semantic edges without merging distinct canonical Fields.
+`#/graph` projects the current workspace into user and intrinsic Template and Instance nodes. Edges represent user Template inheritance, Template-to-Instance governance, populated Instance Link/List of Links values, and derived Temporal/Location relationships. The projection deduplicates identical semantic edges without merging distinct canonical Fields or intrinsic provenance.
 
 The renderer requests WebGL2 with `powerPreference: high-performance`, uploads positions into dynamic GPU buffers, and draws inside `requestAnimationFrame`. A fixed-timestep damped force simulation combines relation springs, spatial-grid repulsion, centering, cooling, and bounded velocity. Camera orbit, pan, and zoom remain independent of physics. Pause stops both simulation and rendering; resume and reset reheat deterministically.
 
@@ -372,15 +393,15 @@ An integrity report states the checks actually executed, including foreign keys,
 
 The repository contains application source, tests, documentation, icons, and workflows only. It must not contain the supplied Snapshot, copied user objects, personal SQLite databases, attachments, exports, credentials, or backups.
 
-Snapshot import is deliberately absent from 0.8.0. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace. The generic Example Workspace is authored in source and contains no Snapshot-derived names or records.
+Snapshot import is deliberately absent from 0.9.0. A future importer must be explicit, previewed, user-authorized, and scoped to a selected workspace. The generic Example Workspace is authored in source and contains no Snapshot-derived names or records.
 
-The backend can serialize the active workspace and complete audit history as JSON, but 0.8.0 does not expose that command in the interface. History shows the latest 250 entries.
+The backend can serialize the active workspace and complete audit history as JSON, but 0.9.0 does not expose that command in the interface. History shows the latest 250 entries.
 
 ## Release boundary and limitations
 
 The product-test installer is unsigned. Dependency inputs are locked by `package-lock.json` and `Cargo.lock`; CI tests both application layers before packaging. The artifact includes its installer checksum, source commit, workflow URL, toolchain versions, lockfile hashes, architecture, product-test instructions, and a release manifest.
 
-Version 0.8.0 does not provide:
+Version 0.9.0 does not provide:
 
 - Snapshot or Obsidian-vault import;
 - JSON export UI;
@@ -388,5 +409,6 @@ Version 0.8.0 does not provide:
 - committed-operation undo;
 - simultaneous multi-user editing, semantic merging of divergent vault branches, or multi-window subscriptions; filesystem transport is provided by the user's local or cloud-synchronized folder while Clade verifies and coordinates portable revisions;
 - workspace duplicate, archive, export, or restore UI;
+- provider-backed location search, reverse geocoding, or automatic reconciliation of an existing user-designed geographic/temporal ontology with Intrinsic Templates;
 - automatic backup scheduling or recovery-verification UI;
 - automatic updates or code signing.

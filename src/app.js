@@ -142,6 +142,51 @@ const isBlank = (value) => value === null || value === undefined || (typeof valu
 const collectionLabel = (count, singular, plural = `${singular}s`) => `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
 const resultTypeLabel = (type) => ({ text: "Text", number: "Number", duration: "Duration", checkbox: "Checkbox", date: "Date", datetime: "Date and time" }[type] ?? fieldTypeLabel(type));
 
+function isIntrinsicTemplate(template) {
+  return Boolean(template && (template.kind === "intrinsic" || template.isIntrinsic === true || template.templateKind === "intrinsic" || template.intrinsicKey));
+}
+
+function isIntrinsicInstance(instance) {
+  if (!instance) return false;
+  const template = state.templates.find((entry) => entry.id === instance.templateId);
+  return Boolean(instance.canonicalKey || instance.isIntrinsic === true || isIntrinsicTemplate(template));
+}
+
+function userTemplates() {
+  return state.templates.filter((template) => !isIntrinsicTemplate(template));
+}
+
+function intrinsicTemplates() {
+  return state.templates.filter(isIntrinsicTemplate);
+}
+
+function userInstances() {
+  return state.instances.filter((instance) => !isIntrinsicInstance(instance));
+}
+
+function userTemplateChildren(templateId) {
+  return childrenOf(state, templateId).filter((template) => !isIntrinsicTemplate(template));
+}
+
+function userTemplateRoots() {
+  const users = userTemplates();
+  const userIds = new Set(users.map((template) => template.id));
+  return users.filter((template) => !template.parentId || !userIds.has(template.parentId))
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function ensureIntrinsicNavigation() {
+  const templatesLink = document.querySelector('.nav-item[data-view="templates"]');
+  if (!templatesLink || document.querySelector('.nav-item[data-view="intrinsics"]')) return;
+  const link = document.createElement("a");
+  link.className = "nav-item";
+  link.href = "#/intrinsics";
+  link.dataset.route = "";
+  link.dataset.view = "intrinsics";
+  link.innerHTML = '<span>Intrinsic Templates</span><span class="count" id="intrinsic-template-count">0</span>';
+  templatesLink.after(link);
+}
+
 function setSidebarWidth(value, { persist = true } = {}) {
   const inlineInspectorWidth = compactInspectorMode() ? 0 : INSPECTOR_INLINE_WIDTH;
   const viewportMaximum = Math.max(SIDEBAR_MIN, window.innerWidth - CONTENT_MIN - inlineInspectorWidth);
@@ -243,12 +288,13 @@ function trapInspectorFocus(event) {
 }
 
 function inboundRelationshipCount(instanceId) {
-  return state.values.reduce((count, record) => {
+  const explicit = state.values.reduce((count, record) => {
     const field = state.fields.find((entry) => entry.id === record.fieldId);
     if (!field || !["link", "linkList"].includes(field.type)) return count;
     const values = Array.isArray(record.value) ? record.value : [record.value];
     return count + (values.map(String).includes(String(instanceId)) ? 1 : 0);
   }, 0);
+  return explicit + derivedRelationships().filter((entry) => String(entry.targetInstanceId ?? entry.target_instance_id) === String(instanceId)).length;
 }
 
 function renderInspectorForRoute() {
@@ -261,7 +307,7 @@ function renderInspectorForRoute() {
     if (!template) return setInspector();
     const scope = baseScope(state, template.id);
     const parent = state.templates.find((entry) => entry.id === template.parentId);
-    setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(template.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(template.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(template.id)}</code>`, { copy: template.id })}${inspectorRow("Parent", parent ? semanticName("template", parent, { editable: false }) : "Root Template")}${inspectorRow("Branch", `${scope.templates.length.toLocaleString()} Templates · ${scope.instances.length.toLocaleString()} Instances`)}</section>`);
+    setInspector(`<section class="inspector-section">${isIntrinsicTemplate(template) ? inspectorRow("Management", '<span class="system-managed-badge">Intrinsic</span>') : ""}${inspectorRow("Created", escapeHtml(formatTime(template.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(template.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(template.id)}</code>`, { copy: template.id })}${isIntrinsicTemplate(template) ? inspectorRow("Intrinsic identity", `<code>${escapeHtml(template.intrinsicKey || template.id)}</code>`) : inspectorRow("Parent", parent ? semanticName("template", parent, { editable: false }) : "Root Template")}${inspectorRow("Branch", `${scope.templates.length.toLocaleString()} Templates · ${scope.instances.length.toLocaleString()} Instances`)}</section>`);
     return;
   }
   if (route.kind === OBJECT_KINDS.FIELD) {
@@ -275,10 +321,11 @@ function renderInspectorForRoute() {
     const instance = state.instances.find((entry) => entry.id === route.id);
     if (!instance) return setInspector();
     const template = state.templates.find((entry) => entry.id === instance.templateId);
-    const outbound = state.values.filter((record) => record.instanceId === instance.id && !isBlank(record.value) && ["link", "linkList"].includes(state.fields.find((field) => field.id === record.fieldId)?.type)).length;
+    const outbound = state.values.filter((record) => record.instanceId === instance.id && !isBlank(record.value) && ["link", "linkList"].includes(state.fields.find((field) => field.id === record.fieldId)?.type)).length
+      + derivedRelationships().filter((entry) => String(entry.sourceInstanceId ?? entry.source_instance_id) === String(instance.id)).length;
     const inbound = inboundRelationshipCount(instance.id);
     const attachments = state.attachments.filter((entry) => entry.instanceId === instance.id && entry.status === "active").length;
-    setInspector(`<section class="inspector-section">${inspectorRow("Created", escapeHtml(formatTime(instance.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(instance.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(instance.id)}</code>`, { copy: instance.id })}${inspectorRow("Template", template ? semanticName("template", template, { editable: false }) : "Missing")}${inspectorRow("Completion", instance.completed ? '<span class="badge complete">Complete</span>' : '<span class="badge incomplete">Incomplete</span>')}${inspectorRow("Relationships", `${inbound.toLocaleString()} inbound · ${outbound.toLocaleString()} outbound`)}${inspectorRow("Attachments", attachments.toLocaleString())}</section>`);
+    setInspector(`<section class="inspector-section">${isIntrinsicInstance(instance) ? inspectorRow("Management", '<span class="system-managed-badge">Canonical</span>') : ""}${inspectorRow("Created", escapeHtml(formatTime(instance.createdAt) || "Not recorded"))}${inspectorRow("Edited", escapeHtml(formatTime(instance.updatedAt) || "Not recorded"))}${inspectorRow("Stable ID", `<code>${escapeHtml(instance.id)}</code>`, { copy: instance.id })}${isIntrinsicInstance(instance) ? inspectorRow("Canonical identity", `<code>${escapeHtml(instance.canonicalKey || instance.id)}</code>`) : ""}${inspectorRow("Template", template ? semanticName("template", template, { editable: false }) : "Missing")}${!isIntrinsicInstance(instance) ? inspectorRow("Completion", instance.completed ? '<span class="badge complete">Complete</span>' : '<span class="badge incomplete">Incomplete</span>') : ""}${inspectorRow("Relationships", `${inbound.toLocaleString()} inbound · ${outbound.toLocaleString()} outbound`)}${!isIntrinsicInstance(instance) ? inspectorRow("Attachments", attachments.toLocaleString()) : ""}</section>`);
     return;
   }
   if (route.kind === OBJECT_KINDS.ANALYSIS) {
@@ -404,6 +451,8 @@ const conceptDefinitions = Object.freeze({
   "field-type:checkbox": "Stores a true or false value.",
   "field-type:date": "Stores a calendar date.",
   "field-type:datetime": "Stores a date and time.",
+  "field-type:temporal": "Stores one authoritative date or local date-time and derives its canonical Date, Month, Quarter, and Year structure.",
+  "field-type:location": "Stores one authoritative structured location and derives its canonical geographic structure without requiring duplicate Fields.",
   "field-type:link": "Stores the stable ID of one linked Instance.",
   "field-type:linkList": "Stores an ordered list of stable linked Instance IDs.",
   "field-type:textList": "Stores an ordered list of textual values.",
@@ -431,7 +480,8 @@ function conceptLink(prefix, value) {
 function semanticName(kind, object, options = {}) {
   if (!object) return '<span class="missing-object">Missing object</span>';
   const id = object.id;
-  const editable = options.editable !== false && ["workspace", "template", "field", "instance", "analysis"].includes(kind);
+  const systemManaged = (kind === "template" && isIntrinsicTemplate(object)) || (kind === "instance" && isIntrinsicInstance(object));
+  const editable = options.editable !== false && !systemManaged && ["workspace", "template", "field", "instance", "analysis"].includes(kind);
   const href = kind === "workspace" ? routeHash("workspace", "home") : routeHash(kind, id);
   const classes = ["semantic-name", editable ? "renameable" : "", options.className ?? ""].filter(Boolean).join(" ");
   return `<a class="${classes}" href="${escapeAttr(href)}" data-route data-kind="${escapeAttr(kind)}" data-id="${escapeAttr(id)}"${options.current ? ' aria-current="page"' : ""}${editable ? ` data-inline-rename="${escapeAttr(kind)}" title="Double-click to rename everywhere. Press F2 for keyboard editing."` : ""}><span class="name-text">${escapeHtml(object.name)}</span></a>`;
@@ -821,26 +871,29 @@ function searchablePicker({ name, items = [], selected = "", blankLabel = "None"
   </div>`;
 }
 
-function templatePickerItems({ excludeIds = new Set() } = {}) {
+function templatePickerItems({ excludeIds = new Set(), includeIntrinsic = true } = {}) {
   return state.templates
-    .filter((template) => !excludeIds.has(template.id))
+    .filter((template) => !excludeIds.has(template.id) && (includeIntrinsic || !isIntrinsicTemplate(template)))
     .map((template) => {
       const lineage = templateLineage(state, template.id);
       return {
         value: template.id,
         label: template.name,
-        detail: lineage.map((entry) => entry.name).join(" › "),
+        detail: `${isIntrinsicTemplate(template) ? "Intrinsic · " : ""}${lineage.map((entry) => entry.name).join(" › ")}`,
       };
     })
     .sort((left, right) => left.detail.localeCompare(right.detail) || left.label.localeCompare(right.label));
 }
 
 function updateChrome() {
+  ensureIntrinsicNavigation();
   document.querySelector("#workspace-name").textContent = state.workspace.name;
-  document.querySelector("#template-count").textContent = state.templates.length;
-  document.querySelector("#base-count").textContent = state.templates.length;
+  document.querySelector("#template-count").textContent = userTemplates().length;
+  const intrinsicCount = document.querySelector("#intrinsic-template-count");
+  if (intrinsicCount) intrinsicCount.textContent = intrinsicTemplates().length;
+  document.querySelector("#base-count").textContent = userTemplates().length;
   document.querySelector("#field-count").textContent = state.fields.length;
-  document.querySelector("#instance-count").textContent = state.instances.length;
+  document.querySelector("#instance-count").textContent = userInstances().length;
   document.querySelector("#analysis-count").textContent = state.analyses.length;
   const managedFiles = state.attachments.length + (state.inboxFiles?.length ?? 0);
   document.querySelector("#file-count").textContent = managedFiles;
@@ -860,8 +913,14 @@ function updateChrome() {
   refreshButton.hidden = !vaultNeedsAttention;
   refreshButton.title = vaultNeedsAttention ? `Refresh Workspace Folder. ${vaultWarning}` : "";
   refreshButton.setAttribute("aria-label", vaultNeedsAttention ? `Refresh Workspace Folder. ${vaultWarning}` : "Refresh Workspace Folder");
+  const routedTemplate = route.kind === OBJECT_KINDS.TEMPLATE ? state.templates.find((entry) => entry.id === route.id) : null;
+  const activeWorkspaceView = route.kind === OBJECT_KINDS.WORKSPACE
+    ? route.id
+    : routedTemplate && isIntrinsicTemplate(routedTemplate)
+      ? "intrinsics"
+      : owningWorkspace(route.kind);
   document.querySelectorAll(".nav-item").forEach((node) => {
-    const active = node.dataset.view === (route.kind === OBJECT_KINDS.WORKSPACE ? route.id : owningWorkspace(route.kind));
+    const active = node.dataset.view === activeWorkspaceView;
     node.classList.toggle("active", active);
     if (active) node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
@@ -871,7 +930,7 @@ function updateChrome() {
 }
 
 function renderTreeNode(template, depth = 0, isLast = false) {
-  const children = childrenOf(state, template.id);
+  const children = userTemplateChildren(template.id);
   const open = expandedTemplates.has(template.id);
   return `<div class="tree-branch ${isLast ? "is-last" : ""}">
     <div class="tree-node" role="treeitem" aria-level="${depth + 1}"${children.length ? ` aria-expanded="${open}"` : ""}>
@@ -890,17 +949,18 @@ function renderTree() {
   for (const templateId of expandedTemplates) {
     if (!liveTemplateIds.has(templateId)) expandedTemplates.delete(templateId);
   }
-  if (!state.templates.length) {
+  if (!userTemplates().length) {
     container.innerHTML = '<p class="tree-empty">No Templates yet</p>';
     updateTreeDisclosureControl();
     return;
   }
   const routeRevealKey = `${route.kind}:${route.id}`;
-  if (treeRouteRevealKey !== routeRevealKey && [OBJECT_KINDS.TEMPLATE, OBJECT_KINDS.BASE].includes(route.kind)) {
+  const routedTemplate = state.templates.find((template) => template.id === route.id);
+  if (treeRouteRevealKey !== routeRevealKey && [OBJECT_KINDS.TEMPLATE, OBJECT_KINDS.BASE].includes(route.kind) && !isIntrinsicTemplate(routedTemplate)) {
     for (const ancestor of templateLineage(state, route.id).slice(0, -1)) expandedTemplates.add(ancestor.id);
   }
   treeRouteRevealKey = routeRevealKey;
-  const roots = hierarchyRoots(state);
+  const roots = userTemplateRoots();
   container.innerHTML = roots.map((template, index) => renderTreeNode(template, 0, index === roots.length - 1)).join("");
   const links = [...container.querySelectorAll(".tree-link")];
   links.forEach((link) => { link.tabIndex = -1; });
@@ -912,7 +972,7 @@ function renderTree() {
 }
 
 function expandableTemplateIds() {
-  return state.templates.filter((template) => childrenOf(state, template.id).length).map((template) => template.id);
+  return userTemplates().filter((template) => userTemplateChildren(template.id).length).map((template) => template.id);
 }
 
 function updateTreeDisclosureControl() {
@@ -974,7 +1034,9 @@ function handleTreeKeydown(event) {
 }
 
 function renderOverview() {
-  if (!state.templates.length) {
+  const templates = userTemplates();
+  const intrinsics = intrinsicTemplates();
+  if (!templates.length) {
     contentPanel.innerHTML = `${pageHeader(semanticName("workspace", state.workspace, { className: "heading-link" }), { subtitle: "A dedicated, live metadata workspace" })}
       ${emptyState({
         title: "Begin with your first Template",
@@ -986,12 +1048,13 @@ function renderOverview() {
   const latest = [...state.history].slice(0, 5);
   contentPanel.innerHTML = `${pageHeader(semanticName("workspace", state.workspace, { className: "heading-link" }), { subtitle: "Your live metadata workspace", actions: button("Create Template", "create-template", { primary: true, icon: "+" }) })}
     <section class="stat-grid">
-      <a href="#/templates" data-route class="stat-card"><span>Templates</span><strong>${state.templates.length}</strong><small>Structure and inheritance</small></a>
-      <a href="#/bases" data-route class="stat-card"><span>Bases</span><strong>${state.templates.length}</strong><small>Live views across branches</small></a>
+      <a href="#/templates" data-route class="stat-card"><span>Templates</span><strong>${templates.length}</strong><small>Structure and inheritance</small></a>
+      <a href="#/intrinsics" data-route class="stat-card"><span>Intrinsic Templates</span><strong>${intrinsics.length}</strong><small>Structure Clade derives</small></a>
+      <a href="#/bases" data-route class="stat-card"><span>Bases</span><strong>${templates.length}</strong><small>Your live Template branches</small></a>
       <a href="#/fields" data-route class="stat-card"><span>Fields</span><strong>${state.fields.length}</strong><small>Canonical definitions</small></a>
-      <a href="#/instances" data-route class="stat-card"><span>Instances</span><strong>${state.instances.length}</strong><small>Structured records</small></a>
+      <a href="#/instances" data-route class="stat-card"><span>Instances</span><strong>${userInstances().length}</strong><small>Structured records</small></a>
     </section>
-    <section class="section-block"><div class="section-heading"><div><h2>Root Templates</h2></div></div><div class="card-grid">${hierarchyRoots(state).map((template) => templateCard(template)).join("")}</div></section>
+    <section class="section-block"><div class="section-heading"><div><h2>Root Templates</h2></div></div><div class="card-grid">${userTemplateRoots().map((template) => templateCard(template)).join("")}</div></section>
     <section class="section-block"><div class="section-heading"><div><h2>Recent changes</h2></div><a href="#/history" data-route>View history</a></div>${latest.length ? historyList(latest) : '<p class="quiet-copy">No changes have been recorded yet.</p>'}</section>`;
 }
 
@@ -1001,12 +1064,13 @@ function templateCard(template) {
 }
 
 function renderTemplates() {
+  const templates = userTemplates();
   contentPanel.innerHTML = `${pageHeader("Templates", { subtitle: "Inheritance, Field contracts, and naming", actions: button("Create Template", "create-template", { primary: true, icon: "+" }) })}
-    ${state.templates.length ? `<section class="hierarchy-canvas" role="tree" aria-label="Template hierarchy">${hierarchyRoots(state).map((template, index, roots) => hierarchyCard(template, 0, index === roots.length - 1)).join("")}</section>` : emptyState({ title: "No Templates have been defined", body: "Create a root Template to establish the first branch of your system.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+    ${templates.length ? `<section class="hierarchy-canvas" role="tree" aria-label="Template hierarchy">${userTemplateRoots().map((template, index, roots) => hierarchyCard(template, 0, index === roots.length - 1)).join("")}</section>` : emptyState({ title: "No Templates have been defined", body: "Create a root Template to establish the first branch of your system.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
 }
 
 function hierarchyCard(template, depth, isLast = false) {
-  const children = childrenOf(state, template.id);
+  const children = userTemplateChildren(template.id);
   const direct = directTemplateFields(state, template.id).length;
   return `<div class="hierarchy-branch ${isLast ? "is-last" : ""}">
     <div class="hierarchy-row" role="treeitem" aria-level="${depth + 1}"${children.length ? ' aria-expanded="true"' : ""}><article class="hierarchy-card"><div>${semanticName("template", template)}</div><div class="hierarchy-facts"><span>${collectionLabel(direct, "direct Field")}</span><span>${collectionLabel(state.instances.filter((entry) => entry.templateId === template.id).length, "Instance")}</span><a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a></div></article></div>
@@ -1014,7 +1078,55 @@ function hierarchyCard(template, depth, isLast = false) {
   </div>`;
 }
 
+function intrinsicFamily(template) {
+  const key = String(template.intrinsicKey ?? template.intrinsic_key ?? "").toLocaleLowerCase();
+  if (/year|quarter|month|date|temporal|time/.test(key)) return "Temporal";
+  if (/country|state|province|region|city|address|location|geograph/.test(key)) return "Location";
+  return "Other";
+}
+
+function intrinsicChildren(templateId) {
+  return intrinsicTemplates().filter((template) => template.parentId === templateId)
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function intrinsicConceptRank(template) {
+  const identity = `${template.intrinsicKey ?? ""} ${template.name}`.toLocaleLowerCase();
+  const order = ["year", "quarter", "month", "date", "country", "state", "province", "region", "city", "address"];
+  const rank = order.findIndex((token) => identity.includes(token));
+  return rank < 0 ? order.length : rank;
+}
+
+function intrinsicConceptChain(templates) {
+  const ordered = [...templates].sort((left, right) => intrinsicConceptRank(left) - intrinsicConceptRank(right) || left.name.localeCompare(right.name));
+  return `<div class="intrinsic-concept-chain" role="list">${ordered.map((template, index) => {
+    const instances = state.instances.filter((entry) => entry.templateId === template.id).length;
+    return `<div class="intrinsic-concept-step" role="listitem">${index ? '<span class="intrinsic-chain-arrow" aria-hidden="true">↓</span>' : ""}<article><div><span class="intrinsic-step-number">${index + 1}</span><div>${semanticName("template", template, { editable: false })}<p>${escapeHtml(template.definition || "Canonical structure maintained by Clade.")}</p></div></div><div><span>${collectionLabel(instances, "canonical Instance")}</span><a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a></div></article></div>`;
+  }).join("")}</div>`;
+}
+
+function intrinsicHierarchyCard(template, depth = 0, isLast = false) {
+  const children = intrinsicChildren(template.id);
+  const instances = state.instances.filter((entry) => entry.templateId === template.id).length;
+  return `<div class="hierarchy-branch intrinsic-hierarchy-branch ${isLast ? "is-last" : ""}">
+    <div class="hierarchy-row" role="treeitem" aria-level="${depth + 1}"${children.length ? ' aria-expanded="true"' : ""}><article class="hierarchy-card intrinsic-template-row"><div>${semanticName("template", template, { editable: false })}<span class="system-managed-badge">System-managed</span></div><div class="hierarchy-facts"><span>${collectionLabel(instances, "canonical Instance")}</span><a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a></div></article></div>
+    ${children.length ? `<div class="hierarchy-children" role="group">${children.map((child, index) => intrinsicHierarchyCard(child, depth + 1, index === children.length - 1)).join("")}</div>` : ""}
+  </div>`;
+}
+
+function renderIntrinsicTemplates() {
+  const templates = intrinsicTemplates();
+  const groups = ["Temporal", "Location", "Other"].map((family) => {
+    const familyTemplates = templates.filter((template) => intrinsicFamily(template) === family);
+    return { family, templates: familyTemplates };
+  }).filter((group) => group.templates.length);
+  contentPanel.innerHTML = `${pageHeader("Intrinsic Templates", { subtitle: "Canonical structure Clade derives from authoritative values" })}
+    <section class="intrinsic-principle"><span class="intrinsic-principle-icon" aria-hidden="true">✦</span><div><h2>Enter the fact once</h2><p>Temporal and Location Fields remain authoritative. Clade creates and reuses the canonical structure that logically follows, without altering similarly named Templates you created.</p></div></section>
+    ${groups.length ? `<div class="intrinsic-template-groups">${groups.map((group) => `<section class="section-block intrinsic-template-group"><div class="section-heading"><div><h2>${escapeHtml(group.family)}</h2></div></div><p class="section-lead">${group.family === "Temporal" ? "Year → Quarter → Month → Date" : group.family === "Location" ? "Country → State / Province → City → Address" : "Additional system-derived concepts"}</p>${intrinsicConceptChain(group.templates)}<p class="intrinsic-containment-note">This sequence describes derived containment, not Template inheritance.</p></section>`).join("")}</div>` : emptyState({ title: "Intrinsic Templates are being prepared", body: "Clade will place its system-managed temporal and location structure here without changing your Templates." })}`;
+}
+
 function renderTemplateDetail(template) {
+  if (isIntrinsicTemplate(template)) return renderIntrinsicTemplateDetail(template);
   const indexes = indexWorkspace(state);
   const lineage = templateLineage(state, template.id);
   const contract = effectiveTemplateFields(state, template.id);
@@ -1040,6 +1152,25 @@ function renderTemplateDetail(template) {
     </section>
     ${(childTemplates.length || instances.length) ? `<section class="two-column-section"><div><div class="section-heading"><h2>Direct descendants</h2>${button("Define Child Template", "create-child-template", { id: template.id, quiet: true })}</div>${childTemplates.length ? `<div class="simple-list">${childTemplates.map((entry) => semanticListItem("template", entry, "Child Template")).join("")}</div>` : '<p class="quiet-copy">No child Templates.</p>'}</div><div><div class="section-heading"><h2>Direct Instances</h2>${button("Create Instance", "create-instance", { id: template.id, quiet: true })}</div>${instances.length ? `<div class="simple-list">${instances.slice(0, 8).map((entry) => semanticListItem("instance", entry, entry.completed ? "Complete" : "Incomplete")).join("")}</div>` : '<p class="quiet-copy">No Instances.</p>'}</div></section>` : ""}
     <section class="danger-zone"><div><h2>Delete this Template</h2><p>Deletion is blocked while child Templates or Instances depend on it.</p></div>${button("Delete Template", "delete-template", { id: template.id, danger: true })}</section>`;
+}
+
+function renderIntrinsicTemplateDetail(template) {
+  const instances = state.instances.filter((entry) => entry.templateId === template.id);
+  const familyTemplates = intrinsicTemplates().filter((entry) => intrinsicFamily(entry) === intrinsicFamily(template)).sort((left, right) => intrinsicConceptRank(left) - intrinsicConceptRank(right));
+  const containmentIndex = familyTemplates.findIndex((entry) => entry.id === template.id);
+  contentPanel.innerHTML = `${pageHeader(semanticName("template", template, { className: "heading-link", editable: false }), {
+    breadcrumb: '<a href="#/intrinsics" data-route>Intrinsic Templates</a>',
+    subtitle: template.definition || "Canonical structure maintained by Clade.",
+    actions: `<span class="system-managed-badge prominent">System-managed</span><a class="button" href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a>`,
+  })}
+    <section class="detail-facts intrinsic-detail-facts">
+      <div><span>Category</span><strong>${escapeHtml(intrinsicFamily(template))}</strong></div>
+      <div><span>Intrinsic identity</span><strong><code>${escapeHtml(template.intrinsicKey || template.id)}</code></strong><small>Separate from its display name</small></div>
+      <div><span>Containment order</span><strong>${containmentIndex >= 0 ? `${containmentIndex + 1} of ${familyTemplates.length}` : "Independent concept"}</strong><small>Not Template inheritance</small></div>
+      <div><span>Canonical Instances</span><strong>${instances.length.toLocaleString()}</strong></div>
+    </section>
+    <section class="system-managed-note"><strong>Protected system structure</strong><p>Clade creates, resolves, and reuses these Instances automatically. A user-defined Template with the same name remains an entirely separate object.</p></section>
+    <section class="section-block"><div class="section-heading"><div><h2>Canonical Instances</h2></div></div><p class="section-lead">Each intrinsic identity exists at most once in this workspace.</p>${instances.length ? `<div class="simple-list">${instances.slice(0, 24).map((entry) => semanticListItem("instance", entry, entry.canonicalKey || "Canonical")).join("")}</div>` : '<p class="quiet-copy">Instances appear automatically when an authoritative value requires them.</p>'}</section>`;
 }
 
 function contractRow(template, field, index, directIndex) {
@@ -1077,6 +1208,7 @@ function renderFieldDetail(field) {
   const introductions = usage.directTemplates.map((template) => `<div class="simple-list-item introduction-item"><div>${semanticName("template", template)}<small>Direct introduction point for this branch</small></div>${button("Move introduction", "move-field-introduction", { id: field.id, quiet: true, extra: ` data-template-id="${escapeAttr(template.id)}"` })}</div>`).join("");
   const functionDependencies = field.type === "function" ? formulaDependencies(field.formula).map((fieldId) => state.fields.find((entry) => entry.id === fieldId)).filter(Boolean) : [];
   const functionSection = field.type === "function" ? `<section class="section-block"><div class="section-heading"><div><h2>Calculation</h2></div></div><div class="function-definition"><div><span>Formula</span><code>${escapeHtml(formatFormula(field.formula, state.fields) || "Formula unavailable")}</code></div><div><span>Returns</span><strong>${escapeHtml(resultTypeLabel(field.resultType))}</strong></div></div>${functionDependencies.length ? `<div class="simple-list function-dependency-list">${functionDependencies.map((dependency) => semanticListItem("field", dependency, calculatedFieldType(dependency) === "duration" ? "Duration" : resultTypeLabel(calculatedFieldType(dependency)))).join("")}</div>` : ""}</section>` : "";
+  const derivedSection = ["temporal", "location"].includes(field.type) ? `<section class="section-block"><div class="section-heading"><div><h2>Automatically Derived Structure</h2></div><a href="#/intrinsics" data-route>Explore Intrinsic Templates</a></div><p class="section-lead">The entered Field value remains authoritative.</p>${derivedFieldExplanationMarkup(field.type)}</section>` : "";
   contentPanel.innerHTML = `${pageHeader(semanticName("field", field, { className: "heading-link" }), {
     breadcrumb: '<a href="#/fields" data-route>Field Registry</a>',
     subtitle: field.definition || "No definition yet.",
@@ -1084,6 +1216,7 @@ function renderFieldDetail(field) {
   })}
     <section class="detail-facts"><div><span>Field type</span><strong>${conceptLink("field-type", field.type)}</strong>${field.type === "function" ? `<small>Returns ${escapeHtml(resultTypeLabel(field.resultType))}</small>` : ""}</div><div><span>Role</span><strong>${conceptLink("field-role", field.role)}</strong></div><div><span>Completion</span><strong>${field.type === "function" ? "Calculated value required" : "Value required"}</strong><small>${field.type === "function" ? "The value updates whenever one of its inputs changes." : "Every Field in an Instance contract contributes to automatic completion."}</small></div><div><span>Populated values</span><strong>${usage.populatedInstances.length}</strong></div>${["link", "linkList"].includes(field.type) ? `<div><span>Allowed link target</span><strong>${allowedTarget ? semanticName("template", allowedTarget) : "Not configured"}</strong><small>${allowedTarget ? "Includes every descendant Template" : "Edit this Field before entering links"}</small></div>` : ""}</section>
     ${functionSection}
+    ${derivedSection}
     <section class="section-block"><div class="section-heading"><div><h2>Direct introductions</h2></div></div>${introductions ? `<div class="simple-list introduction-list">${introductions}</div>` : '<p class="quiet-copy">This Field currently exists only in the Registry and is not introduced by any Template.</p>'}</section>
     <section class="two-column-section"><div><div class="section-heading"><div><h2>Templates</h2></div></div>${usage.templates.length ? `<div class="simple-list">${usage.templates.map((entry) => semanticListItem("template", entry, usage.directTemplates.some((direct) => direct.id === entry.id) ? "Direct" : "Inherited")).join("")}</div>` : '<p class="quiet-copy">This Field is not used on a Template.</p>'}</div><div><div class="section-heading"><div><h2>Instances</h2></div></div>${usage.instances.length ? `<div class="simple-list">${usage.instances.slice(0, 12).map((entry) => semanticListItem("instance", entry, usage.populatedInstances.some((populated) => populated.id === entry.id) ? "Populated" : "Blank")).join("")}</div>` : '<p class="quiet-copy">No Instance inherits this Field.</p>'}</div></section>
     <section class="section-block"><div class="section-heading"><div><h2>Governed meaning</h2></div></div><div class="definition-panel">${escapeHtml(field.definition || "No definition has been recorded.")}</div></section>
@@ -1110,9 +1243,10 @@ function globalInstancesTable(groups) {
 
 function renderInstances() {
   const groups = groupedWorkspaceInstances(state);
-  const canCreate = state.templates.length > 0;
+  const canCreate = userTemplates().length > 0;
+  const instances = userInstances();
   contentPanel.innerHTML = `${pageHeader("Instances", { subtitle: "A workspace-wide Base grouped by exact Template lineage", actions: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template first", "create-template", { primary: true, icon: "+" }) })}
-    ${state.instances.length ? globalInstancesTable(groups) : emptyState({ title: canCreate ? "No Instances have been created" : "Instances need a Template", body: canCreate ? "Create an Instance from one of your Templates and its effective Field contract will appear automatically." : "Begin by creating a Template, then return here to create structured Instances.", action: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+    ${instances.length ? globalInstancesTable(groups) : emptyState({ title: canCreate ? "No Instances have been created" : "Instances need a Template", body: canCreate ? "Create an Instance from one of your Templates and its effective Field contract will appear automatically." : "Begin by creating a Template, then return here to create structured Instances.", action: canCreate ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
 }
 
 function analysisPrimaryMeasure(analysis) {
@@ -1179,7 +1313,7 @@ function analysisDirectoryCard(analysis) {
 }
 
 function renderAnalytics() {
-  const canCreate = state.templates.length > 0;
+  const canCreate = userTemplates().length > 0;
   contentPanel.innerHTML = `${pageHeader("Analytics", { subtitle: "Saved calculations across groups of Instances", actions: canCreate ? button("Create Analysis", "create-analysis", { primary: true, icon: "+" }) : button("Create Template first", "create-template", { primary: true, icon: "+" }) })}${state.analyses.length ? `<section class="analysis-directory">${state.analyses.map(analysisDirectoryCard).join("")}</section>` : emptyState({ title: canCreate ? "Create your first Analysis" : "Analytics needs a Template", body: canCreate ? "Choose a Template branch, group its Instances, and calculate a count, sum, average, range, or date." : "Create a Template and some Instances before building aggregate views.", action: canCreate ? button("Create Analysis", "create-analysis", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
 }
 
@@ -1306,6 +1440,7 @@ function graphColors() {
     inheritance: [...accent, 0.56],
     governance: light ? [0.25, 0.27, 0.32, 0.28] : [0.64, 0.67, 0.74, 0.3],
     link: light ? [0.08, 0.58, 0.4, 0.66] : [0.35, 0.9, 0.64, 0.68],
+    derived: light ? [0.56, 0.32, 0.88, 0.7] : [0.72, 0.53, 1, 0.74],
   };
 }
 
@@ -1349,7 +1484,7 @@ function renderGraph() {
         <div class="graph-search-results" id="graph-search-results" role="listbox" aria-label="Graph search results" hidden></div>
       </div>
       <div class="graph-stage"><canvas id="knowledge-graph-canvas" aria-label="Interactive knowledge graph" aria-describedby="graph-instructions"></canvas><div class="graph-fallback" id="graph-fallback" role="status" tabindex="-1" hidden></div><div class="graph-selection" id="graph-selection" aria-live="polite" aria-atomic="true">${graphSelectionMarkup(null)}</div></div>
-      <footer class="graph-footer"><div class="graph-legend"><span class="template-node">Template</span><span class="instance-node">Instance</span><span class="inheritance-edge">Inheritance</span><span class="governance-edge">Governance</span><span class="link-edge">Instance link</span></div><p id="graph-instructions">Drag a node to move it · Drag empty space to orbit · Shift-drag or middle-drag to pan · Scroll to zoom · Double-click or Enter opens a selection</p></footer>
+      <footer class="graph-footer"><div class="graph-legend"><span class="template-node">Template</span><span class="instance-node">Instance</span><span class="inheritance-edge">Inheritance</span><span class="governance-edge">Governance</span><span class="link-edge">Instance link</span><span class="derived-edge">Derived structure</span></div><p id="graph-instructions">Drag a node to move it · Drag empty space to orbit · Shift-drag or middle-drag to pan · Scroll to zoom · Double-click or Enter opens a selection</p></footer>
     </section>` : emptyState({ title: "Nothing to graph yet", body: "Templates and Instances will appear here automatically as you build this workspace.", action: button("Create Template", "create-template", { primary: true }) })}`;
   if (hasNodes) requestAnimationFrame(mountGraphView);
 }
@@ -1425,7 +1560,7 @@ function archivedFileSort(left, right) {
 
 function inboxFileCard(file) {
   const kind = attachmentPreviewKind(file);
-  return `<article class="file-card"><div class="file-card-preview ${kind}" data-attachment-preview data-source="inbox" data-id="${escapeAttr(file.id)}" data-kind="${kind}" data-name="${escapeAttr(file.originalName)}"><div class="attachment-preview-loading">Preparing preview…</div></div><div class="file-card-body"><h3>${escapeHtml(file.originalName)}</h3><p>${escapeHtml(file.mimeType || "File")} · ${formatFileSize(file.sizeBytes)}</p><small>Added ${escapeHtml(formatTime(file.createdAt) || "time not recorded")}</small></div><div class="file-card-actions">${button("Open", "open-inbox-file", { id: file.id, quiet: true })}${button("Show in Explorer", "reveal-inbox-file", { id: file.id, quiet: true })}${state.instances.length ? button("Attach to Instance", "attach-inbox-file", { id: file.id, primary: true }) : ""}${state.templates.length ? button("Create Instance", "create-instance-from-inbox", { id: file.id }) : ""}${button("Archive", "archive-inbox-file", { id: file.id, quiet: true })}</div></article>`;
+  return `<article class="file-card"><div class="file-card-preview ${kind}" data-attachment-preview data-source="inbox" data-id="${escapeAttr(file.id)}" data-kind="${kind}" data-name="${escapeAttr(file.originalName)}"><div class="attachment-preview-loading">Preparing preview…</div></div><div class="file-card-body"><h3>${escapeHtml(file.originalName)}</h3><p>${escapeHtml(file.mimeType || "File")} · ${formatFileSize(file.sizeBytes)}</p><small>Added ${escapeHtml(formatTime(file.createdAt) || "time not recorded")}</small></div><div class="file-card-actions">${button("Open", "open-inbox-file", { id: file.id, quiet: true })}${button("Show in Explorer", "reveal-inbox-file", { id: file.id, quiet: true })}${state.instances.some((entry) => !isIntrinsicInstance(entry)) ? button("Attach to Instance", "attach-inbox-file", { id: file.id, primary: true }) : ""}${userTemplates().length ? button("Create Instance", "create-instance-from-inbox", { id: file.id }) : ""}${button("Archive", "archive-inbox-file", { id: file.id, quiet: true })}</div></article>`;
 }
 
 function attachedFileRow(attachment) {
@@ -1544,16 +1679,19 @@ async function hydrateAttachmentPreviews() {
 }
 
 function renderBases() {
-  const rows = state.templates.map((template) => {
+  const baseRows = (templates) => templates.map((template) => {
     const scope = baseScope(state, template.id);
     return `<article class="base-directory-row">
-      <div class="base-directory-identity"><h2>${semanticName("template", template)}</h2><p>${escapeHtml(template.definition || "A live view of this Template branch.")}</p></div>
+      <div class="base-directory-identity"><h2>${semanticName("template", template)}${isIntrinsicTemplate(template) ? '<span class="system-managed-badge">Intrinsic</span>' : ""}</h2><p>${escapeHtml(template.definition || "A live view of this Template branch.")}</p></div>
       <div class="base-directory-metrics" aria-label="${escapeAttr(`${collectionLabel(scope.instances.length, "row")}, ${collectionLabel(scope.fields.length, "Field")}, ${collectionLabel(scope.templates.length - 1, "descendant")}`)}"><span><strong>${scope.instances.length}</strong>${scope.instances.length === 1 ? "Row" : "Rows"}</span><span><strong>${scope.fields.length}</strong>${scope.fields.length === 1 ? "Field" : "Fields"}</span><span><strong>${scope.templates.length - 1}</strong>${scope.templates.length - 1 === 1 ? "Descendant" : "Descendants"}</span></div>
       <a class="base-directory-action" href="${escapeAttr(routeHash("base", template.id))}" data-route aria-label="Open ${escapeAttr(template.name)} Base"><span>Open Base</span><span aria-hidden="true">›</span></a>
     </article>`;
   }).join("");
-  contentPanel.innerHTML = `${pageHeader("Bases", { subtitle: "Live tabular views of every Template branch", actions: state.templates.length ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}
-    ${state.templates.length ? `<section class="base-directory">${rows}</section>` : emptyState({ title: "Every Template creates a Base", body: "Define your first Template and its live Base will appear here automatically.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}`;
+  const users = userTemplates();
+  const intrinsics = intrinsicTemplates();
+  contentPanel.innerHTML = `${pageHeader("Bases", { subtitle: "Live tabular views of every Template branch", actions: users.length ? button("Create Instance", "create-instance", { primary: true, icon: "+" }) : button("Create Template", "create-template", { primary: true, icon: "+" }) })}
+    ${users.length ? `<section class="section-block base-directory-section"><div class="section-heading"><div><h2>Your Bases</h2></div></div><section class="base-directory">${baseRows(users)}</section></section>` : emptyState({ title: "Every Template creates a Base", body: "Define your first Template and its live Base will appear here automatically.", action: button("Create Template", "create-template", { primary: true, icon: "+" }) })}
+    ${intrinsics.length ? `<section class="section-block base-directory-section intrinsic-base-directory"><div class="section-heading"><div><h2>Intrinsic Bases</h2></div><a href="#/intrinsics" data-route>Explore Intrinsic Templates</a></div><p class="section-lead">Canonical Instances created from Temporal and Location values.</p><section class="base-directory">${baseRows(intrinsics)}</section></section>` : ""}`;
 }
 
 function renderInstanceDetail(instance) {
@@ -1561,6 +1699,7 @@ function renderInstanceDetail(instance) {
   const template = indexes.templates.get(instance.templateId);
   if (!template) return renderNotFound();
   const fields = effectiveTemplateFields(state, template.id);
+  if (isIntrinsicInstance(instance)) return renderIntrinsicInstanceDetail(instance, template, fields);
   const missing = fields.filter((field) => isBlank(instanceValue(state, instance.id, field.id)));
   const baseHref = routeHash("base", template.id);
   const baseAction = `<a class="button" href="${escapeAttr(baseHref)}" data-route aria-label="Open ${escapeAttr(template.name)} Base" title="Open ${escapeAttr(template.name)} Base">Open Base</a>`;
@@ -1576,16 +1715,54 @@ function renderInstanceDetail(instance) {
     <section class="danger-zone"><div><h2>Delete this Instance</h2><p>Its Field values will be removed transactionally. Active or archived attachments must be removed first.</p></div>${button("Delete Instance", "delete-instance", { id: instance.id, danger: true })}</section>`;
 }
 
+function derivedRelationships() {
+  return Array.isArray(state.derivedRelationships) ? state.derivedRelationships
+    : Array.isArray(state.derived_relationships) ? state.derived_relationships
+      : [];
+}
+
+function derivedRelationshipLabel(relationship) {
+  return String(relationship.label || relationship.relationKind || relationship.relation_kind || "Derived relationship")
+    .replaceAll("_", " ")
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
+function renderIntrinsicStructure(instance) {
+  const outgoing = derivedRelationships().filter((entry) => String(entry.sourceInstanceId ?? entry.source_instance_id) === String(instance.id));
+  const incoming = derivedRelationships().filter((entry) => String(entry.targetInstanceId ?? entry.target_instance_id) === String(instance.id));
+  const row = (relationship, direction) => {
+    const relatedId = direction === "outgoing" ? relationship.targetInstanceId ?? relationship.target_instance_id : relationship.sourceInstanceId ?? relationship.source_instance_id;
+    const related = state.instances.find((entry) => String(entry.id) === String(relatedId));
+    return `<div class="intrinsic-relationship-row"><span>${escapeHtml(derivedRelationshipLabel(relationship))}</span>${related ? semanticName("instance", related, { editable: false }) : `<span class="missing-object">Unavailable Instance</span>`}</div>`;
+  };
+  if (!outgoing.length && !incoming.length) return "";
+  return `<section class="section-block intrinsic-structure"><div class="section-heading"><div><h2>Intrinsic Structure</h2></div></div><p class="section-lead">Relationships derived from authoritative values.</p><div class="intrinsic-relationship-grid">${outgoing.length ? `<div><h3>Belongs to</h3>${outgoing.map((entry) => row(entry, "outgoing")).join("")}</div>` : ""}${incoming.length ? `<div><h3>Directly contains</h3>${incoming.map((entry) => row(entry, "incoming")).join("")}</div>` : ""}</div></section>`;
+}
+
+function renderIntrinsicInstanceDetail(instance, template, fields) {
+  contentPanel.innerHTML = `${pageHeader(semanticName("instance", instance, { className: "heading-link", editable: false }), {
+    breadcrumb: `<a href="#/intrinsics" data-route>Intrinsic Templates</a><span>›</span>${semanticName("template", template, { editable: false })}`,
+    subtitle: "A canonical Instance resolved and maintained by Clade.",
+    actions: `<span class="system-managed-badge prominent">System-managed</span><a class="button" href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a>`,
+  })}
+    <section class="detail-facts intrinsic-detail-facts"><div><span>Intrinsic Template</span><strong>${semanticName("template", template, { editable: false })}</strong></div><div><span>Canonical identity</span><strong><code>${escapeHtml(instance.canonicalKey || instance.id)}</code></strong></div><div><span>Created</span><strong>${escapeHtml(formatTime(instance.createdAt) || "Not recorded")}</strong></div><div><span>Edited</span><strong>${escapeHtml(formatTime(instance.updatedAt) || "Not recorded")}</strong></div></section>
+    ${fields.length ? `<section class="record-sheet intrinsic-record-sheet">${fields.map((field) => instanceFieldRow(instance, field)).join("")}</section>` : ""}
+    ${renderIntrinsicStructure(instance)}
+    ${renderEmbeddedBases(instance)}
+    <section class="system-managed-note"><strong>Canonical and protected</strong><p>Clade reuses this Instance whenever another authoritative value resolves to the same intrinsic entity. It cannot be renamed, reclassified, or deleted manually.</p></section>`;
+}
+
 function instanceFieldRow(instance, field) {
   const record = state.values.find((entry) => entry.instanceId === instance.id && entry.fieldId === field.id);
   const value = record?.value ?? null;
-  const calculated = field.type === "function";
-  return `<div class="instance-field-row ${isBlank(value) ? "blank" : ""} ${calculated ? "calculated" : ""}"><div class="instance-field-label">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}${calculated ? ` · ${escapeHtml(resultTypeLabel(field.resultType))}` : ""}</small></div><div class="instance-value"><div class="instance-value-content">${renderValue(field, value, record?.error)}</div>${calculated ? '<span class="calculated-badge">Calculated</span>' : `<button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)}">Edit</button>`}</div></div>`;
+  const readOnly = isIntrinsicInstance(instance);
+  const calculated = field.type === "function" || readOnly;
+  return `<div class="instance-field-row ${isBlank(value) ? "blank" : ""} ${calculated ? "calculated" : ""}"><div class="instance-field-label">${semanticName("field", field)}<small>${conceptLink("field-type", field.type)}${field.type === "function" ? ` · ${escapeHtml(resultTypeLabel(field.resultType))}` : ""}</small></div><div class="instance-value"><div class="instance-value-content">${renderValue(field, value, record?.error)}</div>${calculated ? '<span class="calculated-badge">Calculated</span>' : `<button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)}">Edit</button>`}</div></div>`;
 }
 
 function baseValueCell(instance, field) {
   const record = state.values.find((entry) => entry.instanceId === instance.id && entry.fieldId === field.id);
-  const calculated = field.type === "function";
+  const calculated = field.type === "function" || isIntrinsicInstance(instance);
   return `<div class="base-value-cell ${calculated ? "calculated" : ""}"><div class="base-value-content">${renderValue(field, record?.value ?? null, record?.error)}</div>${calculated ? "" : `<button class="value-edit-button" type="button" data-action="edit-value" data-id="${escapeAttr(field.id)}" data-instance-id="${escapeAttr(instance.id)}" aria-label="Edit ${escapeAttr(field.name)} for ${escapeAttr(instance.name)}">Edit</button>`}</div>`;
 }
 
@@ -1608,11 +1785,41 @@ function groupedBaseTable(scope, { compact = false } = {}) {
 function renderEmbeddedBases(instance) {
   const scopes = embeddedBaseScopes(state, instance.id);
   if (!scopes.length) return "";
-  return `<section class="section-block embedded-bases"><div class="section-heading"><div><h2>Embedded Bases</h2></div></div><div class="embedded-base-list">${scopes.map((scope) => {
-    const template = scope.root.template;
-    const relationshipFields = scope.fieldIds.map((fieldId) => state.fields.find((field) => field.id === fieldId)).filter(Boolean);
-    return `<section class="embedded-base-panel"><header><div><h3>${semanticName("template", template, { editable: false })}</h3><p>${collectionLabel(scope.instances.length, "linked Instance")} · newest first · <a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a></p></div><div class="embedded-relationship-fields"><span>Through</span>${relationshipFields.map((field) => semanticName("field", field)).join("")}</div></header>${groupedBaseTable(scope, { compact: true })}</section>`;
-  }).join("")}</div></section>`;
+  const valueForInstance = (collection, instanceId) => collection instanceof Map
+    ? collection.get(instanceId)
+    : collection && typeof collection === "object"
+      ? collection[instanceId]
+      : null;
+  const pathMarkup = (scope) => {
+    const paths = scope.instances.flatMap((source) => {
+      const allShortest = valueForInstance(scope.shortestRelationshipPathsByInstance, source.id);
+      const canonical = valueForInstance(scope.relationshipPathsByInstance, source.id);
+      const sourcePaths = Array.isArray(allShortest) && allShortest.length ? allShortest : canonical ? [canonical] : [];
+      return sourcePaths.map((path) => ({ source, path }));
+    });
+    if (!paths.length) return "";
+    return `<details class="embedded-relationship-paths"><summary>Why ${paths.length === 1 ? "this Instance appears" : "these Instances appear"}</summary><div>${paths.map(({ source, path }) => {
+      const ids = Array.isArray(path.instanceIds) && path.instanceIds.length ? path.instanceIds : [source.id, instance.id];
+      const chain = ids.map((id) => state.instances.find((entry) => String(entry.id) === String(id))).filter(Boolean);
+      const steps = Array.isArray(path.steps) ? path.steps : [];
+      return `<div class="relationship-path"><span class="visually-hidden">Shortest relationship path: </span>${chain.map((node, index) => `${semanticName("instance", node, { editable: false })}${index < chain.length - 1 ? `<span class="relationship-path-arrow" aria-label="${escapeAttr(steps[index]?.label || steps[index]?.relationKind || "links to")}" title="${escapeAttr(steps[index]?.label || steps[index]?.relationKind || "Relationship")}">→</span>` : ""}`).join("")}</div>`;
+    }).join("")}</div></details>`;
+  };
+  const panel = (scope) => {
+    const template = scope.root?.template ?? state.templates.find((entry) => entry.id === scope.templateId);
+    if (!template) return "";
+    const relationshipFields = (scope.fieldIds ?? []).map((fieldId) => state.fields.find((field) => field.id === fieldId)).filter(Boolean);
+    return `<section class="embedded-base-panel" data-relationship-depth="${Number(scope.depth ?? 1)}"><header><div><h3>${semanticName("template", template, { editable: false })}</h3><p>${collectionLabel(scope.instances.length, "linked Instance")} · shortest path · <a href="${escapeAttr(routeHash("base", template.id))}" data-route>Open Base</a></p></div>${relationshipFields.length ? `<div class="embedded-relationship-fields"><span>Through</span>${relationshipFields.map((field) => semanticName("field", field)).join("")}</div>` : '<span class="system-managed-badge">Derived path</span>'}</header>${pathMarkup(scope)}${groupedBaseTable(scope, { compact: true })}</section>`;
+  };
+  const byDepth = new Map();
+  for (const scope of scopes) {
+    const depth = Math.max(1, Number(scope.depth ?? 1));
+    const group = byDepth.get(depth) ?? [];
+    group.push(scope);
+    byDepth.set(depth, group);
+  }
+  const depthGroups = [...byDepth].sort(([left], [right]) => left - right).map(([depth, groupedScopes]) => `<section class="embedded-depth-group"><div class="embedded-depth-heading"><span>${depth}</span><div><h3>${depth === 1 ? "Direct relationships" : `${depth} relationship steps away`}</h3><p>${depth === 1 ? "Instances that link directly to this record." : "Indirect Instances reached through the shortest cycle-safe path."}</p></div></div><div class="embedded-base-list">${groupedScopes.map(panel).join("")}</div></section>`).join("");
+  return `<section class="section-block embedded-bases"><div class="section-heading"><div><h2>Embedded Bases</h2></div></div><p class="section-lead">Related Instances grouped by shortest incoming relationship depth.</p><div class="embedded-depth-list">${depthGroups}</div></section>`;
 }
 
 function formatDuration(value) {
@@ -1631,6 +1838,18 @@ function renderValue(field, value, error = "") {
   if (error) return `<span class="calculation-error" title="${escapeAttr(error)}">Calculation unavailable</span>`;
   if (isBlank(value)) return `<span class="empty-value">${field.type === "function" ? "Waiting for inputs" : "Add value"}</span>`;
   const valueType = field.type === "function" ? field.resultType : field.type;
+  if (valueType === "temporal") {
+    const canonical = value && typeof value === "object" ? String(value.value ?? value.iso ?? "") : String(value);
+    const precision = value && typeof value === "object" ? String(value.precision ?? "") : "";
+    const readable = precision === "date" || (!precision && !canonical.includes("T")) ? formatDateValue(canonical) : formatDateTimeValue(canonical);
+    return `<time class="temporal-value" datetime="${escapeAttr(canonical)}" title="Clade derives canonical Date, Month, Quarter, and Year Instances from this value.">${escapeHtml(readable || canonical)}</time>`;
+  }
+  if (valueType === "location") {
+    if (typeof value !== "object") return `<span class="location-value"><strong>${escapeHtml(value)}</strong></span>`;
+    const label = String(value.label || value.addressLine || value.city || value.region || value.country || "Location");
+    const details = [value.addressLine, value.city, value.region, value.postalCode, value.country].map((part) => String(part ?? "").trim()).filter((part, index, all) => part && part !== label && all.indexOf(part) === index);
+    return `<span class="location-value"><strong>${escapeHtml(label)}</strong>${details.length ? `<small>${escapeHtml(details.join(", "))}</small>` : ""}</span>`;
+  }
   if (valueType === "checkbox") return `<span class="badge ${value ? "complete" : "incomplete"}">${value ? "Yes" : "No"}</span>`;
   if (["link", "linkList"].includes(field.type)) {
     const ids = Array.isArray(value) ? value : [value];
@@ -1649,12 +1868,13 @@ function renderValue(field, value, error = "") {
 
 function renderBase(template) {
   const scope = groupedBaseScope(state, template.id);
+  const intrinsic = isIntrinsicTemplate(template);
   contentPanel.innerHTML = `${pageHeader(semanticName("template", template, { className: "heading-link" }), {
-    breadcrumb: `<a href="#/bases" data-route>Bases</a><span>›</span>${semanticName("template", template, { editable: false })}`,
+    breadcrumb: `<a href="#/bases" data-route>Bases</a><span>›</span>${intrinsic ? '<a href="#/intrinsics" data-route>Intrinsic</a><span>›</span>' : ""}${semanticName("template", template, { editable: false })}`,
     subtitle: `${collectionLabel(scope.instances.length, "matching Instance")} across ${collectionLabel(scope.templates.length, "Template")}`,
-    actions: `${button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" })}`,
+    actions: intrinsic ? '<span class="system-managed-badge prominent">System-managed Base</span>' : `${button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" })}`,
   })}
-    ${scope.instances.length ? groupedBaseTable(scope) : emptyState({ title: "This Base has no rows", body: "Instances created from this Template or any descendant will appear here automatically.", action: button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" }) })}`;
+    ${scope.instances.length ? groupedBaseTable(scope) : emptyState({ title: "This Base has no rows", body: intrinsic ? "Canonical Instances will appear here automatically when an authoritative Field value requires them." : "Instances created from this Template or any descendant will appear here automatically.", action: intrinsic ? '<a class="button" href="#/intrinsics" data-route>About Intrinsic Templates</a>' : button("Create Instance", "create-instance", { id: template.id, primary: true, icon: "+" }) })}`;
 }
 
 function historyList(entries) {
@@ -1948,7 +2168,7 @@ function render({ focusHeading = false } = {}) {
     return;
   }
   if (route.kind === OBJECT_KINDS.WORKSPACE) {
-    ({ home: renderOverview, templates: renderTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, analytics: renderAnalytics, graph: renderGraph, files: renderFiles, history: renderHistory }[route.id] ?? renderOverview)();
+    ({ home: renderOverview, templates: renderTemplates, intrinsics: renderIntrinsicTemplates, bases: renderBases, fields: renderFields, instances: renderInstances, analytics: renderAnalytics, graph: renderGraph, files: renderFiles, history: renderHistory }[route.id] ?? renderOverview)();
   } else if (route.kind === OBJECT_KINDS.TEMPLATE) {
     const object = objectByKind(state, "template", route.id); object ? renderTemplateDetail(object) : renderNotFound();
   } else if (route.kind === OBJECT_KINDS.BASE) {
@@ -1971,6 +2191,10 @@ function render({ focusHeading = false } = {}) {
 }
 
 function openTemplateForm(template = null, parentId = "") {
+  if (isIntrinsicTemplate(template) || isIntrinsicTemplate(state.templates.find((entry) => entry.id === parentId))) {
+    toast("Intrinsic Templates are maintained by Clade and cannot be edited manually.", "warning");
+    return;
+  }
   const editing = Boolean(template);
   const selectedParent = template?.parentId ?? parentId;
   const root = editing ? templateLineage(state, template.id)[0] : selectedParent ? templateLineage(state, selectedParent)[0] : null;
@@ -1980,7 +2204,7 @@ function openTemplateForm(template = null, parentId = "") {
     <form class="modal-form" data-form="template" data-id="${escapeAttr(template?.id ?? "")}">
       ${formField("Name", `<input name="name" value="${escapeAttr(template?.name ?? "")}" required autocomplete="off" autofocus>`, "The visible name may be changed from any Template link later.")}
       ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(template?.definition ?? "")}</textarea>`, "Describe what Instances of this Template represent.")}
-      ${formField("Parent Template", searchablePicker({ name: "parentTemplateId", items: templatePickerItems({ excludeIds: excludedParents }), selected: selectedParent, blankLabel: "None · create a root Template", dataAttributes: "data-template-parent", searchLabel: "Search Templates" }), "A child inherits its parent’s Field contract. Descendants are excluded to prevent cycles.")}
+      ${formField("Parent Template", searchablePicker({ name: "parentTemplateId", items: templatePickerItems({ excludeIds: excludedParents, includeIntrinsic: false }), selected: selectedParent, blankLabel: "None · create a root Template", dataAttributes: "data-template-parent", searchLabel: "Search Templates" }), "A child inherits its parent’s Field contract. Descendants are excluded to prevent cycles.")}
       <div data-naming-field ${showNaming ? "" : "hidden"}>${formField("Root naming convention", searchablePicker({ name: "namingConvention", items: NAMING_CONVENTIONS, selected: root?.namingConvention ?? template?.namingConvention ?? "unique", blankLabel: null, required: true, searchLabel: "Search naming conventions" }), "Descendants inherit this convention.")}</div>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Template" : "Create Template" });
@@ -2004,6 +2228,7 @@ const FUNCTION_OPERATIONS = Object.freeze([
 ]);
 
 function calculatedFieldType(field) {
+  if (field?.type === "temporal") return "datetime";
   return field?.type === "function" ? field.resultType : field?.type;
 }
 
@@ -2097,7 +2322,22 @@ function updateFunctionFormulaControl(form, fieldType, selection = null) {
   wrapper.innerHTML = functionFormulaMarkup(field, form.dataset.attachTemplateId ?? "", selection);
 }
 
+function derivedFieldExplanationMarkup(fieldType) {
+  if (fieldType === "temporal") return `<section class="derived-field-explanation temporal"><span class="derived-field-icon" aria-hidden="true">◷</span><div><strong>One authoritative temporal value</strong><p>Clade automatically resolves and reuses the matching Date, Month, Quarter, and Year Intrinsic Instances. No duplicate Fields are created.</p></div></section>`;
+  if (fieldType === "location") return `<section class="derived-field-explanation location"><span class="derived-field-icon" aria-hidden="true">⌖</span><div><strong>One authoritative location</strong><p>Enter as much precision as you know. Clade derives canonical Country, State / Province, City, and Address structure without requiring a mapping provider.</p></div></section>`;
+  return "";
+}
+
+function updateDerivedFieldExplanation(form, fieldType) {
+  const wrapper = form.querySelector("[data-derived-field-explanation]");
+  if (wrapper) wrapper.innerHTML = derivedFieldExplanationMarkup(fieldType);
+}
+
 function openFieldForm(field = null, attachTemplateId = "") {
+  if (attachTemplateId && isIntrinsicTemplate(state.templates.find((entry) => entry.id === attachTemplateId))) {
+    toast("Intrinsic Templates do not accept manually defined Fields.", "warning");
+    return;
+  }
   const editing = Boolean(field);
   const linkType = ["link", "linkList"].includes(field?.type);
   const functionType = field?.type === "function";
@@ -2105,6 +2345,7 @@ function openFieldForm(field = null, attachTemplateId = "") {
     <form class="modal-form" data-form="field" data-id="${escapeAttr(field?.id ?? "")}" data-attach-template-id="${escapeAttr(attachTemplateId)}">
       ${formField("Name", `<input name="name" value="${escapeAttr(field?.name ?? "")}" required autocomplete="off" autofocus>`, "Names remain globally synchronized by stable Field ID.")}
       <div class="form-grid">${formField("Field type", searchablePicker({ name: "fieldType", items: FIELD_TYPES, selected: field?.type ?? "text", blankLabel: null, required: true, dataAttributes: "data-field-type", searchLabel: "Search Field Types" }))}${formField("Role", searchablePicker({ name: "role", items: FIELD_ROLES, selected: field?.role ?? "ordinary", blankLabel: null, required: true, searchLabel: "Search Field Roles" }))}</div>
+      <div data-derived-field-explanation>${derivedFieldExplanationMarkup(field?.type)}</div>
       <div data-link-target-field ${linkType ? "" : "hidden"}>${formField("Allowed target Template", searchablePicker({ name: "allowedTargetTemplateId", items: templatePickerItems(), selected: field?.allowedTargetTemplateId ?? "", blankLabel: "Choose a target Template", required: linkType, dataAttributes: "data-allowed-target-template", searchLabel: "Search Templates" }), "Only Instances governed by this Template or one of its descendants can be selected as values.")}</div>
       <div data-function-formula-field ${functionType ? "" : "hidden"}>${functionType ? functionFormulaMarkup(field, attachTemplateId) : ""}</div>
       ${formField("Definition", `<textarea name="definition" rows="4" required>${escapeHtml(field?.definition ?? "")}</textarea>`, "The definition governs meaning wherever the Field appears.")}
@@ -2188,15 +2429,16 @@ function updateAnalysisDefinitionControls(form) {
 }
 
 function openAnalysisForm(analysis = null) {
-  if (!state.templates.length) return openTemplateForm();
+  const templates = userTemplates();
+  if (!templates.length) return openTemplateForm();
   const editing = Boolean(analysis);
-  const sourceTemplateId = analysis?.sourceTemplateId ?? state.templates[0]?.id ?? "";
+  const sourceTemplateId = analysis?.sourceTemplateId ?? templates[0]?.id ?? "";
   const selection = analysisFormSelection(analysis);
   showModal(`${modalHeader(editing ? "Edit Analysis" : "Create Analysis", editing ? "Update this saved aggregate view without changing its source records." : "Summarise a Template branch with a guided aggregate and chart.")}
     <form class="modal-form analysis-form" data-form="analysis" data-id="${escapeAttr(analysis?.id ?? "")}">
       ${formField("Name", `<input name="name" value="${escapeAttr(analysis?.name ?? "")}" required autocomplete="off" autofocus>`, "Use a clear name that describes the question this Analysis answers.")}
       ${formField("Description", `<textarea name="description" rows="3" required>${escapeHtml(analysis?.description ?? "")}</textarea>`, "Explain how this result should be interpreted.")}
-      ${formField("Source Template", searchablePicker({ name: "sourceTemplateId", items: templatePickerItems(), selected: sourceTemplateId, blankLabel: "Choose a Template", required: true, dataAttributes: "data-analysis-source", searchLabel: "Search Templates" }), "The Analysis includes Instances of this Template and every descendant Template.")}
+      ${formField("Source Template", searchablePicker({ name: "sourceTemplateId", items: templatePickerItems({ includeIntrinsic: false }), selected: sourceTemplateId, blankLabel: "Choose a Template", required: true, dataAttributes: "data-analysis-source", searchLabel: "Search Templates" }), "The Analysis includes Instances of this Template and every descendant Template.")}
       <div data-analysis-definition>${analysisDefinitionMarkup(sourceTemplateId, selection)}</div>
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Analysis" : "Create Analysis", wide: true });
@@ -2206,7 +2448,7 @@ function openMoveFieldIntroductionForm(fieldId, fromTemplateId) {
   const field = state.fields.find((entry) => entry.id === fieldId);
   const fromTemplate = state.templates.find((entry) => entry.id === fromTemplateId);
   if (!field || !fromTemplate) return;
-  const destinations = fieldIntroductionDestinations(state, fieldId, fromTemplateId);
+  const destinations = fieldIntroductionDestinations(state, fieldId, fromTemplateId).filter((template) => !isIntrinsicTemplate(template));
   if (!destinations.length) {
     toast("No other Template can receive this introduction without creating a redundant assignment.", "error");
     return;
@@ -2219,7 +2461,12 @@ function openMoveFieldIntroductionForm(fieldId, fromTemplateId) {
 }
 
 function openInstanceForm(instance = null, templateId = "", inboxFileId = "") {
-  if (!state.templates.length) return openTemplateForm();
+  const templates = userTemplates();
+  if (!templates.length) return openTemplateForm();
+  if ((instance && isIntrinsicInstance(instance)) || (templateId && isIntrinsicTemplate(state.templates.find((entry) => entry.id === templateId)))) {
+    toast("Intrinsic Instances are created and maintained automatically from authoritative Field values.", "warning");
+    return;
+  }
   const editing = Boolean(instance);
   const selectedTemplateId = instance?.templateId ?? templateId;
   const selectedRoot = selectedTemplateId ? templateLineage(state, selectedTemplateId)[0] : null;
@@ -2227,7 +2474,7 @@ function openInstanceForm(instance = null, templateId = "", inboxFileId = "") {
   showModal(`${modalHeader(editing ? "Edit Instance" : "Create Instance", editing ? "Rename, reclassify, or update its notes." : "Choose the Template contract this record will follow.")}
     <form class="modal-form" data-form="instance" data-id="${escapeAttr(instance?.id ?? "")}" data-inbox-file-id="${escapeAttr(inboxFileId)}">
       <div data-instance-name-field>${formField("Name", `<input name="name" value="${escapeAttr(instance?.name ?? "")}" ${generated ? "disabled" : "required"} autocomplete="off" autofocus placeholder="${generated ? "Generated when committed" : "Enter a unique name"}">`, generated ? "This Template branch generates names. You can rename the committed Instance later." : "The name can be edited from any Instance link later.")}</div>
-      ${formField("Template", searchablePicker({ name: "templateId", items: state.templates, selected: selectedTemplateId, blankLabel: "Choose a Template", required: true, dataAttributes: "data-instance-template", searchLabel: "Search Templates" }), editing ? "Changing this reclassifies the Instance after impact review." : "Fields are inherited from this Template.")}
+      ${formField("Template", searchablePicker({ name: "templateId", items: templates, selected: selectedTemplateId, blankLabel: "Choose a Template", required: true, dataAttributes: "data-instance-template", searchLabel: "Search Templates" }), editing ? "Changing this reclassifies the Instance after impact review." : "Fields are inherited from this Template.")}
       ${formField("Notes", `<textarea name="notes" rows="5">${escapeHtml(instance?.notes ?? "")}</textarea>`, "Narrative context that does not belong in a structured Field.")}
       <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Review ${editing ? "changes" : "creation"}</button></div>
     </form>`, { label: editing ? "Edit Instance" : "Create Instance" });
@@ -2236,11 +2483,11 @@ function openInstanceForm(instance = null, templateId = "", inboxFileId = "") {
 function openAttachInboxFileForm(fileId) {
   const file = state.inboxFiles.find((entry) => entry.id === fileId && entry.status === "inbox");
   if (!file) return;
-  if (!state.instances.length) {
+  if (!userInstances().length) {
     toast("Create an Instance before assigning this file.", "error");
     return;
   }
-  const items = [...state.instances].sort((left, right) => left.name.localeCompare(right.name)).map((instance) => ({
+  const items = state.instances.filter((instance) => !isIntrinsicInstance(instance)).sort((left, right) => left.name.localeCompare(right.name)).map((instance) => ({
     ...instance,
     detail: state.templates.find((template) => template.id === instance.templateId)?.name ?? "Instance",
   }));
@@ -2250,11 +2497,15 @@ function openAttachInboxFileForm(fileId) {
 function openChooseInboxFilesForm(instanceId) {
   const instance = state.instances.find((entry) => entry.id === instanceId);
   const files = state.inboxFiles.filter((entry) => entry.status === "inbox").sort(managedFileSort);
-  if (!instance || !files.length) return;
+  if (!instance || isIntrinsicInstance(instance) || !files.length) return;
   showModal(`${modalHeader("Choose from Inbox", `Selected files will become exclusively owned by “${instance.name}”.`)}<form class="modal-form" data-form="attach-inbox-files" data-instance-id="${escapeAttr(instance.id)}">${formField("Files", searchablePicker({ name: "fileIds", items: files.map((file) => ({ id: file.id, name: file.originalName, detail: `${formatFileSize(file.sizeBytes)} · ${file.mimeType || "File"}` })), selected: [], blankLabel: null, required: true, multiple: true, searchLabel: "Search Inbox files" }))}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Attach selected files</button></div></form>`, { label: "Choose Inbox files", wide: true });
 }
 
 function openAddFieldForm(templateId) {
+  if (isIntrinsicTemplate(state.templates.find((entry) => entry.id === templateId))) {
+    toast("Intrinsic Templates do not accept manually assigned Fields.", "warning");
+    return;
+  }
   const inheritedIds = new Set(effectiveTemplateFields(state, templateId).map((entry) => entry.id));
   const available = state.fields.filter((entry) => !inheritedIds.has(entry.id));
   if (!available.length) {
@@ -2282,6 +2533,10 @@ function openValueForm(instanceId, fieldId) {
   const field = state.fields.find((entry) => entry.id === fieldId);
   const value = instanceValue(state, instanceId, fieldId);
   if (!field) return;
+  if (isIntrinsicInstance(state.instances.find((entry) => entry.id === instanceId))) {
+    toast("Intrinsic Instances are maintained automatically from authoritative Field values.", "warning");
+    return;
+  }
   if (field.type === "function") {
     toast("Function Fields are calculated automatically from their input Fields.", "warning");
     return;
@@ -2317,10 +2572,31 @@ function openValueForm(instanceId, fieldId) {
     control = `<input name="value" type="date" value="${escapeAttr(value ?? "")}">`;
   } else if (field.type === "datetime") {
     control = `<input name="value" type="datetime-local" value="${escapeAttr(value ?? "")}">`;
+  } else if (field.type === "temporal") {
+    const canonical = value && typeof value === "object" ? String(value.value ?? value.iso ?? "") : String(value ?? "");
+    const precision = value && typeof value === "object" ? String(value.precision ?? (canonical.includes("T") ? "datetime" : "date")) : canonical.includes("T") ? "datetime" : "date";
+    control = `<section class="temporal-value-editor" data-temporal-editor>${formField("Precision", searchablePicker({ name: "temporalPrecision", items: [{ value: "date", label: "Calendar date" }, { value: "datetime", label: "Date and time" }], selected: precision, blankLabel: null, required: true, dataAttributes: "data-temporal-precision", searchLabel: "Choose temporal precision" }))}<div data-temporal-date ${precision === "date" ? "" : "hidden"}>${formField("Date", `<input name="temporalDateValue" type="date" value="${escapeAttr(canonical.slice(0, 10))}"${precision === "date" ? " required" : " disabled"}>`)}</div><div data-temporal-datetime ${precision === "datetime" ? "" : "hidden"}>${formField("Date and time", `<input name="temporalDateTimeValue" type="datetime-local" value="${escapeAttr(canonical.includes("T") ? canonical.slice(0, 16) : `${canonical}T00:00`)}"${precision === "datetime" ? " required" : " disabled"}>`)}</div><p class="derived-value-note">This value is authoritative. Clade will resolve and reuse its Date, Month, Quarter, and Year Intrinsic Instances automatically.</p></section>`;
+    hint = "Choose the precision that matches the fact you know. The stored value remains local and human-readable.";
+  } else if (field.type === "location") {
+    const location = value && typeof value === "object" ? value : { label: String(value ?? "") };
+    control = `<section class="location-value-editor"><div class="location-editor-heading"><div><strong>Location details</strong><p>Enter only the precision you know. A street address is optional.</p></div><span class="system-managed-badge">Offline resolution</span></div>${formField("Display label", `<input name="locationLabel" value="${escapeAttr(location.label ?? "")}" autocomplete="street-address" placeholder="e.g. Downtown Salt Lake City">`, "A natural label for this place. Clade will create one from the structured details if left blank.")}<div class="form-grid">${formField("Street address", `<input name="locationAddressLine" value="${escapeAttr(location.addressLine ?? "")}" autocomplete="address-line1" placeholder="Optional">`)}${formField("City", `<input name="locationCity" value="${escapeAttr(location.city ?? "")}" autocomplete="address-level2" placeholder="Optional">`)}</div><div class="form-grid">${formField("State / Province", `<input name="locationRegion" value="${escapeAttr(location.region ?? "")}" autocomplete="address-level1" placeholder="Optional">`)}${formField("Postal code", `<input name="locationPostalCode" value="${escapeAttr(location.postalCode ?? "")}" autocomplete="postal-code" placeholder="Optional">`)}</div><div class="form-grid">${formField("Country", `<input name="locationCountry" value="${escapeAttr(location.country ?? "")}" autocomplete="country-name" placeholder="Optional">`)}${formField("Country code", `<input name="locationCountryCode" value="${escapeAttr(location.countryCode ?? "")}" autocomplete="country" maxlength="3" placeholder="e.g. US">`)}</div><p class="derived-value-note">No mapping provider is configured. Clade deterministically reuses canonical geographic Instances from these normalized details; provider-backed search can be added separately.</p></section>`;
+    hint = "Supports countries, regions, cities, and precise addresses without forcing unavailable detail.";
   } else {
     control = `<textarea name="value" rows="4">${escapeHtml(value ?? "")}</textarea>`;
   }
   showModal(`${modalHeader(`Edit ${field.name}`, field.definition)}<form class="modal-form" data-form="value" data-instance-id="${escapeAttr(instanceId)}" data-field-id="${escapeAttr(fieldId)}">${formField(fieldTypeLabel(field.type), control, hint)}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button>${!isBlank(value) ? '<button class="button danger" type="button" data-action="clear-value">Clear</button>' : ""}${canSave ? '<button class="button primary" type="submit">Save value</button>' : ""}</div></form>`, { label: `Edit ${field.name}` });
+}
+
+function updateTemporalPrecisionControl(form, precision) {
+  const date = form.querySelector("[data-temporal-date]");
+  const dateTime = form.querySelector("[data-temporal-datetime]");
+  if (!date || !dateTime) return;
+  date.hidden = precision !== "date";
+  dateTime.hidden = precision !== "datetime";
+  const dateInput = date.querySelector("input");
+  const dateTimeInput = dateTime.querySelector("input");
+  if (dateInput) { dateInput.disabled = precision !== "date"; dateInput.required = precision === "date"; }
+  if (dateTimeInput) { dateTimeInput.disabled = precision !== "datetime"; dateTimeInput.required = precision === "datetime"; }
 }
 
 function openSearch() {
@@ -2637,6 +2913,7 @@ function operationFromForm(form) {
   if (form.dataset.form === "template") {
     const existing = form.dataset.id;
     const parentTemplateId = String(data.get("parentTemplateId") ?? "");
+    if (parentTemplateId && isIntrinsicTemplate(state.templates.find((entry) => entry.id === parentTemplateId))) throw new WorkspaceError("Intrinsic Templates cannot be used as parents of user-defined Templates.");
     return {
       kind: existing ? "updateTemplate" : "createTemplate",
       ...(existing ? { templateId: existing } : {}),
@@ -2692,11 +2969,13 @@ function operationFromForm(form) {
   if (form.dataset.form === "instance") {
     const existing = form.dataset.id;
     const enteredName = String(data.get("name") ?? "").trim();
+    const templateId = String(data.get("templateId") ?? "");
+    if (isIntrinsicTemplate(state.templates.find((entry) => entry.id === templateId))) throw new WorkspaceError("Intrinsic Instances are created and classified automatically.");
     return {
       kind: existing ? "updateInstance" : "createInstance",
       ...(existing ? { instanceId: existing } : {}),
       ...(enteredName ? { name: enteredName } : {}),
-      templateId: String(data.get("templateId") ?? ""),
+      templateId,
       notes: String(data.get("notes") ?? ""),
     };
   }
@@ -2732,6 +3011,22 @@ function operationFromForm(form) {
     else if (field.type === "linkList") value = data.getAll("links");
     else if (field.type === "textList") value = String(value ?? "").split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean);
     else if (field.type === "numberList") value = String(value ?? "").split(/\r?\n/).map((entry) => Number(entry.trim())).filter((entry) => Number.isFinite(entry));
+    else if (field.type === "temporal") {
+      const precision = String(data.get("temporalPrecision") ?? "date");
+      const canonical = String(data.get(precision === "datetime" ? "temporalDateTimeValue" : "temporalDateValue") ?? "").trim();
+      value = canonical ? { value: canonical, precision } : null;
+    } else if (field.type === "location") {
+      const entry = (name) => String(data.get(name) ?? "").trim();
+      const addressLine = entry("locationAddressLine");
+      const city = entry("locationCity");
+      const region = entry("locationRegion");
+      const postalCode = entry("locationPostalCode");
+      const country = entry("locationCountry");
+      const countryCode = entry("locationCountryCode").toUpperCase();
+      const label = entry("locationLabel") || [addressLine, city, region, country].filter(Boolean).join(", ");
+      if (![label, addressLine, city, region, postalCode, country, countryCode].some(Boolean)) value = null;
+      else value = { label, addressLine, city, region, postalCode, country, ...(countryCode ? { countryCode } : {}) };
+    }
     return { kind: isBlank(value) ? "clearInstanceValue" : "setInstanceValue", instanceId: form.dataset.instanceId, fieldId: form.dataset.fieldId, ...(isBlank(value) ? {} : { value }) };
   }
   throw new WorkspaceError("Unknown form operation.");
@@ -2947,8 +3242,15 @@ async function handleAction(target) {
   if (action === "close-modal") return closeModal();
   if (action === "cancel-inline-rename") return render();
   if (action === "create-template") return openTemplateForm();
-  if (action === "create-child-template") return openTemplateForm(null, id);
-  if (action === "edit-template") return openTemplateForm(state.templates.find((entry) => entry.id === id));
+  if (action === "create-child-template") {
+    if (isIntrinsicTemplate(state.templates.find((entry) => entry.id === id))) { toast("Intrinsic Templates cannot be changed manually.", "warning"); return; }
+    return openTemplateForm(null, id);
+  }
+  if (action === "edit-template") {
+    const template = state.templates.find((entry) => entry.id === id);
+    if (isIntrinsicTemplate(template)) { toast("Intrinsic Templates are system-managed and read-only.", "warning"); return; }
+    return openTemplateForm(template);
+  }
   if (action === "open-base") { window.location.hash = routeHash("base", id); return; }
   if (action === "create-field") return openFieldForm(null, id);
   if (action === "edit-field") return openFieldForm(state.fields.find((entry) => entry.id === id));
@@ -2960,9 +3262,15 @@ async function handleAction(target) {
   if (action === "edit-analysis") return openAnalysisForm(state.analyses.find((entry) => entry.id === id));
   if (action === "edit-value") return openValueForm(target.dataset.instanceId, id);
   if (action === "toggle-tree") { expandedTemplates.has(id) ? expandedTemplates.delete(id) : expandedTemplates.add(id); renderTree(); return; }
-  if (action === "delete-template") return reviewOperation({ kind: "deleteTemplate", templateId: id }, { success: "Template deleted.", after: () => { window.location.hash = "#/templates"; } });
+  if (action === "delete-template") {
+    if (isIntrinsicTemplate(state.templates.find((entry) => entry.id === id))) { toast("Intrinsic Templates cannot be deleted manually.", "warning"); return; }
+    return reviewOperation({ kind: "deleteTemplate", templateId: id }, { success: "Template deleted.", after: () => { window.location.hash = "#/templates"; } });
+  }
   if (action === "delete-field") return reviewOperation({ kind: "deleteField", fieldId: id }, { success: "Field deleted.", after: () => { window.location.hash = "#/fields"; } });
-  if (action === "delete-instance") return reviewOperation({ kind: "deleteInstance", instanceId: id }, { success: "Instance deleted.", after: () => { window.location.hash = "#/instances"; } });
+  if (action === "delete-instance") {
+    if (isIntrinsicInstance(state.instances.find((entry) => entry.id === id))) { toast("Intrinsic Instances are maintained automatically and cannot be deleted manually.", "warning"); return; }
+    return reviewOperation({ kind: "deleteInstance", instanceId: id }, { success: "Instance deleted.", after: () => { window.location.hash = "#/instances"; } });
+  }
   if (action === "delete-analysis") return reviewOperation({ kind: "deleteAnalysis", analysisId: id }, { success: "Analysis deleted.", after: () => { window.location.hash = "#/analytics"; } });
   if (action === "remove-field-from-template") return reviewOperation({ kind: "removeTemplateField", templateId: target.dataset.templateId, fieldId: id }, { success: "Field removed from Template." });
   if (action === "clear-value") {
@@ -3062,11 +3370,13 @@ document.addEventListener("change", (event) => {
     const form = event.target.closest("form");
     updateFieldTargetControl(form, event.target.value);
     updateFunctionFormulaControl(form, event.target.value);
+    updateDerivedFieldExplanation(form, event.target.value);
   }
   if (event.target.matches("[data-function-operation]")) {
     const form = event.target.closest("form");
     updateFunctionFormulaControl(form, "function", { operation: event.target.value, arguments: [] });
   }
+  if (event.target.matches("[data-temporal-precision]")) updateTemporalPrecisionControl(event.target.closest("form"), event.target.value);
   if (event.target.matches("[data-analysis-source], [data-analysis-group-mode], [data-analysis-measure-operation]")) {
     updateAnalysisDefinitionControls(event.target.closest("form"));
   }

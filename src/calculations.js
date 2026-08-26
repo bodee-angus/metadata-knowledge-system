@@ -65,6 +65,13 @@ export function normalizeFunctionResultType(value, fallback = "number") {
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const FLOATING_DATETIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
 
+function authoritativeTemporalValue(value) {
+  if (value && typeof value === "object" && !(value instanceof Date) && !Array.isArray(value)) {
+    return value.value ?? value.iso ?? "";
+  }
+  return value;
+}
+
 function floatingDisplayDate(match) {
   const [, yearText, monthText, dayText, hourText = "0", minuteText = "0", secondText = "0", fractionText = ""] = match;
   const year = Number(yearText);
@@ -87,6 +94,7 @@ function floatingDisplayDate(match) {
 }
 
 function displayDate(value) {
+  value = authoritativeTemporalValue(value);
   if (value instanceof Date) return Number.isFinite(value.valueOf()) ? { date: value, floating: false } : null;
   const source = string(value).trim();
   if (!source) return null;
@@ -213,9 +221,10 @@ export function formulaDependencies(input) {
 }
 
 function fieldValueType(field) {
-  return field?.type === "function"
+  const type = field?.type === "function"
     ? normalizeFunctionResultType(field.resultType, "number")
     : string(field?.type, "text");
+  return type === "temporal" ? "datetime" : type;
 }
 
 function literalType(value) {
@@ -318,6 +327,7 @@ export function validateFormula(input, fields = [], resultType = "number", funct
 }
 
 function temporalMilliseconds(value) {
+  value = authoritativeTemporalValue(value);
   if (value instanceof Date && Number.isFinite(value.valueOf())) return value.valueOf();
   const source = string(value).trim();
   if (!source) throw new CalculationError("A date input is blank.", "blank_dependency");
@@ -368,7 +378,7 @@ function evaluateCall(name, args) {
   if (name === "count") return Array.isArray(args[0]) ? args[0].length : isBlankCalculationValue(args[0]) ? 0 : 1;
   if (name === "duration_between") return temporalMilliseconds(args[1]) - temporalMilliseconds(args[0]);
   if (name === "date_add") {
-    const source = string(args[0]);
+    const source = authoritativeTemporalValue(args[0]);
     const units = {
       millisecond: 1, milliseconds: 1,
       second: 1_000, seconds: 1_000,
@@ -742,6 +752,7 @@ function analysisGroupValueType(state, groupBy) {
 
 function displayAnalysisValue(state, value, valueType = "") {
   if (Array.isArray(value)) return value.map((entry) => displayAnalysisValue(state, entry, valueType)).join(", ");
+  if (value && typeof value === "object" && typeof value.label === "string" && value.label.trim()) return value.label.trim();
   const instance = list(state.instances).find((entry) => entry.id === String(value));
   if (instance) return instance.name;
   const template = list(state.templates).find((entry) => entry.id === String(value));

@@ -15,11 +15,18 @@ export const FIELD_TYPES = Object.freeze([
   { value: "checkbox", label: "Checkbox" },
   { value: "date", label: "Date" },
   { value: "datetime", label: "Date and time" },
+  { value: "temporal", label: "Temporal" },
+  { value: "location", label: "Location" },
   { value: "link", label: "Link" },
   { value: "linkList", label: "List of links" },
   { value: "textList", label: "List of text" },
   { value: "numberList", label: "List of numbers" },
   { value: "function", label: "Function" },
+]);
+
+export const TEMPLATE_KINDS = Object.freeze([
+  { value: "user", label: "User-defined Template" },
+  { value: "intrinsic", label: "Intrinsic Template" },
 ]);
 
 export const FIELD_ROLES = Object.freeze([
@@ -96,6 +103,7 @@ export function emptyWorkspaceState(overrides = {}) {
     attachments: [],
     inboxFiles: [],
     sources: [],
+    derivedRelationships: [],
     analyses: [],
     calculationErrors: [],
     history: [],
@@ -126,6 +134,7 @@ function normaliseFieldType(type) {
     date: "date",
     datetime: "datetime",
     function: "function",
+    location: "location",
     link: "link",
     linklist: "linkList",
     listoflinks: "linkList",
@@ -135,8 +144,45 @@ function normaliseFieldType(type) {
     text: "text",
     textlist: "textList",
     listoftext: "textList",
+    temporal: "temporal",
+    temporalfield: "temporal",
+    locationfield: "location",
   };
   return aliases[value] ?? "text";
+}
+
+function normaliseTemplateKind(template) {
+  const value = text(template?.templateKind ?? template?.template_kind ?? template?.kind)
+    .replaceAll("_", "")
+    .replaceAll("-", "")
+    .toLowerCase();
+  if (["intrinsic", "system", "systemmanaged", "builtin"].includes(value)) return "intrinsic";
+  if (bool(template?.intrinsic) || bool(template?.systemManaged ?? template?.system_managed)) return "intrinsic";
+  if (text(template?.intrinsicKey ?? template?.intrinsic_key ?? template?.systemKey ?? template?.system_key).trim()) return "intrinsic";
+  return "user";
+}
+
+export function isIntrinsicTemplate(template) {
+  return Boolean(template && (
+    template.kind === "intrinsic"
+    || template.templateKind === "intrinsic"
+    || template.template_kind === "intrinsic"
+    || template.intrinsic === true
+    || template.systemManaged === true
+    || template.system_managed === true
+    || template.intrinsicKey
+    || template.intrinsic_key
+  ));
+}
+
+const templateKindOf = (template) => isIntrinsicTemplate(template) ? "intrinsic" : "user";
+
+export function userTemplates(state) {
+  return array(state?.templates).filter((template) => !isIntrinsicTemplate(template));
+}
+
+export function intrinsicTemplates(state) {
+  return array(state?.templates).filter(isIntrinsicTemplate);
 }
 
 /** Convert the repository response into the single shape consumed by every view. */
@@ -145,18 +191,34 @@ export function normalizeWorkspaceState(input) {
   const root = input.state && typeof input.state === "object" ? input.state : input;
   const rawWorkspace = root.workspace ?? root.summary ?? {};
   const rawTemplates = array(root.templates);
-  const templates = rawTemplates.map((template) => ({
-    id: text(template.id),
-    name: text(template.name),
-    definition: text(template.definition),
-    parentId: text(template.parentTemplateId ?? template.parentId ?? template.parent_id ?? template.parent?.id),
-    namingConvention: text(template.namingConvention ?? template.naming_convention, "unique").toLowerCase(),
-    version: Number(template.version ?? 1),
-    directFieldIds: array(template.directFieldIds ?? template.direct_field_ids),
-    effectiveFieldIds: array(template.effectiveFieldIds ?? template.effective_field_ids),
-    createdAt: text(template.createdAt ?? template.created_at),
-    updatedAt: text(template.updatedAt ?? template.updated_at),
-  })).filter((entry) => entry.id && entry.name);
+  const templates = rawTemplates.map((template) => {
+    const kind = normaliseTemplateKind(template);
+    return {
+      id: text(template.id),
+      name: text(template.name),
+      definition: text(template.definition),
+      kind,
+      intrinsicKey: text(
+        template.intrinsicKey
+        ?? template.intrinsic_key
+        ?? template.intrinsicId
+        ?? template.intrinsic_id
+        ?? template.systemKey
+        ?? template.system_key,
+      ),
+      // Intrinsic containment is represented by derived Instance relationships,
+      // never by user-ontology Template inheritance.
+      parentId: kind === "intrinsic"
+        ? ""
+        : text(template.parentTemplateId ?? template.parentId ?? template.parent_id ?? template.parent?.id),
+      namingConvention: text(template.namingConvention ?? template.naming_convention, "unique").toLowerCase(),
+      version: Number(template.version ?? 1),
+      directFieldIds: array(template.directFieldIds ?? template.direct_field_ids),
+      effectiveFieldIds: array(template.effectiveFieldIds ?? template.effective_field_ids),
+      createdAt: text(template.createdAt ?? template.created_at),
+      updatedAt: text(template.updatedAt ?? template.updated_at),
+    };
+  }).filter((entry) => entry.id && entry.name);
 
   const fields = array(root.fields).map((field) => {
     const type = normaliseFieldType(field.fieldType ?? field.type ?? field.field_type);
@@ -178,6 +240,13 @@ export function normalizeWorkspaceState(input) {
       ),
       role: normaliseRole(field.role),
       required: bool(field.required),
+      intrinsicTemplateKey: text(
+        field.intrinsicTemplateKey
+        ?? field.intrinsic_template_key
+        ?? field.intrinsicKind
+        ?? field.intrinsic_kind,
+      ),
+      configuration: clone(field.configuration ?? field.config ?? field.options ?? null),
       allowedTargetTemplateId: text(
         field.allowedTargetTemplateId
         ?? field.allowed_target_template_id
@@ -209,13 +278,29 @@ export function normalizeWorkspaceState(input) {
     .sort(byPosition);
 
   const rawInstances = array(root.instances);
+  const templateKindById = new Map(templates.map((template) => [template.id, template.kind]));
   const instances = rawInstances.map((instance) => ({
     id: text(instance.id),
     name: text(instance.name),
     templateId: text(instance.templateId ?? instance.template_id ?? instance.template?.id),
     notes: text(instance.notes),
     completed: bool(instance.completed ?? instance.completedNote ?? instance.completed_note),
-    storageKind: text(instance.storageKind ?? instance.storage_kind, "standard"),
+    canonicalKey: text(
+      instance.canonicalKey
+      ?? instance.canonical_key
+      ?? instance.intrinsicKey
+      ?? instance.intrinsic_key,
+    ),
+    storageKind: text(
+      instance.storageKind ?? instance.storage_kind,
+      templateKindById.get(text(instance.templateId ?? instance.template_id ?? instance.template?.id)) === "intrinsic"
+        ? "intrinsic"
+        : "standard",
+    ),
+    systemManaged: bool(
+      instance.systemManaged ?? instance.system_managed,
+      templateKindById.get(text(instance.templateId ?? instance.template_id ?? instance.template?.id)) === "intrinsic",
+    ),
     createdAt: text(instance.createdAt ?? instance.created_at),
     updatedAt: text(instance.updatedAt ?? instance.updated_at),
   })).filter((entry) => entry.id && entry.name);
@@ -247,6 +332,62 @@ export function normalizeWorkspaceState(input) {
     checksum: text(source.checksum),
     size: Number(source.size ?? 0),
   })).filter((entry) => entry.id && entry.name);
+
+  const rawDerivedRelationships = array(
+    root.derivedRelationships
+    ?? root.derived_relationships
+    ?? root.intrinsicRelationships
+    ?? root.intrinsic_relationships
+    ?? root.instanceRelationships
+    ?? root.instance_relationships,
+  );
+  const derivedRelationships = rawDerivedRelationships.map((relationship, index) => ({
+    id: text(relationship.id, `derived-relationship-${index}`),
+    sourceInstanceId: text(
+      relationship.sourceInstanceId
+      ?? relationship.source_instance_id
+      ?? relationship.fromInstanceId
+      ?? relationship.from_instance_id
+      ?? relationship.sourceId
+      ?? relationship.source_id,
+    ),
+    targetInstanceId: text(
+      relationship.targetInstanceId
+      ?? relationship.target_instance_id
+      ?? relationship.toInstanceId
+      ?? relationship.to_instance_id
+      ?? relationship.targetId
+      ?? relationship.target_id,
+    ),
+    relationKind: text(
+      relationship.relationKind
+      ?? relationship.relation_kind
+      ?? relationship.relationshipKind
+      ?? relationship.relationship_kind
+      ?? relationship.kind,
+      "intrinsic",
+    ),
+    fieldId: text(relationship.fieldId ?? relationship.field_id),
+    label: text(relationship.label ?? relationship.displayLabel ?? relationship.display_label),
+    provenance: clone(
+      relationship.provenance
+      ?? relationship.metadata
+      ?? relationship.pathMetadata
+      ?? relationship.path_metadata
+      ?? null,
+    ),
+    createdAt: text(relationship.createdAt ?? relationship.created_at),
+  })).filter((relationship) => relationship.sourceInstanceId && relationship.targetInstanceId)
+    .filter((relationship, index, all) => all.findIndex((candidate) => (
+      candidate.sourceInstanceId === relationship.sourceInstanceId
+      && candidate.targetInstanceId === relationship.targetInstanceId
+      && candidate.relationKind === relationship.relationKind
+      && candidate.fieldId === relationship.fieldId
+    )) === index)
+    .sort((left, right) => left.sourceInstanceId.localeCompare(right.sourceInstanceId)
+      || left.targetInstanceId.localeCompare(right.targetInstanceId)
+      || left.relationKind.localeCompare(right.relationKind)
+      || left.fieldId.localeCompare(right.fieldId));
 
   const attachments = array(root.attachments).map((attachment) => ({
     id: text(attachment.id),
@@ -304,6 +445,7 @@ export function normalizeWorkspaceState(input) {
     attachments,
     inboxFiles,
     sources,
+    derivedRelationships,
     analyses,
     history,
   });
@@ -342,13 +484,16 @@ export function templateLineage(state, templateId) {
   return lineage;
 }
 
-export function templateDescendantIds(state, templateId, includeSelf = true) {
+export function templateDescendantIds(state, templateId, includeSelf = true, options = {}) {
+  const root = state.templates.find((template) => template.id === templateId);
+  const kind = options.kind ?? templateKindOf(root);
+  const includesKind = (template) => kind === "all" || templateKindOf(template) === kind;
   const ids = new Set([templateId]);
   let changed = true;
   while (changed) {
     changed = false;
     for (const template of state.templates) {
-      if (ids.has(template.parentId) && !ids.has(template.id)) {
+      if (includesKind(template) && ids.has(template.parentId) && !ids.has(template.id)) {
         ids.add(template.id);
         changed = true;
       }
@@ -389,7 +534,7 @@ export function fieldIntroductionDestinations(state, fieldId, fromTemplateId) {
   const remainingIntroductions = new Set(state.templateFields
     .filter((entry) => entry.fieldId === fieldId && entry.templateId !== fromTemplateId)
     .map((entry) => entry.templateId));
-  return state.templates.filter((template) => {
+  return userTemplates(state).filter((template) => {
     if (template.id === fromTemplateId) return false;
     return !templateLineage(state, template.id).some((ancestor) => remainingIntroductions.has(ancestor.id));
   }).sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
@@ -473,7 +618,7 @@ export function groupedBaseScope(state, templateId, matchingInstanceIds = null) 
   }
 
   const buildNode = (template, keepRoot = false) => {
-    const children = childrenOf(state, template.id)
+    const children = childrenOf(state, template.id, { kind: templateKindOf(template) })
       .map((child) => buildNode(child))
       .filter(Boolean);
     const instances = [...(byTemplate.get(template.id) ?? [])].sort(compareInstancesByCreation);
@@ -506,6 +651,13 @@ export function groupedWorkspaceInstances(state) {
     .filter((node) => node && node.totalInstances > 0);
 }
 
+/** Intrinsic records use the same Base grouping rules without entering the user ontology tree. */
+export function groupedIntrinsicWorkspaceInstances(state) {
+  return intrinsicHierarchyRoots(state)
+    .map((template) => groupedBaseScope(state, template.id).root)
+    .filter((node) => node && node.totalInstances > 0);
+}
+
 export function fieldAllowsInstance(state, fieldOrId, instanceOrId) {
   const field = typeof fieldOrId === "string"
     ? state.fields.find((entry) => entry.id === fieldOrId)
@@ -529,65 +681,269 @@ export function eligibleLinkTargets(state, fieldOrId) {
     .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
 }
 
-/**
- * Derive one non-empty contextual Base for each exact source Template found in
- * actual incoming Link values. The authoritative relationship remains each
- * source Instance's Field value; inherited Fields retain their own stable IDs
- * without collapsing descendant types under the Field's introduction point.
- */
-export function embeddedBaseScopes(state, targetInstanceId) {
-  const target = state.instances.find((instance) => instance.id === targetInstanceId);
-  if (!target) return [];
+function linkedInstanceIds(value) {
+  return (Array.isArray(value) ? value : [value]).map((candidate) => {
+    if (candidate && typeof candidate === "object") {
+      return text(candidate.instanceId ?? candidate.instance_id ?? candidate.id);
+    }
+    return String(candidate ?? "");
+  }).filter(Boolean);
+}
+
+function relationshipConnections(state) {
   const fields = new Map(state.fields.map((field) => [field.id, field]));
   const instances = new Map(state.instances.map((instance) => [instance.id, instance]));
-  const groups = new Map();
+  const effectiveFieldIds = new Map();
+  const edges = [];
 
   for (const valueRecord of state.values) {
     const field = fields.get(valueRecord.fieldId);
     const source = instances.get(valueRecord.instanceId);
     if (!field || !source || !["link", "linkList"].includes(field.type)) continue;
-    const targets = Array.isArray(valueRecord.value) ? valueRecord.value : [valueRecord.value];
-    if (!targets.map(String).includes(String(targetInstanceId))) continue;
-    const effectiveField = effectiveTemplateFields(state, source.templateId)
-      .find((candidate) => candidate.id === field.id);
-    if (!effectiveField || !state.templates.some((template) => template.id === source.templateId)) continue;
-    const group = groups.get(source.templateId) ?? {
+    if (!effectiveFieldIds.has(source.templateId)) {
+      effectiveFieldIds.set(source.templateId, new Set(
+        effectiveTemplateFields(state, source.templateId).map((candidate) => candidate.id),
+      ));
+    }
+    if (!effectiveFieldIds.get(source.templateId).has(field.id)) continue;
+    for (const targetInstanceId of linkedInstanceIds(valueRecord.value)) {
+      if (!instances.has(targetInstanceId)) continue;
+      edges.push({
+        id: `field:${source.id}:${targetInstanceId}:${field.id}`,
+        sourceInstanceId: source.id,
+        targetInstanceId,
+        kind: "field",
+        fieldId: field.id,
+        relationKind: field.type,
+        label: field.name,
+        provenance: { fieldId: field.id, fieldName: field.name },
+      });
+    }
+  }
+
+  for (const relationship of array(state.derivedRelationships)) {
+    if (!instances.has(relationship.sourceInstanceId) || !instances.has(relationship.targetInstanceId)) continue;
+    edges.push({
+      id: relationship.id,
+      sourceInstanceId: relationship.sourceInstanceId,
+      targetInstanceId: relationship.targetInstanceId,
+      kind: "derived",
+      fieldId: relationship.fieldId,
+      relationKind: relationship.relationKind || "intrinsic",
+      label: relationship.label,
+      provenance: clone(relationship.provenance),
+    });
+  }
+
+  const edgeKey = (edge) => [
+    edge.sourceInstanceId,
+    edge.targetInstanceId,
+    edge.kind === "field" ? "0" : "1",
+    edge.fieldId,
+    edge.relationKind,
+    edge.id,
+  ].join("\u0000");
+  edges.sort((left, right) => edgeKey(left).localeCompare(edgeKey(right)));
+
+  const byPair = new Map();
+  for (const edge of edges) {
+    const pairKey = `${edge.sourceInstanceId}\u0000${edge.targetInstanceId}`;
+    const pair = byPair.get(pairKey) ?? [];
+    if (!pair.some((candidate) => edgeKey(candidate) === edgeKey(edge))) pair.push(edge);
+    byPair.set(pairKey, pair);
+  }
+
+  return [...byPair.values()].map((relationships) => {
+    const primary = relationships[0];
+    const fieldIds = [...new Set(relationships.map((edge) => edge.fieldId).filter(Boolean))].sort();
+    return {
+      sourceInstanceId: primary.sourceInstanceId,
+      targetInstanceId: primary.targetInstanceId,
+      kind: primary.kind,
+      fieldId: fieldIds[0] ?? "",
+      fieldIds,
+      relationKind: primary.relationKind,
+      label: primary.label,
+      provenance: clone(primary.provenance),
+      relationships: relationships.map((edge) => ({ ...edge, provenance: clone(edge.provenance) })),
+    };
+  }).sort((left, right) => left.sourceInstanceId.localeCompare(right.sourceInstanceId)
+    || left.targetInstanceId.localeCompare(right.targetInstanceId)
+    || left.kind.localeCompare(right.kind)
+    || left.fieldId.localeCompare(right.fieldId));
+}
+
+function relationshipPathKey(path) {
+  return `${path.instanceIds.join("\u0000")}\u0001${path.steps.map((step) => (
+    `${step.kind}:${step.fieldIds.join(",")}:${step.relationKind}:${step.label}`
+  )).join("\u0000")}`;
+}
+
+/**
+ * Traverse every incoming explicit and derived relationship with breadth-first
+ * search. Each Instance appears at its shortest depth only; every equal-length
+ * provenance path is retained in deterministic order, cycles cannot re-enter
+ * an already shorter path, and a stable first path remains available to legacy UI.
+ */
+export function embeddedBaseScopes(state, targetInstanceId) {
+  const target = state.instances.find((instance) => instance.id === targetInstanceId);
+  if (!target) return [];
+  const instances = new Map(state.instances.map((instance) => [instance.id, instance]));
+  const incoming = new Map();
+  for (const connection of relationshipConnections(state)) {
+    const relationships = incoming.get(connection.targetInstanceId) ?? [];
+    relationships.push(connection);
+    incoming.set(connection.targetInstanceId, relationships);
+  }
+  for (const relationships of incoming.values()) {
+    relationships.sort((left, right) => left.sourceInstanceId.localeCompare(right.sourceInstanceId)
+      || left.kind.localeCompare(right.kind)
+      || left.fieldId.localeCompare(right.fieldId));
+  }
+
+  const bestDepths = new Map([[target.id, 0]]);
+  const queue = [target.id];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const currentId = queue[cursor];
+    const currentDepth = bestDepths.get(currentId);
+    for (const connection of incoming.get(currentId) ?? []) {
+      const sourceId = connection.sourceInstanceId;
+      if (!instances.has(sourceId)) continue;
+      const candidateDepth = currentDepth + 1;
+      const existingDepth = bestDepths.get(sourceId);
+      if (existingDepth !== undefined && existingDepth <= candidateDepth) continue;
+      bestDepths.set(sourceId, candidateDepth);
+      queue.push(sourceId);
+    }
+  }
+
+  // Once shortest depths are known, every edge from depth N to N-1 forms a
+  // finite acyclic shortest-path graph even when the source relationships cycle.
+  // Materialize every path through that graph so converging provenance is not
+  // lost while each Instance itself remains globally deduplicated.
+  const outgoing = new Map();
+  for (const relationships of incoming.values()) {
+    for (const connection of relationships) {
+      const connections = outgoing.get(connection.sourceInstanceId) ?? [];
+      connections.push(connection);
+      outgoing.set(connection.sourceInstanceId, connections);
+    }
+  }
+  for (const connections of outgoing.values()) {
+    connections.sort((left, right) => left.targetInstanceId.localeCompare(right.targetInstanceId)
+      || left.kind.localeCompare(right.kind)
+      || left.fieldId.localeCompare(right.fieldId));
+  }
+  const shortestPathsByInstance = new Map([[
+    target.id,
+    [{ depth: 0, sourceInstanceId: target.id, targetInstanceId: target.id, instanceIds: [target.id], steps: [] }],
+  ]]);
+  const orderedInstances = [...bestDepths]
+    .filter(([instanceId]) => instanceId !== target.id)
+    .sort((left, right) => left[1] - right[1] || left[0].localeCompare(right[0]));
+  for (const [sourceId, depth] of orderedInstances) {
+    const candidates = new Map();
+    for (const connection of outgoing.get(sourceId) ?? []) {
+      if (bestDepths.get(connection.targetInstanceId) !== depth - 1) continue;
+      for (const tail of shortestPathsByInstance.get(connection.targetInstanceId) ?? []) {
+        const candidate = {
+          depth,
+          sourceInstanceId: sourceId,
+          targetInstanceId: target.id,
+          instanceIds: [sourceId, ...tail.instanceIds],
+          steps: [{
+            ...connection,
+            relationships: connection.relationships.map((edge) => ({ ...edge, provenance: clone(edge.provenance) })),
+          }, ...tail.steps],
+        };
+        candidates.set(relationshipPathKey(candidate), candidate);
+      }
+    }
+    shortestPathsByInstance.set(sourceId, [...candidates.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([, path]) => path));
+  }
+  bestDepths.delete(target.id);
+
+  const groups = new Map();
+  for (const [instanceId, depth] of bestDepths) {
+    const source = instances.get(instanceId);
+    if (!source || !state.templates.some((template) => template.id === source.templateId)) continue;
+    const paths = shortestPathsByInstance.get(instanceId) ?? [];
+    const path = paths[0];
+    if (!path) continue;
+    const key = `${depth}\u0000${source.templateId}`;
+    const group = groups.get(key) ?? {
       templateId: source.templateId,
+      depth,
       instanceIds: new Set(),
       fieldIds: new Set(),
       relationshipFieldIdsByInstance: new Map(),
+      relationshipDepthByInstance: new Map(),
+      relationshipPathsByInstance: new Map(),
+      shortestRelationshipPathsByInstance: new Map(),
     };
     group.instanceIds.add(source.id);
-    group.fieldIds.add(field.id);
-    const relationshipFields = group.relationshipFieldIdsByInstance.get(source.id) ?? new Set();
-    relationshipFields.add(field.id);
-    group.relationshipFieldIdsByInstance.set(source.id, relationshipFields);
-    groups.set(source.templateId, group);
+    const sourceFieldIds = [...new Set(paths.flatMap((candidate) => candidate.steps[0]?.fieldIds ?? []))].sort();
+    for (const fieldId of sourceFieldIds) group.fieldIds.add(fieldId);
+    group.relationshipFieldIdsByInstance.set(source.id, sourceFieldIds);
+    group.relationshipDepthByInstance.set(source.id, depth);
+    group.relationshipPathsByInstance.set(source.id, path);
+    group.shortestRelationshipPathsByInstance.set(source.id, paths);
+    groups.set(key, group);
   }
 
   return [...groups.values()].map((group) => {
     const scope = groupedBaseScope(state, group.templateId, group.instanceIds);
+    const paths = [...group.shortestRelationshipPathsByInstance.values()].flat()
+      .sort((left, right) => left.sourceInstanceId.localeCompare(right.sourceInstanceId)
+        || relationshipPathKey(left).localeCompare(relationshipPathKey(right)));
     return {
       ...scope,
       targetInstance: target,
-      fieldIds: [...group.fieldIds],
-      relationshipFieldIdsByInstance: new Map(
-        [...group.relationshipFieldIdsByInstance].map(([instanceId, fieldIds]) => [instanceId, [...fieldIds]]),
-      ),
+      depth: group.depth,
+      direct: group.depth === 1,
+      fieldIds: [...group.fieldIds].sort(),
+      relationshipFieldIdsByInstance: group.relationshipFieldIdsByInstance,
+      relationshipDepthByInstance: group.relationshipDepthByInstance,
+      relationshipPathsByInstance: group.relationshipPathsByInstance,
+      shortestRelationshipPathsByInstance: group.shortestRelationshipPathsByInstance,
+      paths,
     };
   }).filter((group) => group.instances.length)
-    .sort((left, right) => left.root.template.name.localeCompare(right.root.template.name));
+    .sort((left, right) => left.depth - right.depth
+      || left.root.template.name.localeCompare(right.root.template.name)
+      || left.root.template.id.localeCompare(right.root.template.id));
 }
 
-export function hierarchyRoots(state) {
-  const existing = new Set(state.templates.map((entry) => entry.id));
-  return state.templates.filter((entry) => !entry.parentId || !existing.has(entry.parentId))
-    .sort((left, right) => left.name.localeCompare(right.name));
+function hierarchyKind(options, fallback = "user") {
+  if (typeof options === "string") return options;
+  if (options?.includeIntrinsic) return "all";
+  return options?.kind ?? fallback;
 }
 
-export function childrenOf(state, templateId) {
-  return state.templates.filter((entry) => entry.parentId === templateId)
-    .sort((left, right) => left.name.localeCompare(right.name));
+/** User ontology roots by default. Intrinsic roots are intentionally separate. */
+export function hierarchyRoots(state, options = {}) {
+  const kind = hierarchyKind(options);
+  const templates = state.templates.filter((entry) => kind === "all" || templateKindOf(entry) === kind);
+  const existing = new Set(templates.map((entry) => entry.id));
+  return templates.filter((entry) => !entry.parentId || !existing.has(entry.parentId))
+    .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+}
+
+export function intrinsicHierarchyRoots(state) {
+  return hierarchyRoots(state, { kind: "intrinsic" });
+}
+
+/** User ontology children by default. */
+export function childrenOf(state, templateId, options = {}) {
+  const kind = hierarchyKind(options);
+  return state.templates.filter((entry) => entry.parentId === templateId && (kind === "all" || templateKindOf(entry) === kind))
+    .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+}
+
+export function intrinsicChildrenOf(state, templateId) {
+  return childrenOf(state, templateId, { kind: "intrinsic" });
 }
 
 export function searchWorkspace(state, query) {
@@ -603,7 +959,7 @@ export function searchWorkspace(state, query) {
     return 99;
   };
   return [
-    ...state.templates.map((entry) => ({ ...entry, kind: "template", score: rank(entry.name, entry.definition) })),
+    ...state.templates.map((entry) => ({ ...entry, templateKind: entry.kind, kind: "template", score: rank(entry.name, entry.definition) })),
     ...state.fields.map((entry) => ({ ...entry, kind: "field", score: rank(entry.name, entry.definition) })),
     ...state.instances.map((entry) => ({ ...entry, kind: "instance", score: rank(entry.name, entry.notes) })),
     ...state.analyses.map((entry) => ({ ...entry, kind: "analysis", score: rank(entry.name, entry.description) })),
@@ -612,7 +968,7 @@ export function searchWorkspace(state, query) {
 }
 
 export function objectByKind(state, kind, id) {
-  const collection = { template: state.templates, field: state.fields, instance: state.instances, attachment: state.attachments, source: state.sources, analysis: state.analyses }[kind];
+  const collection = { template: state.templates, intrinsicTemplate: state.templates, field: state.fields, instance: state.instances, attachment: state.attachments, source: state.sources, analysis: state.analyses }[kind];
   return collection?.find((entry) => entry.id === id) ?? null;
 }
 
@@ -632,6 +988,20 @@ export function applyLocalOperation(inputState, operation) {
   const unique = (collection, name, exceptId = "") => {
     if (collection.some((entry) => entry.id !== exceptId && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new WorkspaceError(`The name “${name}” is already in use.`);
   };
+  const templateById = (templateId) => next.templates.find((entry) => entry.id === templateId);
+  const intrinsicInstance = (instance) => Boolean(instance?.systemManaged || isIntrinsicTemplate(templateById(instance?.templateId)));
+  const requireUserTemplate = (templateId) => {
+    const template = templateById(templateId);
+    if (!template) throw new WorkspaceError("Template not found.");
+    if (isIntrinsicTemplate(template)) throw new WorkspaceError("Intrinsic Templates are managed automatically by Clade.");
+    return template;
+  };
+  const requireUserInstance = (instanceId) => {
+    const instance = next.instances.find((entry) => entry.id === instanceId);
+    if (!instance) throw new WorkspaceError("Instance not found.");
+    if (intrinsicInstance(instance)) throw new WorkspaceError("Intrinsic Instances are managed automatically by Clade.");
+    return instance;
+  };
   const name = () => {
     const value = text(op.name).trim();
     if (!value) throw new WorkspaceError("A name is required.");
@@ -648,28 +1018,28 @@ export function applyLocalOperation(inputState, operation) {
       objectKind = "workspace"; objectId = next.workspace.id; summary = `Renamed workspace to “${value}”.`; break;
     }
     case "createTemplate": {
-      const value = name(); unique(next.templates, value); objectKind = "template"; objectId = op.id || newId("template");
+      const value = name(); unique(userTemplates(next), value); objectKind = "template"; objectId = op.id || newId("template");
       const parentId = text(op.parentTemplateId ?? op.parentId);
-      if (parentId && !next.templates.some((entry) => entry.id === parentId)) throw new WorkspaceError("Parent Template not found.");
-      next.templates.push({ id: objectId, name: value, definition: text(op.definition), parentId, namingConvention: text(op.namingConvention, "unique"), version: 1, createdAt: now, updatedAt: now });
+      if (parentId) requireUserTemplate(parentId);
+      next.templates.push({ id: objectId, name: value, definition: text(op.definition), kind: "user", intrinsicKey: "", parentId, namingConvention: text(op.namingConvention, "unique"), version: 1, createdAt: now, updatedAt: now });
       summary = `Created Template “${value}”.`; break;
     }
     case "updateTemplate":
     case "setTemplateParent": {
-      const entry = next.templates.find((item) => item.id === op.templateId); if (!entry) throw new WorkspaceError("Template not found.");
-      if (op.name !== undefined) { const value = name(); unique(next.templates, value, entry.id); entry.name = value; }
+      const entry = requireUserTemplate(op.templateId);
+      if (op.name !== undefined) { const value = name(); unique(userTemplates(next), value, entry.id); entry.name = value; }
       if (op.definition !== undefined) entry.definition = text(op.definition);
       if (op.parentTemplateId !== undefined || op.parentId !== undefined) {
         const parentId = text(op.parentTemplateId ?? op.parentId);
         if (parentId === entry.id || templateDescendantIds(next, entry.id, false).has(parentId)) throw new WorkspaceError("A Template cannot inherit from itself or one of its descendants.");
-        if (parentId && !next.templates.some((item) => item.id === parentId)) throw new WorkspaceError("Parent Template not found.");
+        if (parentId) requireUserTemplate(parentId);
         entry.parentId = parentId;
       }
       if (op.namingConvention !== undefined) entry.namingConvention = text(op.namingConvention);
       entry.version += 1; entry.updatedAt = now; objectKind = "template"; objectId = entry.id; summary = `Updated Template “${entry.name}”.`; break;
     }
     case "deleteTemplate": {
-      const entry = next.templates.find((item) => item.id === op.templateId); if (!entry) throw new WorkspaceError("Template not found.");
+      const entry = requireUserTemplate(op.templateId);
       if (next.templates.some((item) => item.parentId === entry.id) || next.instances.some((item) => item.templateId === entry.id)) throw new WorkspaceError("This Template still has descendants or Instances.");
       if (next.analyses.some((analysis) => analysis.sourceTemplateId === entry.id)) throw new WorkspaceError("This Template is still used as an Analysis source.");
       next.templates = next.templates.filter((item) => item.id !== entry.id); next.templateFields = next.templateFields.filter((item) => item.templateId !== entry.id);
@@ -678,7 +1048,7 @@ export function applyLocalOperation(inputState, operation) {
     case "createFunctionField":
     case "createField": {
       const value = name(); unique(next.fields, value); objectKind = "field"; objectId = op.id || newId("field");
-      if (op.templateId && !next.templates.some((entry) => entry.id === op.templateId)) throw new WorkspaceError("Template not found.");
+      if (op.templateId) requireUserTemplate(op.templateId);
       const type = op.kind === "createFunctionField" ? "function" : normaliseFieldType(op.fieldType ?? op.type);
       const allowedTargetTemplateId = ["link", "linkList"].includes(type)
         ? text(op.allowedTargetTemplateId ?? op.allowed_target_template_id)
@@ -747,7 +1117,8 @@ export function applyLocalOperation(inputState, operation) {
       entry.updatedAt = now; objectKind = "field"; objectId = entry.id; summary = `Updated Field “${entry.name}” everywhere.`; break;
     }
     case "addTemplateField": {
-      if (!next.templates.some((entry) => entry.id === op.templateId) || !next.fields.some((entry) => entry.id === op.fieldId)) throw new WorkspaceError("Template or Field not found.");
+      requireUserTemplate(op.templateId);
+      if (!next.fields.some((entry) => entry.id === op.fieldId)) throw new WorkspaceError("Template or Field not found.");
       if (!next.templateFields.some((entry) => entry.templateId === op.templateId && entry.fieldId === op.fieldId)) {
         const direct = next.templateFields.filter((entry) => entry.templateId === op.templateId);
         next.templateFields.push({ templateId: op.templateId, fieldId: op.fieldId, position: Number(op.position ?? direct.length), required: Boolean(op.required), originTemplateId: op.templateId });
@@ -755,10 +1126,12 @@ export function applyLocalOperation(inputState, operation) {
       objectKind = "field"; objectId = op.fieldId; summary = "Added Field to Template contract."; break;
     }
     case "removeTemplateField": {
+      requireUserTemplate(op.templateId);
       next.templateFields = next.templateFields.filter((entry) => !(entry.templateId === op.templateId && entry.fieldId === op.fieldId));
       objectKind = "field"; objectId = op.fieldId; summary = "Removed Field from Template contract."; break;
     }
     case "reorderTemplateField": {
+      requireUserTemplate(op.templateId);
       const direct = next.templateFields.filter((entry) => entry.templateId === op.templateId).sort(byPosition);
       const index = direct.findIndex((entry) => entry.fieldId === op.fieldId); const target = Math.max(0, Math.min(direct.length - 1, Number(op.position)));
       if (index >= 0) { const [moved] = direct.splice(index, 1); direct.splice(target, 0, moved); direct.forEach((entry, position) => { entry.position = position; }); }
@@ -766,9 +1139,9 @@ export function applyLocalOperation(inputState, operation) {
     }
     case "moveFieldIntroduction": {
       const field = next.fields.find((entry) => entry.id === op.fieldId);
-      const fromTemplate = next.templates.find((entry) => entry.id === op.fromTemplateId);
-      const toTemplate = next.templates.find((entry) => entry.id === op.toTemplateId);
-      if (!field || !fromTemplate || !toTemplate) throw new WorkspaceError("Field or Template not found.");
+      const fromTemplate = requireUserTemplate(op.fromTemplateId);
+      const toTemplate = requireUserTemplate(op.toTemplateId);
+      if (!field) throw new WorkspaceError("Field or Template not found.");
       if (fromTemplate.id === toTemplate.id) throw new WorkspaceError("Choose a different destination Template.");
       const assignmentIndex = next.templateFields.findIndex((entry) => entry.templateId === fromTemplate.id && entry.fieldId === field.id);
       if (assignmentIndex < 0) throw new WorkspaceError("The selected Template does not directly introduce this Field.");
@@ -804,6 +1177,7 @@ export function applyLocalOperation(inputState, operation) {
       objectKind = "field"; objectId = entry.id; summary = `Deleted Field “${entry.name}”.`; break;
     }
     case "createInstance": {
+      requireUserTemplate(op.templateId);
       let value = text(op.name).trim();
       if (!value) {
         const root = templateLineage(next, op.templateId)[0];
@@ -812,21 +1186,23 @@ export function applyLocalOperation(inputState, operation) {
         value = `Generated Instance ${sequence}`;
         while (next.instances.some((entry) => entry.name === value)) value = `Generated Instance ${++sequence}`;
       }
-      unique(next.instances, value); if (!next.templates.some((entry) => entry.id === op.templateId)) throw new WorkspaceError("Select a Template.");
+      unique(next.instances.filter((entry) => !intrinsicInstance(entry)), value);
       objectKind = "instance"; objectId = op.id || newId("instance"); next.instances.push({ id: objectId, name: value, templateId: op.templateId, notes: text(op.notes), completed: false, storageKind: "standard", createdAt: now, updatedAt: now });
       summary = `Created Instance “${value}”.`; break;
     }
     case "updateInstance":
     case "reclassifyInstance": {
-      const entry = next.instances.find((item) => item.id === op.instanceId); if (!entry) throw new WorkspaceError("Instance not found.");
-      if (op.name !== undefined) { const value = name(); unique(next.instances, value, entry.id); entry.name = value; }
-      if (op.notes !== undefined) entry.notes = text(op.notes); if (op.templateId !== undefined) entry.templateId = text(op.templateId); if (op.completed !== undefined) entry.completed = Boolean(op.completed);
+      const entry = requireUserInstance(op.instanceId);
+      if (op.name !== undefined) { const value = name(); unique(next.instances.filter((candidate) => !intrinsicInstance(candidate)), value, entry.id); entry.name = value; }
+      if (op.notes !== undefined) entry.notes = text(op.notes);
+      if (op.templateId !== undefined) { requireUserTemplate(op.templateId); entry.templateId = text(op.templateId); }
+      if (op.completed !== undefined) entry.completed = Boolean(op.completed);
       entry.updatedAt = now; objectKind = "instance"; objectId = entry.id; summary = `Updated Instance “${entry.name}”.`; break;
     }
     case "setInstanceValue": {
-      const source = next.instances.find((entry) => entry.id === op.instanceId);
+      const source = requireUserInstance(op.instanceId);
       const field = next.fields.find((entry) => entry.id === op.fieldId);
-      if (!source || !field) throw new WorkspaceError("Instance or Field not found.");
+      if (!field) throw new WorkspaceError("Instance or Field not found.");
       if (field.type === "function") throw new WorkspaceError("Function Fields are calculated and cannot be edited directly.");
       if (!effectiveTemplateFields(next, source.templateId).some((entry) => entry.id === field.id)) {
         throw new WorkspaceError("This Field is not part of the Instance's effective Template contract.");
@@ -842,13 +1218,15 @@ export function applyLocalOperation(inputState, operation) {
       objectKind = "instance"; objectId = op.instanceId; summary = "Updated an Instance value."; break;
     }
     case "clearInstanceValue": {
+      requireUserInstance(op.instanceId);
       const field = next.fields.find((entry) => entry.id === op.fieldId);
       if (field?.type === "function") throw new WorkspaceError("Function Fields are calculated and cannot be edited directly.");
       next.values = next.values.filter((entry) => !(entry.instanceId === op.instanceId && entry.fieldId === op.fieldId)); objectKind = "instance"; objectId = op.instanceId; summary = "Cleared an Instance value."; break;
     }
     case "deleteInstance": {
-      const entry = next.instances.find((item) => item.id === op.instanceId); if (!entry) throw new WorkspaceError("Instance not found.");
+      const entry = requireUserInstance(op.instanceId);
       next.instances = next.instances.filter((item) => item.id !== entry.id); next.values = next.values.filter((item) => item.instanceId !== entry.id); next.sources = next.sources.filter((item) => item.instanceId !== entry.id);
+      next.derivedRelationships = next.derivedRelationships.filter((relationship) => relationship.sourceInstanceId !== entry.id && relationship.targetInstanceId !== entry.id);
       objectKind = "instance"; objectId = entry.id; summary = `Deleted Instance “${entry.name}”.`; break;
     }
     case "createAnalysis": {

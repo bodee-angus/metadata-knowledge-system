@@ -105,13 +105,17 @@ jobs:
             "Workspace removal or disconnect deletes portable Workspace Folder: false"
             "Genuinely fresh install: removable generic Example Workspace plus separate blank My Workspace"
             "Newly created workspace content: 0 Templates; 0 Fields; 0 Instances"
+            "Intrinsic system: 8 protected Templates; canonical Temporal and Location Instances created only from authoritative values"
+            "Intrinsic migration: schema-v6 reserved identities coexist with same-named user Templates; no inferred conversion or merge"
+            "Embedded Bases: unlimited cycle-safe incoming relationship depth; globally deduplicated shortest paths with provenance"
+            "Location resolution: deterministic structured offline resolution; no external geocoding provider configured"
             "Legacy 0.3 workspace: copied into one isolated catalog workspace when present"
             "Legacy 0.3 rollback backup retained byte-for-byte when present: metadata-knowledge-system-v3.sqlite3"
             "Data shared between workspaces: false"
             "Snapshot or user data bundled: false; generic Example Workspace authored for Clade"
             "Attachment ownership shared between Instances: false"
             "Legacy 0.7 portable migration: populated local database authoritative; verified vault publication; prior database and attachment layout retained"
-            "Interface: Apple-inspired native system visual language; cohesive rounded collections; drag-and-drop Field order; human-readable dates; searchable selectors; resizable connector tree; collapsible Inspector; recursive and embedded Bases; Files Inbox; Function Fields; Analytics charts; WebGL2 Graph"
+            "Interface: Apple-inspired native system visual language; cohesive rounded collections; drag-and-drop Field order; human-readable Temporal and Location values; separate Intrinsic Templates; searchable selectors; resizable connector tree; collapsible Inspector; recursive depth-aware Embedded Bases; Files Inbox; Function Fields; Analytics charts; WebGL2 Graph"
           ) | Set-Content "$stage/RELEASE-MANIFEST.txt" -Encoding utf8
           "artifact_name=$artifactName" | Add-Content $env:GITHUB_OUTPUT
           "stage=$stage" | Add-Content $env:GITHUB_OUTPUT

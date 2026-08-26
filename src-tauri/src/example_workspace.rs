@@ -162,15 +162,15 @@ pub(crate) fn populate_example_workspace(
     let start_time = create_field(
         repository,
         "Start Time",
-        "datetime",
-        "When the activity begins.",
+        "temporal",
+        "When the activity begins. Clade derives its Year, Quarter, Month, and Date.",
         &activity,
         None,
     )?;
     let end_time = create_field(
         repository,
         "End Time",
-        "datetime",
+        "temporal",
         "When the activity ends.",
         &activity,
         None,
@@ -188,6 +188,14 @@ pub(crate) fn populate_example_workspace(
         "Description",
         "text",
         "A short description of the activity.",
+        &activity,
+        None,
+    )?;
+    let venue = create_field(
+        repository,
+        "Venue",
+        "location",
+        "Where the activity occurs. Clade derives its Country, State / Province, City, and Address.",
         &activity,
         None,
     )?;
@@ -272,10 +280,16 @@ pub(crate) fn populate_example_workspace(
             "Explore approaches for the next product milestone.",
         ),
     ] {
-        set_value(repository, id, &start_time, json!(start))?;
-        set_value(repository, id, &end_time, json!(end))?;
+        set_value(repository, id, &start_time, json!({"value":start,"precision":"datetime"}))?;
+        set_value(repository, id, &end_time, json!({"value":end,"precision":"datetime"}))?;
         set_value(repository, id, &participants, json!(people))?;
         set_value(repository, id, &description, json!(text))?;
+        set_value(repository, id, &venue, json!({
+            "label":"Central Library",
+            "addressLine":"10 West 14th Avenue Parkway",
+            "city":"Denver","region":"Colorado","postalCode":"80204",
+            "country":"United States","countryCode":"US"
+        }))?;
     }
 
     commit(repository, Operation::CreateAnalysis {
@@ -329,11 +343,13 @@ mod tests {
         let state = populate_example_workspace(&mut repository).unwrap();
 
         assert_eq!(state.workspace.name, EXAMPLE_WORKSPACE_NAME);
-        assert_eq!((state.summary.templates, state.summary.fields, state.summary.instances, state.summary.analyses), (4, 7, 5, 1));
+        assert_eq!((state.summary.templates, state.summary.fields, state.summary.instances, state.summary.analyses), (4, 8, 5, 1));
+        assert_eq!(state.summary.intrinsic_templates,8);
+        assert_eq!(state.summary.intrinsic_instances,9);
         let activity = state.templates.iter().find(|item| item.name == "Activity").unwrap();
         let meeting = state.templates.iter().find(|item| item.name == "Meeting").unwrap();
         assert_eq!(meeting.parent_template_id.as_deref(), Some(activity.id.as_str()));
-        assert_eq!(meeting.effective_field_ids.len(), 5);
+        assert_eq!(meeting.effective_field_ids.len(), 6);
         let duration = state.fields.iter().find(|item| item.name == "Duration").unwrap();
         assert_eq!(duration.field_type, "function");
         assert_eq!(duration.function_result_type.as_deref(), Some("duration"));
@@ -342,6 +358,8 @@ mod tests {
         assert_eq!(derived.value, json!(3_600_000.0));
         assert!(derived.derived && planning.completed);
         assert_eq!(state.analyses[0].name, "Time by Activity Type");
+        assert!(state.derived_relationships.iter().any(|edge|edge.relation_kind=="temporal"&&edge.field_id.is_some()));
+        assert!(state.derived_relationships.iter().any(|edge|edge.relation_kind=="location"&&edge.field_id.is_some()));
         assert!(!state.audit_entries.is_empty());
         assert!(repository.integrity_audit().unwrap().valid);
 

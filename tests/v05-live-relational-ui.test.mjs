@@ -11,7 +11,7 @@ function functionBody(name) {
   return application.slice(start, next === -1 ? application.length : next);
 }
 
-test("every individual Template page can create an Instance of that exact Template, even when empty", () => {
+test("every user Template page can create an Instance of that exact Template, while Intrinsic Templates remain guarded", () => {
   const detail = functionBody("renderTemplateDetail");
   const form = functionBody("openInstanceForm");
 
@@ -33,8 +33,18 @@ test("every individual Template page can create an Instance of that exact Templa
   assert.match(form, /const selectedTemplateId = instance\?\.templateId \?\? templateId/);
   assert.match(
     form,
-    /searchablePicker\(\{ name: "templateId", items: state\.templates, selected: selectedTemplateId/,
-    "The Instance form must open with the viewed Template selected rather than a generic default.",
+    /const templates = userTemplates\(\)/,
+    "Manual Instance creation must offer only user-defined Templates.",
+  );
+  assert.match(
+    form,
+    /\(instance && isIntrinsicInstance\(instance\)\)[\s\S]*isIntrinsicTemplate\(state\.templates\.find/,
+    "Intrinsic Templates and Instances must remain protected from manual creation or editing.",
+  );
+  assert.match(
+    form,
+    /searchablePicker\(\{ name: "templateId", items: templates, selected: selectedTemplateId/,
+    "The Instance form must open with the viewed user Template selected rather than a generic default.",
   );
 });
 

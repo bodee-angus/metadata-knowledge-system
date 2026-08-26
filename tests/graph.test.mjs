@@ -163,6 +163,7 @@ test("the pure graph projection creates every required node and edge semantic", 
     inheritanceEdges: 1,
     governanceEdges: 3,
     linkEdges: 3,
+    derivedEdges: 0,
   });
   assert.equal(graph.nodes.filter((node) => node.kind === "template").length, 3);
   assert.equal(graph.nodes.filter((node) => node.kind === "instance").length, 3);
@@ -178,6 +179,48 @@ test("the pure graph projection creates every required node and edge semantic", 
     && edge.fieldId === "field-link"));
   assert.equal(graph.edges.some((edge) => edge.fieldId === "field-text"), false,
     "Text that resembles an ID is not an actual Link edge.");
+});
+
+test("intrinsic templates, canonical instances, and derived relationships remain first-class graph data", () => {
+  const workspace = relationalWorkspace();
+  workspace.templates.push({
+    id: "intrinsic-template-date",
+    name: "Date",
+    kind: "intrinsic",
+    intrinsicKey: "temporal.date",
+  });
+  workspace.instances.push({
+    id: "intrinsic-date-2026-08-25",
+    name: "August 25, 2026",
+    templateId: "intrinsic-template-date",
+    canonicalKey: "2026-08-25",
+  });
+  workspace.derivedRelationships = [{
+    sourceInstanceId: "instance-source",
+    targetInstanceId: "intrinsic-date-2026-08-25",
+    relationKind: "temporal-date",
+    fieldId: "field-started-at",
+    provenance: { authoritativeValue: "2026-08-25T09:30" },
+  }];
+
+  const graph = buildKnowledgeGraph(workspace);
+  const template = graph.nodes.find((node) => node.key === "template:intrinsic-template-date");
+  const instance = graph.nodes.find((node) => node.key === "instance:intrinsic-date-2026-08-25");
+  const relationship = graph.edges.find((edge) => edge.type === "derived");
+
+  assert.equal(template.intrinsic, true);
+  assert.equal(instance.intrinsic, true);
+  assert.equal(graph.counts.derivedEdges, 1);
+  assert.deepEqual(relationship, {
+    key: "derived:instance:instance-source>instance:intrinsic-date-2026-08-25:field-started-at",
+    type: "derived",
+    source: "instance:instance-source",
+    target: "instance:intrinsic-date-2026-08-25",
+    directed: true,
+    fieldId: "field-started-at",
+    relationKind: "temporal-date",
+    provenance: { authoritativeValue: "2026-08-25T09:30" },
+  });
 });
 
 test("duplicate Link-list targets and duplicate value records produce one semantic edge", () => {

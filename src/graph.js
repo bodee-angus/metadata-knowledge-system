@@ -48,6 +48,14 @@ function edgeKey(type, source, target, fieldId = "") {
   return `${type}:${source}>${target}${fieldId ? `:${fieldId}` : ""}`;
 }
 
+function derivedRelationshipSource(value) {
+  return graphText(value?.sourceInstanceId ?? value?.source_instance_id ?? value?.sourceId ?? value?.source_id);
+}
+
+function derivedRelationshipTarget(value) {
+  return graphText(value?.targetInstanceId ?? value?.target_instance_id ?? value?.targetId ?? value?.target_id);
+}
+
 function fieldValueTargets(value) {
   if (Array.isArray(value)) return value.map(String).filter(Boolean);
   if (value === null || value === undefined || value === "") return [];
@@ -163,6 +171,7 @@ export function buildKnowledgeGraph(workspace = {}) {
     id: objectId(template),
     name: graphText(template?.name) || objectId(template),
     parentId: templateParentId(template),
+    intrinsic: graphText(template?.kind).toLocaleLowerCase() === "intrinsic" || Boolean(template?.intrinsicKey ?? template?.intrinsic_key),
   })).filter((template) => template.id)
     .sort((left, right) => stableCompare(left.id, right.id));
   const templateIds = new Set(templates.map((template) => template.id));
@@ -171,6 +180,7 @@ export function buildKnowledgeGraph(workspace = {}) {
     name: graphText(instance?.name) || objectId(instance),
     templateId: instanceTemplateId(instance),
     completed: Boolean(instance?.completed ?? instance?.completedNote ?? instance?.completed_note),
+    intrinsic: Boolean(instance?.canonicalKey ?? instance?.canonical_key),
   })).filter((instance) => instance.id)
     .sort((left, right) => stableCompare(left.id, right.id));
   const instanceIds = new Set(instances.map((instance) => instance.id));
@@ -187,6 +197,7 @@ export function buildKnowledgeGraph(workspace = {}) {
       id: template.id,
       name: template.name,
       parentId: template.parentId,
+      intrinsic: template.intrinsic,
       position: [0, 0, 0],
       depth: 0,
       degree: 0,
@@ -198,6 +209,7 @@ export function buildKnowledgeGraph(workspace = {}) {
       name: instance.name,
       templateId: instance.templateId,
       completed: instance.completed,
+      intrinsic: instance.intrinsic,
       position: [0, 0, 0],
       depth: 0,
       degree: 0,
@@ -208,10 +220,11 @@ export function buildKnowledgeGraph(workspace = {}) {
   const edges = [];
   const seenEdges = new Set();
   const addEdge = (type, source, target, extra = {}) => {
-    const key = edgeKey(type, source, target, extra.fieldId);
+    const key = edgeKey(type, source, target, extra.edgeIdentity ?? extra.fieldId);
     if (seenEdges.has(key)) return;
     seenEdges.add(key);
-    edges.push({ key, type, source, target, directed: true, ...extra });
+    const { edgeIdentity: _edgeIdentity, ...metadata } = extra;
+    edges.push({ key, type, source, target, directed: true, ...metadata });
   };
 
   for (const template of templates) {
@@ -248,6 +261,24 @@ export function buildKnowledgeGraph(workspace = {}) {
       );
     }
   }
+  for (const relationship of graphList(workspace.derivedRelationships ?? workspace.derived_relationships)) {
+    const sourceId = derivedRelationshipSource(relationship);
+    const targetId = derivedRelationshipTarget(relationship);
+    if (!instanceIds.has(sourceId) || !instanceIds.has(targetId)) continue;
+    const fieldId = graphText(relationship?.fieldId ?? relationship?.field_id);
+    const relationKind = graphText(relationship?.relationKind ?? relationship?.relation_kind) || "derived";
+    addEdge(
+      "derived",
+      graphKey(INSTANCE, sourceId),
+      graphKey(INSTANCE, targetId),
+      {
+        fieldId,
+        relationKind,
+        provenance: relationship?.provenance ?? null,
+        edgeIdentity: fieldId || relationKind,
+      },
+    );
+  }
 
   edges.sort((left, right) => stableCompare(left.key, right.key));
   const nodeByKey = new Map(nodes.map((node) => [node.key, node]));
@@ -267,6 +298,7 @@ export function buildKnowledgeGraph(workspace = {}) {
       inheritanceEdges: edges.filter((edge) => edge.type === "inheritance").length,
       governanceEdges: edges.filter((edge) => edge.type === "governance").length,
       linkEdges: edges.filter((edge) => edge.type === "link").length,
+      derivedEdges: edges.filter((edge) => edge.type === "derived").length,
     },
   };
 }
@@ -288,6 +320,7 @@ const EDGE_SPRINGS = Object.freeze({
   inheritance: Object.freeze({ length: 1.15, strength: 1 }),
   governance: Object.freeze({ length: 0.85, strength: 1 }),
   link: Object.freeze({ length: 1, strength: 1 }),
+  derived: Object.freeze({ length: 0.9, strength: 1 }),
 });
 
 function deterministicUnitVector(key) {
@@ -577,6 +610,7 @@ const DEFAULT_COLORS = Object.freeze({
   inheritance: [0.35, 0.68, 1, 0.5],
   governance: [0.48, 0.52, 0.62, 0.32],
   link: [0.45, 0.92, 0.7, 0.58],
+  derived: [0.74, 0.5, 0.96, 0.62],
 });
 
 function mergeGraphColors(current, updates = {}) {
