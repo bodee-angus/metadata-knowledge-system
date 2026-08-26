@@ -3604,8 +3604,10 @@ mod tests {
                     example.summary.fields,
                     example.summary.instances,
                     example.summary.analyses,
+                    example.summary.intrinsic_templates,
+                    example.summary.intrinsic_instances,
                 ),
-                (4, 7, 5, 1)
+                (4, 8, 5, 1, 8, 9)
             );
             let fresh_catalog = manager.list_workspaces().unwrap();
             assert_eq!(fresh_catalog.workspaces.len(), 2);
