@@ -1,0 +1,162 @@
+name: Linux Product-Test AppImage
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-appimage:
+    name: Build native x86_64 AppImage
+    # Tauri v2 requires WebKitGTK 4.1. Build against an older compatible glibc
+    # baseline so newer distributions such as Bazzite can run the result.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      # linuxdeploy and its AppImage helpers can run without a FUSE mount.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install native build, media, and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-libav \
+            libfuse2 patchelf xvfb xauth xdotool dbus-x11
+
+      - name: Install pinned renderer dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build browser preview
+        run: npm run build:preview
+
+      - name: Verify generated bundle is current
+        run: git diff --exit-code -- src/bundle.js
+
+      - name: Select stable Rust
+        run: rustup default stable
+
+      - name: Run workspace, navigation, privacy, and release tests
+        run: npm test
+
+      - name: Run governed repository tests on Linux
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build the Linux AppImage
+        # Tauri automatically merges src-tauri/tauri.linux.conf.json on Linux.
+        run: npm run tauri:build -- --bundles appimage -- --locked
+
+      - name: Verify and smoke-test the packaged native application
+        run: |
+          shopt -s nullglob
+          clade_appimages=(src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [[ "${#clade_appimages[@]}" -ne 1 ]]; then
+            printf 'Expected exactly one AppImage, found %s.\n' "${#clade_appimages[@]}" >&2
+            exit 1
+          fi
+          file "${clade_appimages[0]}"
+          bash scripts/smoke-linux.sh "${clade_appimages[0]}" release/linux-smoke
+
+      - name: Stage a self-describing product-test bundle
+        id: release
+        env:
+          CLADE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const version = JSON.parse(readFileSync("package.json", "utf8")).version;
+          const artifactName = `Clade-Linux-Product-Test-${version}`;
+          const stage = join("release", artifactName);
+          const bundleDirectory = "src-tauri/target/release/bundle/appimage";
+          const appImages = readdirSync(bundleDirectory).filter(name => name.endsWith(".AppImage"));
+          if (appImages.length !== 1) throw new Error("Expected exactly one built AppImage.");
+          mkdirSync(stage, { recursive: true });
+          const appImage = appImages[0];
+          copyFileSync(join(bundleDirectory, appImage), join(stage, appImage));
+          for (const [source, destination] of [
+            ["docs/LINUX-BAZZITE.md", "LINUX-BAZZITE.md"],
+            ["docs/PRODUCT-TEST.md", "PRODUCT-TEST.md"],
+            ["docs/ARCHITECTURE.md", "ARCHITECTURE.md"],
+            ["src-tauri/Cargo.lock", "Cargo.lock"],
+            ["package-lock.json", "package-lock.json"],
+            ["release/linux-smoke/SMOKE-RESULT.txt", "SMOKE-RESULT.txt"],
+            ["release/linux-smoke/startup.log", "startup.log"],
+          ]) copyFileSync(source, join(stage, destination));
+
+          const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
+          const run = (command, args) => execFileSync(command, args, { encoding: "utf8" }).trim();
+          const provenance = [
+            "Product: Clade",
+            `Version: ${version}`,
+            `Source commit: ${process.env.CLADE_SOURCE_COMMIT}`,
+            `Build ref commit: ${process.env.GITHUB_SHA}`,
+            `Repository: https://github.com/${process.env.GITHUB_REPOSITORY}`,
+            `Workflow run: https://github.com/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
+            `Run attempt: ${process.env.GITHUB_RUN_ATTEMPT}`,
+            "Build baseline: Ubuntu 22.04, x86_64",
+            `Node: ${process.version}`,
+            `Rust: ${run("rustc", ["-vV"]).replaceAll("\n", " | ")}`,
+            `Runner OS: ${process.env.RUNNER_OS}`,
+            `Runner architecture: ${process.env.RUNNER_ARCH}`,
+            `WebKitGTK: ${run("pkg-config", ["--modversion", "webkit2gtk-4.1"])}`,
+            `package-lock.json SHA-256: ${hash("package-lock.json")}`,
+            `Cargo.lock SHA-256: ${hash("src-tauri/Cargo.lock")}`,
+            "Media framework: bundled with base, good, bad, and libav GStreamer plugins available at build time",
+            "Native smoke test: passed; see SMOKE-RESULT.txt",
+            "Unsigned: true",
+          ];
+          writeFileSync(join(stage, "BUILD-PROVENANCE.txt"), `${provenance.join("\n")}\n`);
+          writeFileSync(join(stage, "RELEASE-MANIFEST.txt"), [
+            "Product: Clade",
+            `Version: ${version}`,
+            `Executable: ${appImage}`,
+            "Platform: Linux x86_64; native AppImage",
+            "Install and launch: see LINUX-BAZZITE.md",
+            "Workspace storage: $XDG_DATA_HOME/com.bodeeangus.metadataknowledgesystem; default ~/.local/share/com.bodeeangus.metadataknowledgesystem",
+            "Fresh launch: removable Example Workspace and separate blank My Workspace",
+            "Portable Workspace Folder: selected separately for each workspace",
+            "External geocoding: none",
+            "User data included: none",
+            "Manual Bazzite testing: still required for graphics, file-picker integration, and media playback",
+            "",
+          ].join("\n"));
+          const checksums = readdirSync(stage).sort().map(name => `${hash(join(stage, name))}  ${name}`);
+          writeFileSync(join(stage, "SHA256SUMS.txt"), `${checksums.join("\n")}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `artifact_name=${artifactName}\nstage=${stage}\n`);
+          NODE
+
+      - name: Upload product-test AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.release.outputs.artifact_name }}
+          path: ${{ steps.release.outputs.stage }}/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Upload smoke diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clade-Linux-Smoke-Diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release/linux-smoke/*
+          if-no-files-found: ignore
+          retention-days: 14

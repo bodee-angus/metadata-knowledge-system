@@ -3217,8 +3217,7 @@ fn open_managed_file(path: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "windows"))]
 fn open_managed_file(path: &Path) -> Result<(), String> {
-    Command::new("xdg-open")
-        .arg(path)
+    external_open_command(path, std::env::vars_os())
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not open the attachment: {error}"))
@@ -3320,8 +3319,7 @@ extern "system"{
 #[cfg(not(target_os = "windows"))]
 fn reveal_managed_file(path: &Path) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| "Attachment has no containing directory.".to_string())?;
-    Command::new("xdg-open")
-        .arg(parent)
+    external_open_command(parent, std::env::vars_os())
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not reveal the attachment: {error}"))
@@ -3334,11 +3332,52 @@ fn open_managed_directory(path:&Path)->Result<(),String>{
 
 #[cfg(not(target_os = "windows"))]
 fn open_managed_directory(path:&Path)->Result<(),String>{
-    Command::new("xdg-open")
-        .arg(path)
+    external_open_command(path, std::env::vars_os())
         .spawn()
         .map(|_|())
         .map_err(|error|format!("Could not open the managed Files directory: {error}"))
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+fn external_open_command(
+    path: &Path,
+    environment: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Command {
+    let environment = environment.into_iter().collect::<Vec<_>>();
+    let appdir = environment.iter().find(|(key, _)| key == "APPDIR")
+        .map(|(_, value)| PathBuf::from(value))
+        .filter(|value| value.is_absolute());
+    let mut command = Command::new(if appdir.is_some() { "/usr/bin/xdg-open" } else { "xdg-open" });
+    command.arg(path);
+    let Some(appdir) = appdir else { return command; };
+
+    // The pinned linuxdeploy AppRun and GTK/GStreamer hooks prepend bundle paths
+    // without retaining an original-environment snapshot. Host applications must
+    // not load those libraries/modules. Remove only bundle-owned path entries on
+    // this child; Clade and its WebKit helpers retain their required environment.
+    for (key, value) in environment {
+        if !matches!(key.to_str(), Some(
+            "PATH" | "LD_LIBRARY_PATH" | "GTK_PATH" | "GTK_DATA_PREFIX" | "GTK_EXE_PREFIX"
+            | "GTK_IM_MODULE_FILE" | "GDK_PIXBUF_MODULE_FILE" | "GIO_EXTRA_MODULES"
+            | "GSETTINGS_SCHEMA_DIR" | "XDG_DATA_DIRS" | "QT_PLUGIN_PATH"
+            | "PYTHONPATH" | "PYTHONHOME" | "PERLLIB" | "GST_PLUGIN_SYSTEM_PATH"
+            | "GST_PLUGIN_SYSTEM_PATH_1_0" | "GST_PLUGIN_PATH_1_0"
+            | "GST_PLUGIN_SCANNER_1_0" | "GST_PTP_HELPER_1_0"
+        )) { continue; }
+        let paths = std::env::split_paths(&value).collect::<Vec<_>>();
+        if !paths.iter().any(|entry| entry.starts_with(&appdir)) { continue; }
+        let retained = paths.into_iter()
+            .filter(|entry| !entry.starts_with(&appdir) && !entry.as_os_str().is_empty())
+            .collect::<Vec<_>>();
+        if retained.is_empty() {
+            if key == "PATH" { command.env(key, "/usr/local/bin:/usr/bin:/bin"); }
+            else { command.env_remove(key); }
+        } else if let Ok(value) = std::env::join_paths(retained) {
+            command.env(key, value);
+        }
+    }
+    command.env_remove("APPDIR").env_remove("APPIMAGE");
+    command
 }
 
 #[cfg(test)]
@@ -3346,6 +3385,51 @@ mod tests {
     use super::*;
     use crate::repository::{Operation, ParentPatch, CURRENT_SCHEMA_VERSION};
     use std::hash::{Hash, Hasher};
+
+    #[test]
+    fn appimage_open_command_cleans_only_bundle_paths_and_preserves_desktop_environment() {
+        use std::ffi::OsString;
+        let appdir = std::env::temp_dir().join(".mount_clade");
+        let host_library = std::env::temp_dir().join(".mount_clade-other/lib");
+        let host_data = std::env::temp_dir().join("flatpak/exports/share");
+        let file = std::env::temp_dir().join("Report with spaces.pdf");
+        let environment = vec![
+            (OsString::from("APPDIR"), appdir.clone().into_os_string()),
+            (OsString::from("LD_LIBRARY_PATH"), std::env::join_paths([appdir.join("usr/lib"), host_library.clone()]).unwrap()),
+            (OsString::from("GTK_PATH"), appdir.join("usr/lib/gtk-3.0").into_os_string()),
+            (OsString::from("GST_PLUGIN_SCANNER_1_0"), appdir.join("usr/lib/gst-plugin-scanner").into_os_string()),
+            (OsString::from("XDG_DATA_DIRS"), std::env::join_paths([appdir.join("usr/share"), host_data.clone()]).unwrap()),
+            (OsString::from("DBUS_SESSION_BUS_ADDRESS"), OsString::from("unix:path=/run/user/1000/bus")),
+            (OsString::from("XDG_RUNTIME_DIR"), OsString::from("/run/user/1000")),
+            (OsString::from("HOME"), OsString::from("/var/home/user")),
+            (OsString::from("DISPLAY"), OsString::from(":0")),
+            (OsString::from("WAYLAND_DISPLAY"), OsString::from("wayland-0")),
+        ];
+        let command = external_open_command(&file, environment);
+        assert_eq!(command.get_program(), "/usr/bin/xdg-open");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), vec![file.as_os_str()]);
+        let edits = command.get_envs().map(|(key, value)| (key.to_os_string(), value.map(|value| value.to_os_string())))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(edits.get(&OsString::from("LD_LIBRARY_PATH")), Some(&Some(host_library.into_os_string())));
+        assert_eq!(edits.get(&OsString::from("XDG_DATA_DIRS")), Some(&Some(host_data.into_os_string())));
+        for key in ["GTK_PATH", "GST_PLUGIN_SCANNER_1_0", "APPDIR", "APPIMAGE"] {
+            assert_eq!(edits.get(&OsString::from(key)), Some(&None));
+        }
+        for key in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "DISPLAY", "WAYLAND_DISPLAY"] {
+            assert!(!edits.contains_key(&OsString::from(key)), "{key} must remain inherited");
+        }
+    }
+
+    #[test]
+    fn native_open_command_leaves_host_environment_untouched() {
+        use std::ffi::OsString;
+        let command = external_open_command(Path::new("/tmp/report.pdf"), [
+            (OsString::from("LD_LIBRARY_PATH"), OsString::from("/custom/lib")),
+            (OsString::from("GTK_PATH"), OsString::from("/custom/gtk")),
+        ]);
+        assert_eq!(command.get_program(), "xdg-open");
+        assert_eq!(command.get_envs().count(), 0);
+    }
 
     fn temporary_app_data(label: &str) -> PathBuf {
         let stamp = SystemTime::now()

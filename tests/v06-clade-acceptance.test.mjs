@@ -47,12 +47,12 @@ test("completion is universal across the effective Field contract", () => {
   assert.doesNotMatch(model, /fields\.length > 0 && fields\.every/);
 });
 
-test("Files supports native staging, exclusive claiming, Explorer reveal, and recoverable archive", () => {
+test("Files supports native staging, exclusive claiming, containing-folder access, and recoverable archive", () => {
   assert.match(index, /href="#\/files"/);
   assert.match(app, /Import to Inbox/);
   assert.match(app, /Choose from Inbox/);
   assert.match(app, /Create Instance/);
-  assert.match(app, /Show in Explorer/);
+  assert.match(app, /Open containing folder/);
   assert.match(app, /attachInboxFiles/);
   assert.match(app, /attachInboxFiles\(fileIds, instanceId, state\.workspace\.id, state\.workspace\.revision\)/);
   assert.match(desktop, /import_inbox_files/);

@@ -1,10 +1,12 @@
 # Clade
 
-Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
+Clade is a dedicated desktop application for Windows and Linux for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
 ## Version 0.9.1
 
-This iteration repairs intrinsic value editing and resolution:
+This iteration adds a native Linux AppImage for Bazzite and repairs intrinsic value editing and resolution:
+
+- Linux packaging includes desktop integration instructions, bundled multimedia support, and a native packaged-app launch check.
 
 - Temporal editors offer Year, Quarter, Month, Calendar date, and Date and time without inventing greater precision.
 - Editing preserves seconds, fractional seconds, UTC offsets, and existing authoritative metadata.
@@ -234,6 +236,12 @@ On the first catalog-aware launch, an existing 0.3 database named `metadata-know
 
 The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside the catalog and untouched. Back up the complete application-data directory before upgrading or product testing.
 
+## Install on Bazzite / Linux
+
+Download `Clade-Linux-Product-Test-0.9.1` from a successful **Linux Product-Test AppImage** workflow run. Extract the ZIP and add `Clade_0.9.1_amd64.AppImage` to **Gear Lever**, available in Bazzite's **Bazaar**, to launch Clade from the application menu.
+
+See [docs/LINUX-BAZZITE.md](docs/LINUX-BAZZITE.md) for graphical installation, existing workspace transfer, Linux testing, and updates. The workflow validates an Ubuntu-built x86_64 package; testing on a physical Bazzite desktop remains a separate acceptance step.
+
 ## Install the Windows product test
 
 Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.9.1`. The artifact contains:
@@ -259,7 +267,7 @@ npm ci
 npm start
 ```
 
-Then open `http://127.0.0.1:4173`. Browser-preview records are temporary. It provides one in-memory workspace and cannot use native managed-attachment storage, Windows file dialogs, default applications, or File Explorer. Persistent workspaces and attachment testing require the installed desktop application.
+Then open `http://127.0.0.1:4173`. Browser-preview records are temporary. It provides one in-memory workspace and cannot use native managed-attachment storage, file dialogs, default applications, or desktop file managers. Persistent workspaces and attachment testing require the installed desktop application.
 
 ## Tests
 
@@ -282,6 +290,14 @@ Build the Windows installer on a configured Windows machine:
 npm run tauri:build -- --bundles nsis -- --locked
 ```
 
+Build the Linux AppImage on a configured Ubuntu 22.04 machine with the dependencies in `.github/workflows/linux-product-test.yml`:
+
+```bash
+npm run tauri:build -- --bundles appimage -- --locked
+```
+
+Tauri automatically merges `src-tauri/tauri.linux.conf.json` on Linux, selecting AppImage packaging and bundling the multimedia framework.
+
 The acceptance suite verifies the fresh-only removable Example Workspace, blank user ontology, absence of Snapshot data, stable-ID propagation, drag-and-drop Field ordering, human-readable dates and times, Function Fields, Analytics, intrinsic canonical reuse, migration collision safety, unlimited relationship-depth Bases with provenance, derived Graph edges, portable vault publication and refresh, stale/divergent revision refusal, preservation-first 0.7 and schema-v5 migration, readable collision-safe file paths, Inbox and attachment lifecycles, native Open/Reveal, portable-folder retention, workspace isolation, crash recovery, package-version consistency, and locked release provenance.
 
 ## Current limits
@@ -297,7 +313,7 @@ The acceptance suite verifies the fresh-only removable Example Workspace, blank 
 
 ## Development
 
-Install Node.js 22, the stable Rust toolchain, Windows C++ build tools, and the [Tauri 2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/). Then run:
+Install Node.js 22, the stable Rust toolchain, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system. The Linux workflow records the Ubuntu build dependencies. Then run:
 
 ```bash
 npm ci

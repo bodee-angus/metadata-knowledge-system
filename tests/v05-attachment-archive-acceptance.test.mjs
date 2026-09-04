@@ -64,14 +64,14 @@ test("every Instance can import and render any number of owned attachments", () 
   assert.match(styles, /\.attachment-preview/);
 });
 
-test("active attachment controls support order, archive, native open, and Explorer reveal", () => {
+test("active attachment controls support order, archive, native open, and containing-folder access", () => {
   assert.match(application, /reorderAttachments/);
   assert.match(application, /archiveAttachment/);
   assert.match(application, /openAttachment/);
   assert.match(application, /revealAttachment/);
   assert.match(application, /button\("Archive", "archive-attachment"/);
   assert.match(application, /button\("Open", "open-attachment"/);
-  assert.match(application, /button\("Show in Explorer", "reveal-attachment"/);
+  assert.match(application, /button\("Open containing folder", "reveal-attachment"/);
   assert.match(application, /button\("Move up", "move-attachment"[\s\S]*data-direction="up"/);
   assert.match(application, /button\("Move down", "move-attachment"[\s\S]*data-direction="down"/);
   assert.match(application, /reorderAttachments\(target\.dataset\.instanceId, items\.map\(\(entry\) => entry\.id\), "active", revision\)/);

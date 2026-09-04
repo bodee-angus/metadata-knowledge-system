@@ -25,7 +25,7 @@ test("the managed location is hydrated, selectable, and copyable without exposin
   assert.match(styles, /\.managed-storage \{[^}]*grid-template-columns: 42px minmax\(0, 1fr\) auto/);
 });
 
-test("per-file Explorer reveal remains available alongside the workspace folder", () => {
-  assert.match(application, /button\("Show in Explorer", "reveal-inbox-file"/);
-  assert.match(application, /button\("Show in Explorer", "reveal-attachment"/);
+test("per-file containing-folder access remains available alongside the workspace folder", () => {
+  assert.match(application, /button\("Open containing folder", "reveal-inbox-file"/);
+  assert.match(application, /button\("Open containing folder", "reveal-attachment"/);
 });
