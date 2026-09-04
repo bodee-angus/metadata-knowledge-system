@@ -361,7 +361,7 @@ Prepare disposable valid files outside the application: one PNG or JPEG, one PDF
 4. Confirm the external originals still exist with unchanged bytes and timestamps.
 5. Confirm image, PDF, audio, and video receive inline viewers or players; confirm the unsupported file receives a usable fallback card.
 6. Select **Open** for two types. Confirm Windows opens each managed copy in its default application.
-7. Select **Show in Explorer**. Confirm File Explorer highlights the exact managed file under the owning Instance's readable Template lineage in the selected Workspace Folder, not the original source path. Repeat with a duplicate original filename, spaces, Unicode, and a long canonical path.
+7. Select **Open containing folder**. On Windows, confirm File Explorer highlights the exact managed file under the owning Instance's readable Template lineage in the selected Workspace Folder, not the original source path. On Linux, confirm the desktop file manager opens that containing folder. Repeat with a duplicate original filename, spaces, Unicode, and a long canonical path.
 8. Reorder attachments with the available ordering controls. Relaunch and confirm the new order persists.
 9. Confirm there is no “attach existing” or owner-reassignment picker. A managed attachment object must never appear as attachable to another Instance.
 10. Switch workspace. Confirm no attachment names, previews, archive rows, or target paths leak into the other workspace.

@@ -318,11 +318,11 @@ The selected root uses this external layout:
 
 Visible names are sanitized for Windows. Equal names, case or Unicode collisions, reserved device names, and path-length pressure are resolved deterministically with bounded stable suffixes while the authoritative full IDs stay in SQLite and private metadata. File extensions are preserved. The `.clade` directory, marker, immutable revisions, and transaction subdirectories are private implementation details.
 
-The workspace-level Files Inbox is an unowned staging area analogous to the former To Sort folder. The native Windows picker copies external files into the selected root's `Inbox` without modifying the originals. An Inbox file can be opened, revealed, archived, or atomically claimed by exactly one existing or newly created Instance. Claiming preserves its immutable file ID, moves it into the owner's readable Template lineage, removes it from Inbox, and creates the attachment ownership record in the same governed operation. It is never offered as attachable again.
+The workspace-level Files Inbox is an unowned staging area analogous to the former To Sort folder. The native desktop picker copies external files into the selected root's `Inbox` without modifying the originals. An Inbox file can be opened, revealed, archived, or atomically claimed by exactly one existing or newly created Instance. Claiming preserves its immutable file ID, moves it into the owner's readable Template lineage, removes it from Inbox, and creates the attachment ownership record in the same governed operation. It is never offered as attachable again.
 
 Direct Computer-to-Instance import follows this lifecycle:
 
-1. Open the native Windows multi-file picker before taking the repository lock.
+1. Open the native desktop multi-file picker before taking the repository lock.
 2. Validate the expected revision and owning Instance.
 3. Copy each selected regular file into isolated staging while calculating byte length and SHA-256.
 4. Assign a stable Attachment ID and managed filename; preserve the original display filename.
@@ -332,7 +332,9 @@ Direct Computer-to-Instance import follows this lifecycle:
 
 A managed attachment has exactly one immutable owner and is never exposed as a selectable, shareable object. The external source remains untouched; the application thereafter operates on its managed copy. Active and archived order are explicit and contiguous. SQLite schema v4 also enforces immutable non-null ownership at the database boundary.
 
-Images, PDFs, audio, and video receive inline Instance-page renderers through a scoped Tauri asset URL. Unsupported types receive a fallback card. **Open** uses the Windows shell to launch the registered default application. **Show in Explorer** uses the native shell selection API so canonical, Unicode, long, and spaced paths are revealed reliably. The renderer never supplies a raw filesystem target; Rust resolves and validates the stable file record inside the active workspace first.
+Images, PDFs, audio, and video receive inline Instance-page renderers through a scoped Tauri asset URL. Unsupported types receive a fallback card. **Open** uses the Windows shell or Linux `xdg-open` to launch the registered default application. **Open containing folder** selects the file through the native Windows shell API, or opens its parent directory in the Linux desktop file manager. The renderer never supplies a raw filesystem target; Rust resolves and validates the stable file record inside the active workspace first.
+
+The Linux AppImage bundles WebKitGTK and multimedia dependencies against an Ubuntu 22.04 baseline. When launching a host desktop application from an AppImage, Clade uses `/usr/bin/xdg-open` and removes only bundle-owned library and module path entries from that child command. Host paths, Flatpak export directories, the desktop session, and Clade's own environment remain intact. The native startup check uses an extracted AppImage with explicit runtime paths, an isolated XDG data directory, Xvfb, and D-Bus; physical Bazzite graphics and desktop integration remain manual acceptance checks.
 
 The Files page obtains the active workspace's validated root through an active-workspace-governed command. The catalog path is exposed to the renderer only through the workspace descriptor and is not part of WorkspaceState, audit history, or exports. Rust resolves every file operation from the active stable record and expected readable path, then validates containment before disclosing or opening it.
 
