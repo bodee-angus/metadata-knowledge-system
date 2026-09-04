@@ -75,6 +75,14 @@ import {
 } from "./desktop.js";
 import { buildKnowledgeGraph, createKnowledgeGraphView } from "./graph.js";
 import {
+  TEMPORAL_PRECISIONS,
+  LOCATION_EDITOR_KEYS,
+  temporalEditorState,
+  temporalValueFromEditor,
+  locationEditorState,
+  locationValueFromEditor,
+} from "./intrinsic-values.js";
+import {
   ANALYSIS_MEASURE_OPERATIONS,
   evaluateAnalysis,
   formatDateTimeValue,
@@ -451,7 +459,7 @@ const conceptDefinitions = Object.freeze({
   "field-type:checkbox": "Stores a true or false value.",
   "field-type:date": "Stores a calendar date.",
   "field-type:datetime": "Stores a date and time.",
-  "field-type:temporal": "Stores one authoritative date or local date-time and derives its canonical Date, Month, Quarter, and Year structure.",
+  "field-type:temporal": "Stores one authoritative temporal value, from a year to a date and time, and derives its canonical calendar structure.",
   "field-type:location": "Stores one authoritative structured location and derives its canonical geographic structure without requiring duplicate Fields.",
   "field-type:link": "Stores the stable ID of one linked Instance.",
   "field-type:linkList": "Stores an ordered list of stable linked Instance IDs.",
@@ -1121,7 +1129,7 @@ function renderIntrinsicTemplates() {
     return { family, templates: familyTemplates };
   }).filter((group) => group.templates.length);
   contentPanel.innerHTML = `${pageHeader("Intrinsic Templates", { subtitle: "Canonical structure Clade derives from authoritative values" })}
-    <section class="intrinsic-principle"><span class="intrinsic-principle-icon" aria-hidden="true">✦</span><div><h2>Enter the fact once</h2><p>Temporal and Location Fields remain authoritative. Clade creates and reuses the canonical structure that logically follows, without altering similarly named Templates you created.</p></div></section>
+    <section class="intrinsic-principle"><div><h2>Enter the fact once</h2><p>Temporal and Location Fields remain authoritative. Clade creates and reuses the canonical structure that logically follows, without altering similarly named Templates you created.</p></div></section>
     ${groups.length ? `<div class="intrinsic-template-groups">${groups.map((group) => `<section class="section-block intrinsic-template-group"><div class="section-heading"><div><h2>${escapeHtml(group.family)}</h2></div></div><p class="section-lead">${group.family === "Temporal" ? "Year → Quarter → Month → Date" : group.family === "Location" ? "Country → State / Province → City → Address" : "Additional system-derived concepts"}</p>${intrinsicConceptChain(group.templates)}<p class="intrinsic-containment-note">This sequence describes derived containment, not Template inheritance.</p></section>`).join("")}</div>` : emptyState({ title: "Intrinsic Templates are being prepared", body: "Clade will place its system-managed temporal and location structure here without changing your Templates." })}`;
 }
 
@@ -1840,9 +1848,13 @@ function renderValue(field, value, error = "") {
   const valueType = field.type === "function" ? field.resultType : field.type;
   if (valueType === "temporal") {
     const canonical = value && typeof value === "object" ? String(value.value ?? value.iso ?? "") : String(value);
-    const precision = value && typeof value === "object" ? String(value.precision ?? "") : "";
-    const readable = precision === "date" || (!precision && !canonical.includes("T")) ? formatDateValue(canonical) : formatDateTimeValue(canonical);
-    return `<time class="temporal-value" datetime="${escapeAttr(canonical)}" title="Clade derives canonical Date, Month, Quarter, and Year Instances from this value.">${escapeHtml(readable || canonical)}</time>`;
+    const editor = temporalEditorState(value);
+    const readable = editor.precision === "year" ? canonical
+      : editor.precision === "quarter" ? `Q${editor.quarter} ${editor.year}`
+      : editor.precision === "month" ? new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${canonical}-01T00:00:00Z`))
+      : editor.precision === "date" ? formatDateValue(canonical)
+      : `${formatDateTimeValue(editor.dateTime)}${editor.offset ? ` UTC${editor.offset === "Z" ? "" : editor.offset}` : ""}`;
+    return `<time class="temporal-value" datetime="${escapeAttr(canonical)}" title="${escapeAttr(canonical)}">${escapeHtml(readable || canonical)}</time>`;
   }
   if (valueType === "location") {
     if (typeof value !== "object") return `<span class="location-value"><strong>${escapeHtml(value)}</strong></span>`;
@@ -2323,7 +2335,7 @@ function updateFunctionFormulaControl(form, fieldType, selection = null) {
 }
 
 function derivedFieldExplanationMarkup(fieldType) {
-  if (fieldType === "temporal") return `<section class="derived-field-explanation temporal"><span class="derived-field-icon" aria-hidden="true">◷</span><div><strong>One authoritative temporal value</strong><p>Clade automatically resolves and reuses the matching Date, Month, Quarter, and Year Intrinsic Instances. No duplicate Fields are created.</p></div></section>`;
+  if (fieldType === "temporal") return `<section class="derived-field-explanation temporal"><span class="derived-field-icon" aria-hidden="true">◷</span><div><strong>One authoritative temporal value</strong><p>Clade derives and reuses the Year, Quarter, Month, and Date structure supported by this value’s precision. No duplicate Fields are created.</p></div></section>`;
   if (fieldType === "location") return `<section class="derived-field-explanation location"><span class="derived-field-icon" aria-hidden="true">⌖</span><div><strong>One authoritative location</strong><p>Enter as much precision as you know. Clade derives canonical Country, State / Province, City, and Address structure without requiring a mapping provider.</p></div></section>`;
   return "";
 }
@@ -2573,13 +2585,25 @@ function openValueForm(instanceId, fieldId) {
   } else if (field.type === "datetime") {
     control = `<input name="value" type="datetime-local" value="${escapeAttr(value ?? "")}">`;
   } else if (field.type === "temporal") {
-    const canonical = value && typeof value === "object" ? String(value.value ?? value.iso ?? "") : String(value ?? "");
-    const precision = value && typeof value === "object" ? String(value.precision ?? (canonical.includes("T") ? "datetime" : "date")) : canonical.includes("T") ? "datetime" : "date";
-    control = `<section class="temporal-value-editor" data-temporal-editor>${formField("Precision", searchablePicker({ name: "temporalPrecision", items: [{ value: "date", label: "Calendar date" }, { value: "datetime", label: "Date and time" }], selected: precision, blankLabel: null, required: true, dataAttributes: "data-temporal-precision", searchLabel: "Choose temporal precision" }))}<div data-temporal-date ${precision === "date" ? "" : "hidden"}>${formField("Date", `<input name="temporalDateValue" type="date" value="${escapeAttr(canonical.slice(0, 10))}"${precision === "date" ? " required" : " disabled"}>`)}</div><div data-temporal-datetime ${precision === "datetime" ? "" : "hidden"}>${formField("Date and time", `<input name="temporalDateTimeValue" type="datetime-local" value="${escapeAttr(canonical.includes("T") ? canonical.slice(0, 16) : `${canonical}T00:00`)}"${precision === "datetime" ? " required" : " disabled"}>`)}</div><p class="derived-value-note">This value is authoritative. Clade will resolve and reuse its Date, Month, Quarter, and Year Intrinsic Instances automatically.</p></section>`;
-    hint = "Choose the precision that matches the fact you know. The stored value remains local and human-readable.";
+    const editor = temporalEditorState(value);
+    const enabled = (precision) => editor.precision === precision ? " required" : " disabled";
+    const yearInput = (name, current, precision) => `<input name="${name}" type="number" min="1" max="9999" step="1" value="${escapeAttr(current)}"${enabled(precision)}>`;
+    control = `<section class="temporal-value-editor" data-temporal-editor data-current-precision="${escapeAttr(editor.precision)}">
+      ${formField("Precision", searchablePicker({ name: "temporalPrecision", items: TEMPORAL_PRECISIONS, selected: editor.precision, blankLabel: null, required: true, dataAttributes: "data-temporal-precision", searchLabel: "Choose temporal precision" }))}
+      <div data-temporal-panel="year" ${editor.precision === "year" ? "" : "hidden"}>${formField("Year", yearInput("temporalYearValue", editor.year, "year"))}</div>
+      <div data-temporal-panel="quarter" ${editor.precision === "quarter" ? "" : "hidden"}><div class="form-grid">${formField("Year", yearInput("temporalQuarterYearValue", editor.quarterYear, "quarter"))}${formField("Quarter", searchablePicker({ name: "temporalQuarterValue", items: [1, 2, 3, 4].map((quarter) => ({ value: String(quarter), label: `Q${quarter}` })), selected: editor.quarter, blankLabel: null, required: editor.precision === "quarter", dataAttributes: editor.precision === "quarter" ? "" : "disabled", searchLabel: "Choose a quarter" }))}</div></div>
+      <div data-temporal-panel="month" ${editor.precision === "month" ? "" : "hidden"}>${formField("Month", `<input name="temporalMonthValue" type="month" value="${escapeAttr(editor.month)}"${enabled("month")}>`)}</div>
+      <div data-temporal-panel="date" ${editor.precision === "date" ? "" : "hidden"}>${formField("Date", `<input name="temporalDateValue" type="date" value="${escapeAttr(editor.date)}"${enabled("date")}>`)}</div>
+      <div data-temporal-panel="datetime" ${editor.precision === "datetime" ? "" : "hidden"}>${formField("Date and time", `<input name="temporalDateTimeValue" type="datetime-local" step="any" value="${escapeAttr(editor.dateTime)}"${enabled("datetime")}>`)}${formField("UTC offset", `<input name="temporalOffset" value="${escapeAttr(editor.offset)}" placeholder="Local time, Z, or -06:00" autocomplete="off" data-temporal-optional${editor.precision === "datetime" ? "" : " disabled"}>`, "Optional. Leave blank to store the local time as entered.")}</div>
+      <p class="derived-value-note">Clade derives only the Year, Quarter, Month, and Date structure supported by this value.</p>
+    </section>`;
+    hint = "Choose the precision that matches the fact you know.";
   } else if (field.type === "location") {
-    const location = value && typeof value === "object" ? value : { label: String(value ?? "") };
-    control = `<section class="location-value-editor"><div class="location-editor-heading"><div><strong>Location details</strong><p>Enter only the precision you know. A street address is optional.</p></div><span class="system-managed-badge">Offline resolution</span></div>${formField("Display label", `<input name="locationLabel" value="${escapeAttr(location.label ?? "")}" autocomplete="street-address" placeholder="e.g. Downtown Salt Lake City">`, "A natural label for this place. Clade will create one from the structured details if left blank.")}<div class="form-grid">${formField("Street address", `<input name="locationAddressLine" value="${escapeAttr(location.addressLine ?? "")}" autocomplete="address-line1" placeholder="Optional">`)}${formField("City", `<input name="locationCity" value="${escapeAttr(location.city ?? "")}" autocomplete="address-level2" placeholder="Optional">`)}</div><div class="form-grid">${formField("State / Province", `<input name="locationRegion" value="${escapeAttr(location.region ?? "")}" autocomplete="address-level1" placeholder="Optional">`)}${formField("Postal code", `<input name="locationPostalCode" value="${escapeAttr(location.postalCode ?? "")}" autocomplete="postal-code" placeholder="Optional">`)}</div><div class="form-grid">${formField("Country", `<input name="locationCountry" value="${escapeAttr(location.country ?? "")}" autocomplete="country-name" placeholder="Optional">`)}${formField("Country code", `<input name="locationCountryCode" value="${escapeAttr(location.countryCode ?? "")}" autocomplete="country" maxlength="3" placeholder="e.g. US">`)}</div><p class="derived-value-note">No mapping provider is configured. Clade deterministically reuses canonical geographic Instances from these normalized details; provider-backed search can be added separately.</p></section>`;
+    const location = locationEditorState(value);
+    const hasPlaceDetails = [location.latitude, location.longitude, location.provider, location.providerId].some(Boolean);
+    control = `<section class="location-value-editor"><div class="location-editor-heading"><div><strong>Location details</strong><p>Enter only the precision you know. A street address is optional.</p></div><span class="system-managed-badge">Offline resolution</span></div>${formField("Display label", `<input name="locationLabel" value="${escapeAttr(location.label)}" autocomplete="street-address" placeholder="e.g. Downtown Salt Lake City">`, "A natural label for this place. Clade will create one from the structured details if left blank.")}<div class="form-grid">${formField("Street address", `<input name="locationAddressLine" value="${escapeAttr(location.addressLine)}" autocomplete="address-line1" placeholder="Optional">`)}${formField("City", `<input name="locationCity" value="${escapeAttr(location.city)}" autocomplete="address-level2" placeholder="Optional">`)}</div><div class="form-grid">${formField("State / Province", `<input name="locationRegion" value="${escapeAttr(location.region)}" autocomplete="address-level1" placeholder="Optional">`)}${formField("Postal code", `<input name="locationPostalCode" value="${escapeAttr(location.postalCode)}" autocomplete="postal-code" placeholder="Optional">`)}</div><div class="form-grid">${formField("Country", `<input name="locationCountry" value="${escapeAttr(location.country)}" autocomplete="country-name" placeholder="Optional">`)}${formField("Country code", `<input name="locationCountryCode" value="${escapeAttr(location.countryCode)}" autocomplete="country" maxlength="3" placeholder="e.g. US">`)}</div>
+      <details class="location-place-details"${hasPlaceDetails ? " open" : ""}><summary>Coordinates and place identity</summary><div class="form-grid">${formField("Latitude", `<input name="locationLatitude" type="number" step="any" min="-90" max="90" value="${escapeAttr(location.latitude)}" placeholder="Optional">`)}${formField("Longitude", `<input name="locationLongitude" type="number" step="any" min="-180" max="180" value="${escapeAttr(location.longitude)}" placeholder="Optional">`)}</div><div class="form-grid">${formField("Place provider", `<input name="locationProvider" value="${escapeAttr(location.provider)}" placeholder="Optional">`)}${formField("Provider place ID", `<input name="locationProviderId" value="${escapeAttr(location.providerId)}" placeholder="Optional">`)}</div><p class="derived-value-note">Supply latitude and longitude together. Keep an existing place identity only while these details describe the same place.</p></details>
+      <p class="derived-value-note">Clade resolves geographic structure from the details you enter without an online lookup.</p></section>`;
     hint = "Supports countries, regions, cities, and precise addresses without forcing unavailable detail.";
   } else {
     control = `<textarea name="value" rows="4">${escapeHtml(value ?? "")}</textarea>`;
@@ -2587,16 +2611,42 @@ function openValueForm(instanceId, fieldId) {
   showModal(`${modalHeader(`Edit ${field.name}`, field.definition)}<form class="modal-form" data-form="value" data-instance-id="${escapeAttr(instanceId)}" data-field-id="${escapeAttr(fieldId)}">${formField(fieldTypeLabel(field.type), control, hint)}<div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button>${!isBlank(value) ? '<button class="button danger" type="button" data-action="clear-value">Clear</button>' : ""}${canSave ? '<button class="button primary" type="submit">Save value</button>' : ""}</div></form>`, { label: `Edit ${field.name}` });
 }
 
+function temporalFormEntries(form) {
+  const input = (name) => form.querySelector(`[name="${name}"]`)?.value ?? "";
+  return { precision: input("temporalPrecision"), year: input("temporalYearValue"), quarterYear: input("temporalQuarterYearValue"), quarter: input("temporalQuarterValue"), month: input("temporalMonthValue"), date: input("temporalDateValue"), dateTime: input("temporalDateTimeValue"), offset: input("temporalOffset") };
+}
+
 function updateTemporalPrecisionControl(form, precision) {
-  const date = form.querySelector("[data-temporal-date]");
-  const dateTime = form.querySelector("[data-temporal-datetime]");
-  if (!date || !dateTime) return;
-  date.hidden = precision !== "date";
-  dateTime.hidden = precision !== "datetime";
-  const dateInput = date.querySelector("input");
-  const dateTimeInput = dateTime.querySelector("input");
-  if (dateInput) { dateInput.disabled = precision !== "date"; dateInput.required = precision === "date"; }
-  if (dateTimeInput) { dateTimeInput.disabled = precision !== "datetime"; dateTimeInput.required = precision === "datetime"; }
+  const editor = form.querySelector("[data-temporal-editor]");
+  if (!editor) return;
+  const priorPrecision = editor.dataset.currentPrecision;
+  const prior = { ...temporalFormEntries(form), precision: priorPrecision };
+  let derived;
+  try { derived = temporalEditorState(temporalValueFromEditor(null, prior)); } catch { derived = null; }
+  if (derived) {
+    const names = { year: "temporalYearValue", quarterYear: "temporalQuarterYearValue", quarter: "temporalQuarterValue", month: "temporalMonthValue", date: "temporalDateValue" };
+    for (const [key, name] of Object.entries(names)) {
+      const input = form.querySelector(`[name="${name}"]`);
+      if (input && derived[key]) input.value = derived[key];
+    }
+    const dateTime = form.querySelector('[name="temporalDateTimeValue"]');
+    if (dateTime && derived.date) dateTime.value = `${derived.date}T${dateTime.value.split("T")[1] || "00:00"}`;
+  }
+  for (const panel of form.querySelectorAll("[data-temporal-panel]")) {
+    const active = panel.dataset.temporalPanel === precision;
+    panel.hidden = !active;
+    for (const picker of panel.querySelectorAll("[data-searchable-picker]")) {
+      picker.dataset.required = String(active);
+      const selected = picker.querySelector("[data-picker-value]")?.value;
+      for (const option of picker.querySelectorAll("[data-picker-option]")) option.setAttribute("aria-selected", String(option.dataset.value === selected));
+      updatePickerPresentation(picker);
+    }
+    for (const input of panel.querySelectorAll("input")) {
+      input.disabled = !active;
+      input.required = active && Boolean(input.name) && input.type !== "hidden" && !input.hasAttribute("data-temporal-optional");
+    }
+  }
+  editor.dataset.currentPrecision = precision;
 }
 
 function openSearch() {
@@ -3012,20 +3062,10 @@ function operationFromForm(form) {
     else if (field.type === "textList") value = String(value ?? "").split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean);
     else if (field.type === "numberList") value = String(value ?? "").split(/\r?\n/).map((entry) => Number(entry.trim())).filter((entry) => Number.isFinite(entry));
     else if (field.type === "temporal") {
-      const precision = String(data.get("temporalPrecision") ?? "date");
-      const canonical = String(data.get(precision === "datetime" ? "temporalDateTimeValue" : "temporalDateValue") ?? "").trim();
-      value = canonical ? { value: canonical, precision } : null;
+      value = temporalValueFromEditor(instanceValue(state, form.dataset.instanceId, field.id), temporalFormEntries(form));
     } else if (field.type === "location") {
-      const entry = (name) => String(data.get(name) ?? "").trim();
-      const addressLine = entry("locationAddressLine");
-      const city = entry("locationCity");
-      const region = entry("locationRegion");
-      const postalCode = entry("locationPostalCode");
-      const country = entry("locationCountry");
-      const countryCode = entry("locationCountryCode").toUpperCase();
-      const label = entry("locationLabel") || [addressLine, city, region, country].filter(Boolean).join(", ");
-      if (![label, addressLine, city, region, postalCode, country, countryCode].some(Boolean)) value = null;
-      else value = { label, addressLine, city, region, postalCode, country, ...(countryCode ? { countryCode } : {}) };
+      const entries = Object.fromEntries(LOCATION_EDITOR_KEYS.map((key) => [key, data.get(`location${key[0].toUpperCase()}${key.slice(1)}`)]));
+      value = locationValueFromEditor(instanceValue(state, form.dataset.instanceId, field.id), entries);
     }
     return { kind: isBlank(value) ? "clearInstanceValue" : "setInstanceValue", instanceId: form.dataset.instanceId, fieldId: form.dataset.fieldId, ...(isBlank(value) ? {} : { value }) };
   }

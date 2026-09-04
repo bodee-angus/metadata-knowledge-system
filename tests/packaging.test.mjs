@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
+
+test("the generated browser bundle parses as the classic script loaded by the application", async () => {
+  const bundle = await readFile(new URL("../src/bundle.js", import.meta.url), "utf8");
+  assert.doesNotThrow(() => new vm.Script(bundle, { filename: "src/bundle.js" }));
+});
 
 test("the release executable suppresses the Windows console subsystem", async () => {
   const main = await readFile(new URL("../src-tauri/src/main.rs", import.meta.url), "utf8");
@@ -15,7 +21,7 @@ test("all package surfaces publish the same application version", async () => {
   const cargoLock = await readFile(new URL("../src-tauri/Cargo.lock", import.meta.url), "utf8");
   const tauriConfig = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
 
-  assert.equal(packageJson.version, "0.9.0");
+  assert.equal(packageJson.version, "0.9.1");
   assert.equal(packageLock.version, packageJson.version);
   assert.equal(packageLock.packages[""].version, packageJson.version);
   assert.match(cargoManifest, new RegExp(`^version = "${packageJson.version.replaceAll(".", "\\.")}"$`, "m"));

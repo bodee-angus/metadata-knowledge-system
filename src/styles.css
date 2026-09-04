@@ -247,8 +247,7 @@ button:disabled { opacity: .35; cursor: not-allowed; }
 
 .system-managed-badge { display: inline-flex; align-items: center; width: max-content; padding: 3px 7px; border: 1px solid color-mix(in srgb, var(--accent-strong) 22%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--accent-bg) 58%, transparent); color: var(--accent-strong); font-size: 12px; font-weight: 650; letter-spacing: .01em; white-space: nowrap; }
 .system-managed-badge.prominent { min-height: 34px; padding: 0 11px; font-size: 12px; }
-.intrinsic-principle { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 14px; align-items: start; margin-bottom: 34px; padding: var(--collection-block-padding) var(--collection-inline-padding); border: 1px solid color-mix(in srgb, var(--accent-strong) 22%, var(--line)); border-radius: var(--collection-radius); background: linear-gradient(135deg, color-mix(in srgb, var(--accent-bg) 54%, var(--panel-2)), var(--panel-2)); }
-.intrinsic-principle-icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 11px; background: var(--accent-bg); color: var(--accent-strong); font-size: 18px; }
+.intrinsic-principle { margin-bottom: 34px; padding: var(--collection-block-padding) var(--collection-inline-padding); border: 1px solid color-mix(in srgb, var(--accent-strong) 22%, var(--line)); border-radius: var(--collection-radius); background: linear-gradient(135deg, color-mix(in srgb, var(--accent-bg) 54%, var(--panel-2)), var(--panel-2)); }
 .intrinsic-principle h2 { margin: 1px 0 4px; font-size: 16px; }
 .intrinsic-principle p { max-width: 850px; margin: 0; color: var(--muted); line-height: 1.55; }
 .intrinsic-template-groups { display: grid; gap: 34px; }
@@ -548,6 +547,9 @@ td:first-child { color: var(--text); }
 .location-editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .location-editor-heading strong { font-size: 14px; }
 .location-editor-heading p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.location-place-details summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; }
+.location-place-details[open] summary { margin-bottom: 14px; }
+.location-place-details .form-grid { margin-bottom: 12px; }
 .derived-value-note { margin: 0; padding: 11px 12px; border-radius: 9px; background: var(--panel-3); color: var(--muted); font-size: 12px; line-height: 1.5; }
 .function-builder-heading, .analysis-builder-section { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, .8fr); align-items: start; gap: 18px; }
 .function-builder-heading h3, .analysis-builder-section h3 { margin: 0; font-size: 15px; }

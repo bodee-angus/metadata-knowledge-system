@@ -193,6 +193,8 @@ The containment sequence is represented by Instance relationships, not Template 
 
 Clearing or replacing a Temporal or Location value removes that Field's resolution edge transactionally. Shared canonical Instances and deterministic hierarchy edges are retained for safe reuse. Ordinary user data that resembles an intrinsic concept is never inferred as intrinsic or migrated automatically.
 
+Version 0.9.1 corrects precise Location resolution: coordinates or a complete provider identity select an Address/place leaf even when broader geographic components are supplied. Existing canonical keys remain unchanged. Existing source relationships are corrected when their authoritative value is saved; this patch does not rewrite stored workspace history during opening.
+
 ## Field introductions and movement
 
 A Field may have one or more direct introductions on independent Template branches. Each introduction determines where that Field enters a lineage and which descendant Templates inherit it. The Field detail page shows both direct introductions and full reverse usage.
@@ -211,6 +213,8 @@ If allowed, the source declaration is removed, the Field is inserted into the de
 The storage layer validates values according to Field Type. Ordered values retain order. Link and List of Links values are stored as target Instance IDs in `instance_links`; ordinary typed values are stored by `(instance_id, field_id)`.
 
 A Temporal Field stores an ISO year, quarter, month, date, or date-time plus explicit precision. The authoritative value remains in the ordinary `(instance_id, field_id)` value record. One transaction validates and normalizes it, upserts the required canonical Year → Quarter → Month → Date Instances, and writes the source-to-leaf derived relationship. Function Fields treat Temporal input as date-time input without replacing the authoritative object.
+
+The editor exposes all five precision levels. Round-trip editing preserves clock seconds, fractional seconds, UTC offsets, and additional authoritative metadata. Native validation checks the entire ISO value before mutation, including calendar bounds, clock components, offset syntax, and ASCII notation. Invalid input returns a governed error rather than panicking or committing a partial revision.
 
 A Location Field stores a structured value with any available label, address line, city, region, postal code, country, country code, coordinates, provider, and provider ID. Partial locations are valid; Clade materializes only the geographic levels justified by the supplied data. Stable normalized keys enable deterministic offline reuse. The provider fields form a future integration seam, but version 0.9.0 performs no external geocoding and sends no location data outside the workspace.
 

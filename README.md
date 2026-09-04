@@ -2,7 +2,19 @@
 
 Clade is a dedicated Windows application for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
 
-## Version 0.9.0
+## Version 0.9.1
+
+This iteration repairs intrinsic value editing and resolution:
+
+- Temporal editors offer Year, Quarter, Month, Calendar date, and Date and time without inventing greater precision.
+- Editing preserves seconds, fractional seconds, UTC offsets, and existing authoritative metadata.
+- Location editors retain coordinates and provider identity, including when only a display label changes.
+- A precise location with geographic context resolves to its Address/place, with City, State / Province, and Country available through containment.
+- Complete Temporal validation rejects malformed clocks, offsets, and Unicode input without committing a partial change.
+
+The update retains schema v6 and the existing canonical-key scheme. It preserves the protected Intrinsic Templates, user-defined ontology, portable workspaces, and established editing and layout conventions.
+
+### Features introduced in 0.9.0
 
 Version 0.9.0 adds deterministic intrinsic structure while preserving every user-defined Template and the portable-vault, Function Field, Analytics, managed-file, and knowledge-system feature set:
 
@@ -224,7 +236,7 @@ The Alpha 0.2.1 database, `metadata-knowledge-system.sqlite3`, remains outside t
 
 ## Install the Windows product test
 
-Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.9.0`. The artifact contains:
+Open the latest successful **Windows Product-Test Installer** workflow run and download `Clade-Windows-Product-Test-0.9.1`. The artifact contains:
 
 - the unsigned NSIS setup executable;
 - `PRODUCT-TEST.md`;
@@ -234,7 +246,7 @@ Open the latest successful **Windows Product-Test Installer** workflow run and d
 - `BUILD-PROVENANCE.txt`;
 - the exact `Cargo.lock` used for the build.
 
-Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.9.0_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
+Extract the artifact, verify its SHA-256 checksum, and run `Clade_0.9.1_x64-setup.exe`. Windows may display a SmartScreen warning because this product-test build is not code-signed.
 
 Follow [docs/PRODUCT-TEST.md](docs/PRODUCT-TEST.md) for fresh-install Example Workspace behavior, no-loss 0.7 migration, cross-install portable-vault refresh and stale-writer protection, managed-file Open/Reveal, visual, hierarchy, Field-reordering, date/time display, Function, Analytics, Base, Graph, workspace-isolation, navigation, rollback, and accessibility tests.
 

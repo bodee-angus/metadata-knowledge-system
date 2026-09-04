@@ -1,10 +1,10 @@
-# Clade 0.9.0 Windows product test
+# Clade 0.9.1 Windows product test
 
 Use disposable names, values, and files throughout this test. Do not enter sensitive or production information. Back up existing application data before installing the product-test build.
 
 ## 1. Verify the release
 
-1. Download `Clade-Windows-Product-Test-0.9.0` from a successful **Windows Product-Test Installer** workflow run.
+1. Download `Clade-Windows-Product-Test-0.9.1` from a successful **Windows Product-Test Installer** workflow run.
 2. Confirm the extracted artifact contains one setup executable plus:
    - `PRODUCT-TEST.md`
    - `ARCHITECTURE.md`
@@ -15,7 +15,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 3. In PowerShell, run:
 
    ```powershell
-   Get-FileHash '.\Clade_0.9.0_x64-setup.exe' -Algorithm SHA256
+   Get-FileHash '.\Clade_0.9.1_x64-setup.exe' -Algorithm SHA256
    Get-Content '.\SHA256SUMS.txt'
    Get-Content '.\RELEASE-MANIFEST.txt'
    Get-Content '.\BUILD-PROVENANCE.txt'
@@ -23,7 +23,7 @@ Use disposable names, values, and files throughout this test. Do not enter sensi
 
 4. Confirm the installer hash matches.
 5. Confirm the manifest states:
-   - product `Clade` and version `0.9.0`;
+   - product `Clade` and version `0.9.1`;
    - catalog `workspace-catalog.json`;
    - managed databases under `workspaces/<opaque-workspace-id>.sqlite3`;
    - one user-selected portable Workspace Folder per workspace, containing verified database revisions, history, and attachments;
@@ -57,7 +57,7 @@ if (Test-Path $appData) {
 }
 ```
 
-Before installing 0.9.0, note which of these files exist:
+Before installing 0.9.1, note which of these files exist:
 
 ```text
 metadata-knowledge-system.sqlite3      Alpha 0.2.1; must remain untouched
@@ -84,7 +84,7 @@ Also prepare a small set of same-named files in different source directories, pl
 If `workspace-catalog.json` exists:
 
 1. Before installation, record recognizable Templates, Fields, Functions, Analyses, Instances, values, Links, workspace names, revisions, Inbox files, attachments, and the hashes of managed bytes in two workspaces. Record the configured chosen folder and any existing `workspace_<id>.attachments` directories. Copy the complete application-data directory and chosen folder as test backups.
-2. Install and launch Clade 0.9.0.
+2. Install and launch Clade 0.9.1.
 3. Confirm the already populated local database remains authoritative during the one-time upgrade. The active workspace must not become blank and must not receive Example Workspace records.
 4. Inspect the already chosen folder. Confirm it now contains `About This Clade Vault.txt`, `Inbox`, `Attachments`, `Archive`, `.clade/workspace.json`, and at least one verified immutable snapshot plus revision record under `.clade/revisions`.
 5. Confirm every recorded object, value, Link, Analysis, audit entry, Inbox file, and attachment remains intact. Verify managed file hashes. Confirm the old local database family and prior attachment hierarchy still exist as recovery material and were not destructively moved.
@@ -99,7 +99,7 @@ Stop immediately on an empty replacement, missing object, changed attachment has
 If `metadata-knowledge-system-v3.sqlite3` exists and `workspace-catalog.json` does not:
 
 1. Record recognizable 0.3 objects and values.
-2. Install and launch Clade 0.9.0.
+2. Install and launch Clade 0.9.1.
 3. Confirm the recognizable objects appear in the active workspace with values and Links intact.
 4. If prompted for a Workspace Folder, choose **Not Now** and confirm the recognizable metadata remains usable. Then connect `Clade Upgrade Files A` from Files.
 5. Confirm legacy managed files and a complete verified database revision are published while the original root database and any private internal `.attachments` directory remain as backups.
@@ -422,7 +422,7 @@ Do not delete the preserved 0.3 workspace during product testing.
 8. Attempt a cyclic Template parent change. Confirm no partial hierarchy mutation.
 9. Attempt a stale-revision operation by leaving a confirmation open while committing another change, if practical. Confirm the stale operation is rejected and can be retried only after refresh.
 
-This proves transaction rollback. Version 0.9.0 does not provide end-user undo for an operation that already committed successfully.
+This proves transaction rollback. Version 0.9.1 does not provide end-user undo for an operation that already committed successfully.
 
 ## 20. Prove navigation, accessibility, and honest status
 
@@ -447,19 +447,29 @@ This proves transaction rollback. Version 0.9.0 does not provide end-user undo f
 
 ## 22. Prove Intrinsic Templates, authoritative values, and relationship depth
 
-1. Before upgrade, create or retain disposable user-defined Templates named `Time`, `Location`, `Date`, `Address`, `City`, and `State`, with recognizable Fields, Instances, Links, and values. Install 0.9.0. Confirm every one remains a normal editable Template with the same stable ID and data.
+1. Before upgrade, create or retain disposable user-defined Templates named `Time`, `Location`, `Date`, `Address`, `City`, and `State`, with recognizable Fields, Instances, Links, and values. Install 0.9.1. Confirm every one remains a normal editable Template with the same stable ID and data.
 2. Open **Templates** and the sidebar tree. Confirm only user-defined Templates appear. Open **Intrinsic Templates** and confirm separate protected Year, Quarter, Month, Date, Country, State / Province, City, and Address concepts. Confirm same-named user and intrinsic Templates coexist and navigate independently.
 3. Confirm ordinary create, edit, reparent, Field-membership, Instance-create, rename, reclassify, value-write, and delete controls are unavailable for Intrinsic Templates and Instances. Try a crafted or stale action if practical and confirm the backend rejects it.
 4. On a disposable user Template, define one Temporal Field named `Starting Date/Time`. Enter `August 25, 2026` with a time. Confirm the authoritative value remains one human-readable Field while Clade creates exactly one canonical `2026`, `Q3 2026`, `August 2026`, and `August 25, 2026` intrinsic chain.
 5. Enter the same date on a second Instance. Confirm the intrinsic counts do not duplicate those four entities. Change it to another day in August; confirm only the new Date is added and the existing Month, Quarter, and Year are reused. Clear the value and confirm its source relationship disappears without deleting shared canonical structure.
 6. Define a Location Field and enter a structured Salt Lake City, Utah, United States address. Confirm available Country → State / Province → City → Address Instances and relationships appear. Enter the same normalized location on another Instance and confirm canonical reuse. Enter only a city/region/country on a third Instance and confirm a street address is not required.
-7. Confirm the Location editor clearly states that external provider search is not configured; no location data should leave the workspace in this release.
+7. Confirm the Location editor explains that details are resolved offline. Coordinates and stored provider identity are optional; no location data should leave the workspace in this release.
 8. Open an intrinsic State / Province Instance such as Utah. Confirm direct inbound relationships appear first, then indirect results are grouped by increasing relationship depth with no three-level cap. A user Instance that resolves through Address and City must remain discoverable at the correct depth.
 9. Expand **Why this Instance appears**. Confirm the displayed path identifies each Instance and relationship from the source to the selected target. Create a disposable cycle or converging paths through Links if practical; confirm no recursion, no duplicate Instance row, the shortest depth wins, and equally short provenance remains stable after relaunch.
 10. Open Graph. Confirm intrinsic Templates, canonical Instances, governance edges, and derived Temporal/Location edges are first-class graph data and remain navigable.
 11. Put the workspace in its portable folder, open it on a second Clade installation, and confirm canonical identities, intrinsic relationships, and user/intrinsic name collisions reproduce exactly.
 
 Stop on any converted, renamed, merged, deleted, or orphaned user-defined temporal/geographic data; duplicate canonical entity; unexplained indirect row; recursive loop; or mutation of an immutable older vault revision.
+
+### 0.9.1 intrinsic value editing regressions
+
+1. Enter separate Temporal values at Year, Quarter, Month, Calendar date, and Date and time precision. Save, reopen, and save each without changing it. Confirm the selected precision and value remain intact. A year or month must not acquire an invented day.
+2. Enter a Date and time with seconds, fractional seconds, and a UTC offset. Reopen and save unchanged, then change only the date. Confirm the time precision and offset remain intact. Confirm switching to Calendar date removes clock precision only when explicitly selected.
+3. Enter a Location with only latitude and longitude, save, reopen, and save unchanged. Confirm it is retained rather than cleared. Add City, State / Province, and Country, then confirm the same precise Address/place identity remains the source's target and points to the broader geography.
+4. On another source, use the same precise location. Confirm the place is reused. Remove precision from only the first source and confirm it now resolves to the City while the second remains linked to the shared place.
+5. Edit a Location label while retaining stored provider identity. Confirm the provider fields and canonical place identity survive. Clear both coordinates deliberately and confirm no stale coordinate is silently restored. Supply one coordinate only or an out-of-range coordinate and confirm the form refuses it.
+6. Through a disposable native operation test, submit malformed calendar, clock, offset, trailing-text, and Unicode Temporal values. Confirm each returns an error, the prior value and relationships remain intact, and no history or revision is committed.
+7. At the supported minimum window size, verify that each precision's active inputs and save action remain accessible, inactive precision inputs do not block submission, and optional Location details do not crowd the main address form.
 
 ## 23. Prove cross-install portable synchronization and conflict refusal
 

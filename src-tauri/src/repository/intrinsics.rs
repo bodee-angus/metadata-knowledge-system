@@ -229,12 +229,14 @@ fn parse_temporal(value: &Value) -> Result<TemporalValue, RepositoryError> {
     if raw.is_empty() {
         return Err(RepositoryError::Governance("A Temporal Field value cannot be blank.".to_string()));
     }
+    // ISO notation is ASCII. Validate this before slicing fixed byte positions so
+    // malformed user input returns a governed error instead of panicking on UTF-8.
+    if !raw.is_ascii() { return Err(temporal_format_error()); }
     let (year, quarter, month, day, detected_precision) = if raw.len() == 4 && raw.bytes().all(|byte| byte.is_ascii_digit()) {
         (parse_year(&raw)?, None, None, None, "year")
     } else if raw.len() == 7 && raw.as_bytes().get(4) == Some(&b'-') && raw.as_bytes().get(5) == Some(&b'Q') {
         let year = parse_year(&raw[..4])?;
-        let quarter = raw[6..].parse::<u8>().map_err(|_| temporal_format_error())?;
-        if !(1..=4).contains(&quarter) { return Err(temporal_format_error()); }
+        let quarter = parse_component(&raw[6..], 1, 4)?;
         (year, Some(quarter), None, None, "quarter")
     } else if raw.len() == 7 && raw.as_bytes().get(4) == Some(&b'-') {
         let year = parse_year(&raw[..4])?;
@@ -268,24 +270,60 @@ fn parse_temporal(value: &Value) -> Result<TemporalValue, RepositoryError> {
 }
 
 fn parse_year(raw: &str) -> Result<i32, RepositoryError> {
+    if raw.len() != 4 || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(temporal_format_error());
+    }
     let year = raw.parse::<i32>().map_err(|_| temporal_format_error())?;
     if !(1..=9999).contains(&year) { return Err(temporal_format_error()); }
     Ok(year)
 }
 
 fn parse_component(raw: &str, minimum: u8, maximum: u8) -> Result<u8, RepositoryError> {
+    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(temporal_format_error());
+    }
     let value = raw.parse::<u8>().map_err(|_| temporal_format_error())?;
     if !(minimum..=maximum).contains(&value) { return Err(temporal_format_error()); }
     Ok(value)
 }
 
 fn validate_time_suffix(raw: &str) -> Result<(), RepositoryError> {
-    let Some(separator) = raw.as_bytes().first() else { return Ok(()); };
-    if !matches!(*separator, b'T' | b' ') || raw.len() < 6 || raw.as_bytes().get(3) != Some(&b':') {
+    if !raw.is_ascii() || raw.len() < 6
+        || !matches!(raw.as_bytes().first().copied(), Some(b'T' | b' '))
+        || raw.as_bytes().get(3) != Some(&b':') {
         return Err(temporal_format_error());
     }
     parse_component(&raw[1..3], 0, 23)?;
     parse_component(&raw[4..6], 0, 59)?;
+    let mut remainder = &raw[6..];
+    if remainder.starts_with(':') {
+        if remainder.len() < 3 { return Err(temporal_format_error()); }
+        parse_component(&remainder[1..3], 0, 59)?;
+        remainder = &remainder[3..];
+        if remainder.starts_with('.') || remainder.starts_with(',') {
+            remainder = &remainder[1..];
+            let digits = remainder.bytes().take_while(|byte| byte.is_ascii_digit()).count();
+            if digits == 0 { return Err(temporal_format_error()); }
+            remainder = &remainder[digits..];
+        }
+    }
+    if remainder.is_empty() || remainder == "Z" { return Ok(()); }
+    if !matches!(remainder.as_bytes().first().copied(), Some(b'+' | b'-')) {
+        return Err(temporal_format_error());
+    }
+    // Preserve ISO offsets in extended, basic, and hour-only notation.
+    match remainder.len() {
+        3 => { parse_component(&remainder[1..3], 0, 23)?; }
+        5 => {
+            parse_component(&remainder[1..3], 0, 23)?;
+            parse_component(&remainder[3..5], 0, 59)?;
+        }
+        6 if remainder.as_bytes().get(3) == Some(&b':') => {
+            parse_component(&remainder[1..3], 0, 23)?;
+            parse_component(&remainder[4..6], 0, 59)?;
+        }
+        _ => return Err(temporal_format_error()),
+    }
     Ok(())
 }
 
@@ -432,8 +470,9 @@ fn resolve_location(
         if let Some((parent_id,parent_key,_)) = &leaf { upsert_hierarchy(connection,&id,parent_id,"location",&key,parent_key)?; }
         leaf = Some((id,key,label));
     }
-    let needs_place = parsed.address_line.is_some() || (leaf.is_none() && (parsed.label.is_some()
-        || parsed.provider_id.is_some() || parsed.latitude.is_some()));
+    let needs_place = parsed.address_line.is_some() || parsed.latitude.is_some()
+        || (parsed.provider.is_some() && parsed.provider_id.is_some())
+        || (leaf.is_none() && (parsed.label.is_some() || parsed.provider_id.is_some()));
     if needs_place {
         let label = parsed.label.clone().or_else(|| parsed.address_line.clone()).unwrap_or_else(|| "Pinned location".to_string());
         let key = if let (Some(provider),Some(provider_id)) = (&parsed.provider,&parsed.provider_id) {
@@ -537,4 +576,143 @@ fn stable_id(prefix: &str, material: &str) -> String {
     let digest = Sha256::digest(material.as_bytes());
     let suffix=digest[..16].iter().map(|byte|format!("{byte:02x}")).collect::<Vec<_>>().join("");
     format!("{prefix}_{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{Operation, OperationResult, Repository};
+
+    fn commit(repository: &mut Repository, operation: Operation) -> OperationResult {
+        let revision = repository.get_workspace_state().unwrap().workspace.revision;
+        repository.commit_operation(operation, revision).unwrap()
+    }
+
+    fn source_fixture(field_type: &str) -> (Repository, String, Vec<String>) {
+        let mut repository = Repository::open_in_memory().unwrap();
+        let result = commit(&mut repository, Operation::CreateTemplate {
+            name: "Source".to_string(), definition: String::new(),
+            parent_template_id: None, naming_convention: "unique".to_string(),
+        });
+        let template_id = result.state.templates.iter().find(|item| item.name == "Source").unwrap().id.clone();
+        let result = commit(&mut repository, Operation::CreateField {
+            name: "Authoritative Value".to_string(), field_type: field_type.to_string(),
+            allowed_target_template_id: None, role: "ordinary".to_string(),
+            definition: String::new(), required: false, template_id: Some(template_id.clone()), position: None,
+        });
+        let field_id = result.state.fields[0].id.clone();
+        let mut sources = Vec::new();
+        for name in ["First source", "Second source"] {
+            let result = commit(&mut repository, Operation::CreateInstance {
+                template_id: template_id.clone(), name: name.to_string(), notes: String::new(),
+            });
+            sources.push(result.state.instances.iter().find(|item| item.name == name).unwrap().id.clone());
+        }
+        (repository, field_id, sources)
+    }
+
+    #[test]
+    fn temporal_validation_preserves_complete_valid_iso_values() {
+        for raw in [
+            "0001", "9999", "2026-Q3", "2026-08", "2024-02-29",
+            "2026-08-25T09:30", "2026-08-25 09:30:00", "2026-08-25T09:30Z",
+            "2026-08-25T09:30:59.123456789Z", "2026-08-25T09:30:59,25",
+            "2026-08-25T09:30:00-06:00", "2026-08-25T09:30+0530", "2026-08-25T09:30+05",
+        ] {
+            let value = json!(raw);
+            assert_eq!(normalize_authoritative_value("temporal", &value).unwrap(), value, "{raw}");
+        }
+        let value = json!({"value":"2026-08-25T09:30:59.125-06:00","precision":"datetime"});
+        assert_eq!(normalize_authoritative_value("temporal", &value).unwrap(), value);
+    }
+
+    #[test]
+    fn temporal_validation_rejects_malformed_clock_calendar_and_unicode_without_panicking() {
+        for raw in [
+            "2026-08-💀", "2026-08-é", "2026-08-25T09:💀", "2026-08-25T09:30é",
+            "+026-08-25", "2026-+8-25", "2026-08-+2", "2026-08-25T+9:30",
+            "0000", "2026-Q5", "2026-13", "2026-02-29", "2026-04-31",
+            "2026-08-25T24:00", "2026-08-25T09:60", "2026-08-25T09:30:60",
+            "2026-08-25T09:30garbage", "2026-08-25T09:30:0", "2026-08-25T09:30:",
+            "2026-08-25T09:30:00.", "2026-08-25T09:30:00.Z", "2026-08-25T09:30.5",
+            "2026-08-25T09:30Zjunk", "2026-08-25T09:30+24:00", "2026-08-25T09:30-06:60",
+            "2026-08-25T09:30+6:00", "2026-08-25T09:30+060", "2026-08-25T09:30+06:00junk",
+        ] {
+            assert!(matches!(parse_temporal(&json!(raw)), Err(RepositoryError::Governance(_))), "{raw}");
+        }
+    }
+
+    #[test]
+    fn rejected_temporal_edit_preserves_value_resolution_history_and_revision() {
+        let (mut repository, field_id, sources) = source_fixture("temporal");
+        commit(&mut repository, Operation::SetInstanceValue {
+            instance_id: sources[0].clone(), field_id: field_id.clone(),
+            value: json!({"value":"2026-08-25T09:30:00","precision":"datetime"}),
+        });
+        let before = repository.export_workspace_json().unwrap();
+        let revision = repository.get_workspace_state().unwrap().workspace.revision;
+        for raw in ["2026-08-💀", "2026-08-25T09:30:99", "2026-08-25T09:30garbage"] {
+            let operation = Operation::SetInstanceValue {
+                instance_id: sources[0].clone(), field_id: field_id.clone(), value: json!(raw),
+            };
+            assert!(repository.commit_operation(operation, revision).is_err(), "{raw}");
+            assert_eq!(repository.export_workspace_json().unwrap(), before, "{raw}");
+        }
+        assert!(repository.integrity_audit().unwrap().valid);
+    }
+
+    #[test]
+    fn precise_locations_reuse_the_same_place_when_geographic_context_is_added() {
+        for (precise, canonical_key) in [
+            (json!({"label":"Depot","latitude":40.7608,"longitude":-111.8910}), "coordinates:40.760800,-111.891000"),
+            (json!({"label":"Depot","provider":"test-map","providerId":"place-42"}), "provider:test-map/place-42"),
+        ] {
+            let (mut repository, field_id, sources) = source_fixture("location");
+            let result = commit(&mut repository, Operation::SetInstanceValue {
+                instance_id: sources[0].clone(), field_id: field_id.clone(), value: precise.clone(),
+            });
+            let original_place_id = result.state.instances.iter()
+                .find(|item| item.canonical_key.as_deref() == Some(canonical_key)).unwrap().id.clone();
+            let mut contextual = precise;
+            let geography = json!({"city":"Salt Lake City","region":"Utah","country":"United States","countryCode":"US"});
+            contextual.as_object_mut().unwrap().extend(geography.as_object().unwrap().clone());
+            for source in &sources {
+                commit(&mut repository, Operation::SetInstanceValue {
+                    instance_id: source.clone(), field_id: field_id.clone(), value: contextual.clone(),
+                });
+            }
+            let state = repository.get_workspace_state().unwrap();
+            assert_eq!(state.summary.intrinsic_instances, 4);
+            let place = state.instances.iter().find(|item| item.id == original_place_id).unwrap();
+            assert_eq!(place.template_id, ADDRESS_TEMPLATE_ID);
+            let city = state.instances.iter().find(|item| item.template_id == CITY_TEMPLATE_ID).unwrap();
+            for source in &sources {
+                let edge = state.derived_relationships.iter().find(|edge|
+                    edge.source_instance_id == *source && edge.field_id.as_deref() == Some(field_id.as_str())
+                ).unwrap();
+                assert_eq!(edge.target_instance_id, place.id);
+                assert_eq!(edge.provenance["location"], contextual);
+            }
+            assert!(state.derived_relationships.iter().any(|edge|
+                edge.source_instance_id == place.id && edge.target_instance_id == city.id && edge.field_id.is_none()
+            ));
+            assert_eq!(state.derived_relationships.iter().filter(|edge| edge.field_id.is_none()).count(), 3);
+
+            // Removing precise information changes only this source's resolution;
+            // the shared place remains available to the other source.
+            let result = commit(&mut repository, Operation::SetInstanceValue {
+                instance_id: sources[0].clone(), field_id: field_id.clone(), value: geography,
+            });
+            assert_eq!(result.state.summary.intrinsic_instances, 4);
+            assert!(result.state.derived_relationships.iter().any(|edge|
+                edge.source_instance_id == sources[0] && edge.target_instance_id == city.id
+                    && edge.field_id.as_deref() == Some(field_id.as_str())
+            ));
+            assert!(result.state.derived_relationships.iter().any(|edge|
+                edge.source_instance_id == sources[1] && edge.target_instance_id == place.id
+                    && edge.field_id.as_deref() == Some(field_id.as_str())
+            ));
+            assert!(repository.integrity_audit().unwrap().valid);
+        }
+    }
 }

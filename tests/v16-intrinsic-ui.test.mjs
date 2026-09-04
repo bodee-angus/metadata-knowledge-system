@@ -49,10 +49,10 @@ test("Temporal and Location values use guided authoritative editors", () => {
   assert.match(app, /field\.type === "temporal"[\s\S]*data-temporal-editor/);
   assert.match(app, /name="temporalDateValue" type="date"/);
   assert.match(app, /name="temporalDateTimeValue" type="datetime-local"/);
-  assert.match(app, /value = canonical \? \{ value: canonical, precision \} : null/);
+  assert.match(app, /value = temporalValueFromEditor\(/);
   assert.match(app, /field\.type === "location"[\s\S]*name="locationAddressLine"[\s\S]*name="locationCity"[\s\S]*name="locationRegion"[\s\S]*name="locationCountry"/);
-  assert.match(app, /No mapping provider is configured/);
-  assert.match(app, /value = \{ label, addressLine, city, region, postalCode, country/);
+  assert.match(app, /without an online lookup/);
+  assert.match(app, /value = locationValueFromEditor\(/);
   assert.match(app, /if \(valueType === "temporal"\)/);
   assert.match(app, /if \(valueType === "location"\)/);
 });
