@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Clade",
+  "mainBinaryName": "Clade",
+  "version": "0.9.1",
+  "identifier": "com.bodeeangus.metadataknowledgesystem",
+  "build": {
+    "beforeDevCommand": "npm start",
+    "devUrl": "http://127.0.0.1:4173",
+    "beforeBuildCommand": "npm run build:preview",
+    "frontendDist": "../src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: http://asset.localhost; media-src 'self' asset: http://asset.localhost; object-src 'self' asset: http://asset.localhost; frame-src 'self' asset: http://asset.localhost",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$APPDATA/workspaces/*.attachments/active/**",
+          "$APPDATA/workspaces/*.attachments/archive/**",
+          "$APPDATA/workspaces/*.attachments/inbox/**",
+          "$APPDATA/workspaces/*.attachments/inbox-archive/**"
+        ]
+      }
+    },
+    "windows": [
+      {
+        "label": "main",
+        "title": "Clade",
+        "width": 1560,
+        "height": 980,
+        "minWidth": 1080,
+        "minHeight": 700,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "category": "Productivity",
+    "shortDescription": "A live, governed knowledge system",
+    "longDescription": "Clade is a purpose-built desktop application for governed Templates, Fields, Instances, relationships, live Bases, managed files, isolated workspaces, and visual graph exploration.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

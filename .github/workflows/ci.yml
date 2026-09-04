@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  prototype:
+  renderer-and-release-contract:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -20,10 +20,13 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install pinned renderer dependencies
+        run: npm ci
+
       - name: Build browser preview
         run: npm run build:preview
 
-      - name: Run domain tests
+      - name: Run workspace, navigation, privacy, and release tests
         run: npm test
 
       - name: Verify generated bundle is current
