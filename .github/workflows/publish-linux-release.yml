@@ -1,0 +1,140 @@
+name: Publish Clade 0.9.1 Linux release
+
+on:
+  push:
+    branches: [codex/publish-linux-v0.9.1]
+    paths: [.github/workflows/publish-linux-release.yml]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-clade-linux-v0.9.1
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the verified Linux AppImage
+    if: github.repository == 'bodee-angus/metadata-knowledge-system'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: bodee-angus/metadata-knowledge-system
+      CLADE_SOURCE_SHA: d612c42d6ec917619d2043d16c5e93691c450237
+      CLADE_RUN_ID: "33916339969"
+      CLADE_ARTIFACT_ID: "9953739910"
+      CLADE_ARCHIVE_SHA256: cd2af4b8e138680d41a6c2837e83ecca7987508a1f5cee819da0ed40e4afe5f6
+      CLADE_TAG: v0.9.1
+
+    steps:
+      - name: Retrieve the completed Linux build
+        run: |
+          gh api "repos/$GH_REPO/actions/runs/$CLADE_RUN_ID" > run.json
+          gh api "repos/$GH_REPO/actions/artifacts/$CLADE_ARTIFACT_ID" > artifact.json
+          python3 - <<'PY'
+          import json, os
+          run = json.load(open('run.json'))
+          artifact = json.load(open('artifact.json'))
+          assert run['status'] == 'completed' and run['conclusion'] == 'success'
+          assert run['head_sha'] == os.environ['CLADE_SOURCE_SHA']
+          assert run['path'] == '.github/workflows/linux-product-test.yml'
+          assert run['repository']['full_name'] == os.environ['GH_REPO']
+          assert artifact['workflow_run']['id'] == int(os.environ['CLADE_RUN_ID'])
+          assert artifact['workflow_run']['head_sha'] == os.environ['CLADE_SOURCE_SHA']
+          assert artifact['name'] == 'Clade-Linux-Product-Test-0.9.1'
+          assert not artifact['expired']
+          assert artifact['digest'] == 'sha256:' + os.environ['CLADE_ARCHIVE_SHA256']
+          PY
+          gh api "repos/$GH_REPO/actions/artifacts/$CLADE_ARTIFACT_ID/zip" > artifact.zip
+
+      - name: Verify the original artifact and prepare release assets
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, shutil, stat, zipfile
+
+          def digest(path):
+              result = hashlib.sha256()
+              with open(path, 'rb') as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b''):
+                      result.update(block)
+              return result.hexdigest()
+
+          assert digest('artifact.zip') == os.environ['CLADE_ARCHIVE_SHA256']
+          extracted = pathlib.Path('verified-artifact')
+          extracted.mkdir()
+          with zipfile.ZipFile('artifact.zip') as archive:
+              names = archive.namelist()
+              assert len(names) == len(set(names)), 'Duplicate artifact filenames'
+              for entry in archive.infolist():
+                  path = pathlib.PurePosixPath(entry.filename)
+                  assert len(path.parts) == 1 and path.name not in ('.', '..')
+                  assert not entry.is_dir() and not stat.S_ISLNK(entry.external_attr >> 16)
+              archive.extractall(extracted)
+
+          verified_names = set()
+          for line in (extracted / 'SHA256SUMS.txt').read_text().splitlines():
+              match = re.fullmatch(r'([0-9a-f]{64})  ([^/\\]+)', line)
+              assert match, 'Malformed checksum entry'
+              expected, name = match.groups()
+              assert name not in ('.', '..') and name not in verified_names
+              assert digest(extracted / name) == expected, f'Checksum mismatch: {name}'
+              verified_names.add(name)
+          assert verified_names == set(names) - {'SHA256SUMS.txt'}
+          provenance = (extracted / 'BUILD-PROVENANCE.txt').read_text()
+          assert 'Source commit: ' + os.environ['CLADE_SOURCE_SHA'] in provenance
+          assert 'Version: 0.9.1' in provenance
+          assert 'Native AppImage startup: passed' in (extracted / 'SMOKE-RESULT.txt').read_text()
+
+          stage = pathlib.Path('release-assets')
+          stage.mkdir()
+          for name in ['Clade_0.9.1_amd64.AppImage', 'BUILD-PROVENANCE.txt', 'SMOKE-RESULT.txt']:
+              assert name in verified_names
+              shutil.copyfile(extracted / name, stage / name)
+          (stage / 'SHA256SUMS.txt').write_text(''.join(
+              f'{digest(path)}  {path.name}\n' for path in sorted(stage.iterdir())
+          ))
+          print((stage / 'SHA256SUMS.txt').read_text())
+          PY
+
+      - name: Prepare the release description
+        run: |
+          cat > release-notes.md <<'NOTES'
+          Native **Linux x86_64 AppImage** for Bazzite and compatible Linux desktops.
+
+          **[Download Clade_0.9.1_amd64.AppImage](https://github.com/bodee-angus/metadata-knowledge-system/releases/download/v0.9.1/Clade_0.9.1_amd64.AppImage)**
+
+          Download the AppImage directly, then add it to **Gear Lever** (available in Bazzite's **Bazaar**) and launch Clade from the application menu. No ZIP extraction is required for this download. See [Bazzite's AppImage guide](https://docs.bazzite.gg/Installing_and_Managing_Software/AppImage/) for desktop integration.
+
+          This product test includes all five Temporal precisions, preservation of seconds and UTC offsets, preservation of Location coordinates and provider identity, precise-place resolution, and Linux file-manager integration.
+
+          The source build passed JavaScript and Rust tests and a native packaged startup check, including a visible Clade window and verified workspace databases. Physical Bazzite graphics and media playback still require testing on the installed application. This product-test package is unsigned.
+
+          Source: [`d612c42d6ec917619d2043d16c5e93691c450237`](https://github.com/bodee-angus/metadata-knowledge-system/commit/d612c42d6ec917619d2043d16c5e93691c450237).
+          Build: [successful Linux workflow](https://github.com/bodee-angus/metadata-knowledge-system/actions/runs/33916339969).
+          The AppImage bytes are unchanged from that verified build. Checksums, build provenance, and startup-check results are attached below.
+          NOTES
+
+      - name: Upload assets to a draft release
+        run: |
+          gh release create "$CLADE_TAG" release-assets/* \
+            --repo "$GH_REPO" \
+            --target "$CLADE_SOURCE_SHA" \
+            --title "Clade 0.9.1 for Linux" \
+            --notes-file release-notes.md \
+            --draft --prerelease
+
+      - name: Verify the uploaded assets before publication
+        run: |
+          mkdir downloaded-release
+          gh release download "$CLADE_TAG" --repo "$GH_REPO" --dir downloaded-release
+          cd downloaded-release
+          sha256sum --check SHA256SUMS.txt
+          cmp SHA256SUMS.txt ../release-assets/SHA256SUMS.txt
+
+      - name: Publish the release
+        run: |
+          gh release edit "$CLADE_TAG" --repo "$GH_REPO" --draft=false
+          gh release view "$CLADE_TAG" --repo "$GH_REPO" --json url,assets,isDraft,isPrerelease
