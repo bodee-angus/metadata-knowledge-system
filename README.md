@@ -14,7 +14,7 @@ On a fresh desktop install, open **Example Workspace** to explore sample records
 
 ## Project design
 
-I designed how users create forms, edit records, and follow links between them. The desktop app uses Tauri, Rust, and SQLite. Each workspace stores its records and change history locally, with managed files attached to their records.
+I designed how users create forms, edit records, and follow links between them. I used AI coding tools to help build and refine the app. The desktop app uses Tauri, Rust, and SQLite. Each workspace stores its records and change history locally, with managed files attached to their records.
 
 ## Source branches
 
