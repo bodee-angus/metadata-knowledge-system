@@ -1,6 +1,29 @@
-# Clade
+# Clade Desktop
 
-Clade is a dedicated desktop application for Windows and Linux for creating and operating a live, governed knowledge system. It replaces the editable Markdown surface with canonical Templates, Fields, Instances, Links, Bases, managed files, visual graph exploration, and transactional operations.
+Clade helps you keep related records together. You choose what goes on each form and how records connect. A trucking workspace, for example, can link a trip to its driver and vehicle and keep the bill of lading with that trip.
+
+Clade saves workspaces on your computer. The desktop app provides reusable forms, searchable records, table views, calculated fields, charts, and a 3D view of how records connect. Changes are recorded in the workspace history.
+
+## Try Clade
+
+- **Linux**. Download the [0.9.1 AppImage](https://github.com/bodee-angus/metadata-knowledge-system/releases/tag/v0.9.1) for x86-64 Linux. On Bazzite, use Gear Lever to open it. This is a product-test release.
+- **Windows**. See the [Windows product-test guide](https://github.com/bodee-angus/metadata-knowledge-system/blob/codex/windows-product-test/docs/PRODUCT-TEST.md) for the installer and build instructions.
+- **Browser**. [Clade Web](https://github.com/bodee-angus/clade-web) runs locally and lets you try the record model, forms, and links in a browser.
+
+On a fresh desktop install, open **Example Workspace** to explore sample records, calculated durations, charts, and links before setting up your own workspace.
+
+## Project design
+
+I designed how users create forms, edit records, and follow links between them. The desktop app uses Tauri, Rust, and SQLite. Each workspace stores its records and change history locally, with managed files attached to their records.
+
+## Technical documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Linux installation and updates](docs/LINUX-BAZZITE.md)
+- [Desktop testing and acceptance checks](docs/PRODUCT-TEST.md)
+
+<details>
+<summary>Full desktop reference and release notes</summary>
 
 ## Version 0.9.1
 
@@ -325,3 +348,5 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the identity, inheritance, 
 ## Repository boundary
 
 Source code, tests, documentation, icons, and build workflows belong in GitHub. User Snapshots, Templates, Fields, Instances, SQLite databases, managed attachments, source documents, credentials, exports, and backups do not.
+
+</details>
